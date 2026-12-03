@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.20)
 project(DuckInfer LANGUAGES CXX)
 
+set(CMAKE_CXX_EXTENSIONS OFF)
+
 find_package(Boost 1.74 CONFIG REQUIRED)
 find_package(Threads REQUIRED)
 find_package(cppzmq CONFIG REQUIRED)
@@ -17,9 +19,20 @@ else()
     set(DUCKINFER_LIBUV_TARGET PkgConfig::LIBUV)
 endif()
 
+add_library(duckinfer_checkpoint STATIC
+    src/model/checkpoint.cpp
+    src/model/model_registry.cpp
+    src/model/qwen2/qwen2_checkpoint.cpp
+    src/model/safetensors.cpp
+)
+target_include_directories(duckinfer_checkpoint PUBLIC src)
+target_link_libraries(duckinfer_checkpoint PUBLIC nlohmann_json::nlohmann_json)
+target_compile_features(duckinfer_checkpoint PUBLIC cxx_std_20)
+
 add_executable(duckinfer
     src/main.cpp
     src/cli/arguments.cpp
+    src/cli/inspect_checkpoint.cpp
     src/gateway/gateway.cpp
     src/gateway/engine_client.cpp
     src/gateway/engine_worker.cpp
@@ -34,6 +47,7 @@ target_link_libraries(duckinfer PRIVATE
     Boost::headers
     Threads::Threads
     cppzmq
+    duckinfer_checkpoint
     nlohmann_json::nlohmann_json
     ${DUCKINFER_LIBUV_TARGET}
 )
@@ -41,4 +55,19 @@ if(WIN32)
     target_link_libraries(duckinfer PRIVATE ws2_32 mswsock)
 endif()
 target_compile_features(duckinfer PRIVATE cxx_std_20)
-set_target_properties(duckinfer PROPERTIES CXX_EXTENSIONS OFF)
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(duckinfer_model_registry_test tests/model_registry_test.cpp)
+    target_link_libraries(duckinfer_model_registry_test PRIVATE duckinfer_checkpoint)
+    add_test(NAME model_registry COMMAND duckinfer_model_registry_test)
+    set_tests_properties(model_registry PROPERTIES LABELS unit)
+
+    add_executable(duckinfer_inspect_checkpoint_test
+        tests/inspect_checkpoint_test.cpp
+        src/cli/inspect_checkpoint.cpp
+    )
+    target_link_libraries(duckinfer_inspect_checkpoint_test PRIVATE duckinfer_checkpoint)
+    add_test(NAME inspect_checkpoint COMMAND duckinfer_inspect_checkpoint_test)
+    set_tests_properties(inspect_checkpoint PROPERTIES LABELS integration)
+endif()

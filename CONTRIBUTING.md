@@ -31,7 +31,33 @@ Pass `-` as the second argument to read the body from standard input. The script
 
 ## Pull request checks
 
-The [GitHub Actions workflow](/.github/workflows/ci.yml) runs when a pull request opens, reopens, or receives a new commit. It lints Markdown links, checks source formatting, builds the program with Clang, runs `clang-tidy` against the CMake compilation database, and launches the executable. The build checks C++ types. Review `clang-tidy` warnings in the job log.
+The [GitHub Actions workflow](/.github/workflows/ci.yml) runs when a pull request opens, reopens, or receives a new commit. It lints Markdown links, checks source formatting, builds the program with Clang, runs the C++ tests and `clang-tidy`, and launches the executable. Review `clang-tidy` warnings in the job log.
+
+After building, run the same C++ tests locally. The checkpoint tests use a small generated fixture and run offline.
+
+```sh
+ctest --test-dir build --output-on-failure
+```
+
+With a multi-config generator such as Visual Studio, add `-C Release` or select the configuration you built.
+
+## Verify checkpoint loading
+
+After building DuckInfer, run the following commands from the repository root in a POSIX shell. The verifier compares DuckInfer's config metadata and tensor samples with Python SafeTensors. The pinned Qwen2.5-0.5B-Instruct weights are about 988 MB. [Checkpoint files](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct/tree/7ae557604adf67be50417f59c2c2f167def9a775)
+
+```sh
+qwen_checkpoint=build/checkpoints/qwen2.5-0.5b-instruct
+qwen_source=https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct/resolve/7ae557604adf67be50417f59c2c2f167def9a775
+mkdir -p "$qwen_checkpoint"
+curl -fL "$qwen_source/config.json?download=true" -o "$qwen_checkpoint/config.json"
+curl -fL "$qwen_source/model.safetensors?download=true" -o "$qwen_checkpoint/model.safetensors"
+
+python3 -m venv build/checkpoint-verify
+build/checkpoint-verify/bin/python -m pip install safetensors==0.8.0
+build/checkpoint-verify/bin/python scripts/verify-checkpoint.py build/duckinfer "$qwen_checkpoint"
+```
+
+For this checkpoint, expect `Verified 12 config fields and 290 tensors against Python SafeTensors.` To see the inspector's JSON directly, run `./build/duckinfer inspect-checkpoint "$qwen_checkpoint"`.
 
 ## Lint Markdown links
 
