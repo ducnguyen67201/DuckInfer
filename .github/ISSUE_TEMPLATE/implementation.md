@@ -1,11 +1,11 @@
 ---
 name: Implementation task
-about: Track a DuckInfer change with a clear outcome and checks.
+about: Track a DuckInfer change with enough context to implement and verify it.
 ---
 
-## Goal
+## Context and goal
 
-<!-- Describe what this change makes possible. -->
+<!-- Briefly describe what works today, what is missing, and what this task should make possible. Link to the relevant code, design section, or related issue or PR. -->
 
 ## Scope
 
@@ -13,7 +13,7 @@ about: Track a DuckInfer change with a clear outcome and checks.
 
 ## Acceptance criteria
 
-- [ ] <!-- Describe an observable result or a check to run. -->
+- [ ] <!-- State an observable result and how to verify it. Include a command and expected output when useful. -->
 
 ## Dependencies
 

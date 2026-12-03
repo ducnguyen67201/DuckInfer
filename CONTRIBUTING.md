@@ -21,7 +21,7 @@ Follow the boundaries in the [system overview](docs/architecture/README.md). The
 
 ## Track implementation work
 
-Use the [Implementation task template](.github/ISSUE_TEMPLATE/implementation.md) to describe the goal, scope, acceptance criteria, and any prerequisite issues. With GitHub CLI authenticated, run this from the repository root using a Markdown file for the issue body.
+Start the [Implementation task template](.github/ISSUE_TEMPLATE/implementation.md) with the current behavior and the intended outcome. Link to the specific design section, code, or prior issue a contributor should read first. Add the scope, acceptance checks, and any prerequisite issues. With GitHub CLI authenticated, run this from the repository root using a Markdown file for the issue body.
 
 ```sh
 ./scripts/create-issue.sh "Issue title" path/to/issue.md
