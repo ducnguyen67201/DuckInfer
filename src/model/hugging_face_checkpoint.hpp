@@ -8,7 +8,9 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string>
 #include <string_view>
+#include <vector>
 
 namespace duckinfer::model {
 
@@ -20,8 +22,17 @@ struct CheckpointSnapshot {
     std::filesystem::path       snapshot_path;
 };
 
+struct CachedModel {
+    std::string              model_id;
+    std::vector<std::string> revisions;
+    std::uintmax_t           size_bytes;
+};
+
 bool                  is_hugging_face_model_id(std::string_view source);
 std::filesystem::path default_checkpoint_cache();
+
+std::vector<CachedModel> list_cached_models(const std::filesystem::path & cache_root);
+bool                     remove_cached_model(std::string_view model_id, const std::filesystem::path & cache_root);
 
 CheckpointSnapshot load_hugging_face_checkpoint(std::string_view              repo_id,
                                                 const std::filesystem::path & cache_root,

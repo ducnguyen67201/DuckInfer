@@ -23,6 +23,7 @@ namespace fs = std::filesystem;
 using duckinfer::model::CheckpointDownload;
 using duckinfer::model::CheckpointSnapshot;
 using duckinfer::model::load_hugging_face_checkpoint;
+using duckinfer::model::remove_cached_model;
 using duckinfer::test::expect;
 using duckinfer::test::Json;
 using duckinfer::test::qwen2_config;
@@ -122,6 +123,20 @@ void test_cold_then_warm_cache(const fs::path & cache) {
     expect_requests(offline, {});
 }
 
+void test_download_after_removal(const fs::path & cache) {
+    FakeHub initial;
+    expect_checkpoint(load_hugging_face_checkpoint(REPO_ID, cache, initial.download()));
+    expect(remove_cached_model(REPO_ID, cache), "Could not remove the downloaded checkpoint");
+    expect(!fs::exists(cache / MODEL_KEY), "Removing the checkpoint left its cache entry behind");
+
+    FakeHub    renewed;
+    const auto checkpoint = load_hugging_face_checkpoint(REPO_ID, cache, renewed.download());
+    expect_checkpoint(checkpoint);
+    expect_requests(renewed, { REVISION_URL, CONFIG_URL, WEIGHTS_URL });
+    expect(checkpoint.snapshot_path == cache / MODEL_KEY / "snapshots" / REVISION,
+           "The renewed checkpoint is outside the expected cache entry");
+}
+
 void test_unsupported_config(const fs::path & cache) {
     FakeHub hub(Response::UnsupportedModel);
     expect_load_failure(cache, hub, "Unsupported model_type 'unknown'");
@@ -186,6 +201,7 @@ int main() {
     try {
         const TemporaryDirectory directory;
         test_cold_then_warm_cache(directory.path() / "warm");
+        test_download_after_removal(directory.path() / "removed");
         test_unsupported_config(directory.path() / "unsupported");
         test_interrupted_download(directory.path() / "interrupted");
         test_first_published_revision_wins(directory.path() / "race");
