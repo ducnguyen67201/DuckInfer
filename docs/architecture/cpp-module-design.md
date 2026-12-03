@@ -1,24 +1,30 @@
 # DuckInfer C++ module design
 
-[Back to the system overview](README.md#system-overview) · [Editable diagram source](cpp-module-design.json)
+[Back to the system overview](/docs/architecture/README.md#system-overview) · [Editable diagram source](/docs/architecture/cpp-module-design.json)
 
-**Status — class scaffold.** CMake compiles both modules into the starter executable, which prints `DuckInfer`. The diagram shows the intended collaboration between the classes. [Current entry point](../../src/main.cpp)
+**Status — local IPC implemented.** The CLI runs the gateway client and engine in separate processes. The engine sends a fixed reply over ZMQ. Start the engine with `--print-submit` to show each decoded request in its terminal.
 
-![Proposed C++ class structure. Gateway handles the client side and uses a RequestStreamRouter to deliver replies. Engine coordinates inference using a Scheduler to choose work and a ModelRunner to execute it.](cpp-module-design.svg)
+![Proposed C++ class structure. Gateway handles the client side and uses a RequestStreamRouter to deliver replies. Engine coordinates inference using a Scheduler to choose work and a ModelRunner to execute it.](/docs/architecture/cpp-module-design.svg)
 
-The arrows show planned dependencies within each process. The scaffold establishes which class owns each collaborator. Request handling and inference are planned.
+The arrows show planned dependencies within each process. WebSocket routing, scheduling, and model inference are planned.
 
 ## Gateway process
 
-`Gateway` owns placeholders for `WebSocketEndpoint`, `RequestStreamRouter`, and `EngineClient`. They will handle client connections, match replies to clients, and exchange messages with the engine, respectively. [Gateway header](../../src/gateway/gateway.hpp)
+`Gateway` sends the CLI request through `EngineClient`, which opens a ZMQ DEALER socket. It checks the request ID and sequence on the reply and uses one timeout for sending and receiving. `WebSocketEndpoint` and `RequestStreamRouter` are class placeholders for the client-facing path. [`@/src/gateway/gateway.hpp`](/src/gateway/gateway.hpp)
+
+The CLI turns positional arguments into named fields for the engine address, typed request, and timeout. [`@/src/cli/arguments.hpp`](/src/cli/arguments.hpp)
 
 ## Engine process
 
-`Engine` owns placeholders for `Scheduler` and `ModelRunner`. The scheduler will choose what work runs next, and the runner will execute it. [Engine header](../../src/engine/engine.hpp)
+`Engine` owns the `EngineEndpoint`, which binds a ZMQ ROUTER socket. The ZMQ routing identity selects the destination connection. The request ID identifies which request the reply belongs to. `Scheduler` and `ModelRunner` are class placeholders for the components that will choose and execute inference work. [`@/src/engine/engine.hpp`](/src/engine/engine.hpp)
+
+The CLI passes the socket address to each process. `EngineClient` and `EngineEndpoint` use the shared transport validator so both ends require a concrete `ipc://` address. [`@/src/transport/ipc_address.hpp`](/src/transport/ipc_address.hpp)
 
 ## Typed requests at process boundaries
 
-Use a distinct C++ type for the ID supplied by the client and the ID assigned by the server. This sketch uses strings for both IDs.
+The IPC protocol uses `EngineRequestId` on versioned JSON messages. Each `Submit` produces a `Delta` and a `Finished` with the same ID. The ID must be 1–256 bytes and each JSON message is limited to 64 KiB. [`@/src/protocol/messages.hpp`](/src/protocol/messages.hpp)
+
+The eventual WebSocket API will use a distinct type for the ID supplied by the client. The cancellation sketch shows how that ID maps to an engine request.
 
 ```cpp
 struct ClientRequestId {
