@@ -2,7 +2,10 @@
 
 #include "format_bytes.hpp"
 #include "model/hugging_face_checkpoint.hpp"
+#include "progress_bar.hpp"
 
+#include <cstddef>
+#include <optional>
 #include <ostream>
 #include <span>
 #include <stdexcept>
@@ -37,9 +40,30 @@ void print_cached_models(std::ostream & out) {
     }
 }
 
+ProgressUpdate describe_removal(std::size_t removed, std::size_t total) {
+    return {
+        .detail   = std::to_string(removed) + '/' + std::to_string(total) + " entries",
+        .fraction = static_cast<double>(removed) / static_cast<double>(total),
+    };
+}
+
 void remove_model(std::string_view model_id, std::ostream & out) {
-    if (!model::remove_cached_model(model_id, model::default_checkpoint_cache())) {
+    std::optional<ProgressBar> bar;
+    std::size_t                entry_count = 0;
+    const auto                 on_progress = [&](std::size_t removed, std::size_t total) {
+        if (!bar) {
+            bar.emplace("Removing " + std::string(model_id), "...");
+            entry_count = total;
+        }
+        if (removed < total && bar->update_due()) {
+            bar->update(describe_removal(removed, total));
+        }
+    };
+    if (!model::remove_cached_model(model_id, model::default_checkpoint_cache(), on_progress)) {
         throw std::runtime_error("No cached model found for " + std::string(model_id) + '.');
+    }
+    if (bar) {
+        bar->finish(describe_removal(entry_count, entry_count));
     }
     out << "Removed cached model " << model_id << ".\n";
 }

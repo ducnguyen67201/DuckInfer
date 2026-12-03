@@ -4,6 +4,7 @@
 #include "model/checkpoint.hpp"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <exception>
@@ -126,7 +127,23 @@ void test_cold_then_warm_cache(const fs::path & cache) {
 void test_download_after_removal(const fs::path & cache) {
     FakeHub initial;
     expect_checkpoint(load_hugging_face_checkpoint(REPO_ID, cache, initial.download()));
-    expect(remove_cached_model(REPO_ID, cache), "Could not remove the downloaded checkpoint");
+
+    struct RemovalUpdate {
+        std::size_t removed;
+        std::size_t total;
+    };
+
+    std::vector<RemovalUpdate> progress;
+    expect(remove_cached_model(
+               REPO_ID, cache,
+               [&progress](std::size_t removed, std::size_t total) { progress.push_back({ removed, total }); }),
+           "Could not remove the downloaded checkpoint");
+    constexpr std::size_t ENTRY_COUNT = 6;
+    expect(progress.size() == ENTRY_COUNT + 1, "Expected removal progress for each file and directory");
+    for (std::size_t removed = 0; removed < progress.size(); ++removed) {
+        expect(progress[removed].removed == removed && progress[removed].total == ENTRY_COUNT,
+               "Unexpected removal progress");
+    }
     expect(!fs::exists(cache / MODEL_KEY), "Removing the checkpoint left its cache entry behind");
 
     FakeHub    renewed;

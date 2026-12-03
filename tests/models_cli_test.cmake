@@ -25,6 +25,10 @@ function(expect_command expected_exit expected_stdout expected_stderr)
         ENCODING UTF-8
         TIMEOUT 20
     )
+    if(expected_exit STREQUAL "0" AND ARGV4 STREQUAL "remove")
+        # The start and completion lines are stable. Intermediate frames depend on elapsed time.
+        string(REGEX REPLACE "Removing [^\n]+ [0-9]+% \\[[^\n]+\\] [0-9]+/[0-9]+ entries\n" "" error "${error}")
+    endif()
     if(NOT result STREQUAL "${expected_exit}" OR
        NOT output STREQUAL "${expected_stdout}" OR NOT error STREQUAL "${expected_stderr}")
         fail("duckinfer ${ARGN} returned ${result} (expected ${expected_exit})\nstdout:\n${output}stderr:\n${error}")
@@ -85,7 +89,13 @@ if(model_link_result STREQUAL "0")
     endif()
 endif()
 
-expect_command(0 "Removed cached model ${model_id}.\n" "" models remove "${model_id}")
+set(removed_entries 13)
+if(manual_link_result STREQUAL "0")
+    math(EXPR removed_entries "${removed_entries} + 1")
+endif()
+set(removal_start "Removing ${model_id}...\n")
+set(removal_complete "Removing ${model_id} 100% [================] ${removed_entries}/${removed_entries} entries (complete)\n")
+expect_command(0 "Removed cached model ${model_id}.\n" "${removal_start}${removal_complete}" models remove "${model_id}")
 file(GLOB removal_staging "${cache}/.remove-*")
 if(EXISTS "${model_dir}" OR removal_staging)
     fail("Remove left the selected model directory or temporary removal files behind")
