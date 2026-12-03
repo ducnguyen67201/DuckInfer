@@ -1,0 +1,45 @@
+#ifndef DUCKINFER_CLI_PROGRESS_BAR_HPP
+#define DUCKINFER_CLI_PROGRESS_BAR_HPP
+
+#include <chrono>
+#include <cstddef>
+#include <optional>
+#include <string>
+#include <string_view>
+
+namespace duckinfer::cli {
+
+struct ProgressUpdate {
+    std::string           detail;
+    std::optional<double> fraction;
+};
+
+class ProgressBar {
+  public:
+    ProgressBar(std::string label, std::string_view start_suffix);
+    ProgressBar(const ProgressBar &)             = delete;
+    ProgressBar & operator=(const ProgressBar &) = delete;
+    ~ProgressBar();
+
+    bool   update_due() const;
+    double elapsed_seconds() const;
+    void   update(const ProgressUpdate & progress);
+    void   finish(const ProgressUpdate & progress);
+
+  private:
+    using Clock = std::chrono::steady_clock;
+
+    std::string format_line(const ProgressUpdate & progress, bool complete) const;
+    void        write_line(std::string line, bool complete);
+
+    std::string       label_;
+    Clock::time_point started_;
+    Clock::time_point last_update_;
+    bool              terminal_;
+    bool              finished_   = false;
+    std::size_t       line_width_ = 0;
+};
+
+}  // namespace duckinfer::cli
+
+#endif  // DUCKINFER_CLI_PROGRESS_BAR_HPP

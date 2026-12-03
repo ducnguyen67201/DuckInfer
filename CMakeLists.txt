@@ -41,6 +41,7 @@ add_executable(duckinfer
     src/cli/checkpoint_download_progress.cpp
     src/cli/inspect_checkpoint.cpp
     src/cli/models.cpp
+    src/cli/progress_bar.cpp
     src/gateway/gateway.cpp
     src/gateway/engine_client.cpp
     src/gateway/engine_worker.cpp
@@ -76,6 +77,7 @@ if(BUILD_TESTING)
         tests/inspect_checkpoint_test.cpp
         src/cli/checkpoint_download_progress.cpp
         src/cli/inspect_checkpoint.cpp
+        src/cli/progress_bar.cpp
     )
     target_link_libraries(duckinfer_inspect_checkpoint_test PRIVATE duckinfer_checkpoint duckinfer_https)
     add_test(NAME inspect_checkpoint COMMAND duckinfer_inspect_checkpoint_test)

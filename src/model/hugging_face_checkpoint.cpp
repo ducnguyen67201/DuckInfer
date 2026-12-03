@@ -15,6 +15,7 @@
 #include <nlohmann/json_fwd.hpp>
 #include <optional>
 #include <random>
+#include <ranges>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -269,6 +270,24 @@ std::uintmax_t cache_size_bytes(const fs::path & model_directory) {
     return size_bytes;
 }
 
+void remove_with_progress(const fs::path & model_directory, const CacheRemovalProgress & on_progress) {
+    std::vector<fs::path> paths{ model_directory };
+    if (fs::is_directory(fs::symlink_status(model_directory))) {
+        for (const auto & entry : fs::recursive_directory_iterator(model_directory)) {
+            paths.push_back(entry.path());
+        }
+    }
+
+    const auto  total   = paths.size();
+    std::size_t removed = 0;
+    on_progress(removed, total);
+    // Reverse traversal removes children before their directories.
+    for (const auto & path : paths | std::views::reverse) {
+        fs::remove(path);
+        on_progress(++removed, total);
+    }
+}
+
 }  // namespace
 
 bool is_hugging_face_model_id(std::string_view source) {
@@ -323,7 +342,9 @@ std::vector<CachedModel> list_cached_models(const fs::path & cache_root) {
     return models;
 }
 
-bool remove_cached_model(std::string_view model_id, const fs::path & cache_root) {
+bool remove_cached_model(std::string_view             model_id,
+                         const fs::path &             cache_root,
+                         const CacheRemovalProgress & on_progress) {
     const fs::path model_key = model_cache_key(model_id);
     for (const auto & entry : cache_entries(cache_root)) {
         // Match the directory entry's spelling even on case-insensitive filesystems.
@@ -342,7 +363,11 @@ bool remove_cached_model(std::string_view model_id, const fs::path & cache_root)
         if (error) {
             throw fs::filesystem_error("Could not remove the cached model", entry.path(), error);
         }
-        fs::remove_all(staged_model);
+        if (on_progress) {
+            remove_with_progress(staged_model, on_progress);
+        } else {
+            fs::remove_all(staged_model);
+        }
         return true;
     }
     return false;
