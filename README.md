@@ -37,6 +37,28 @@ cmake -S . -B build
 cmake --build build
 ```
 
+### Run the IPC round trip
+
+Start the engine from the repository root in one terminal.
+
+```sh
+./build/duckinfer engine ipc:///tmp/duckinfer-quickstart.sock
+```
+
+Wait for `Engine ready`, then send a request from a second terminal in the same directory.
+
+```sh
+./build/duckinfer gateway ipc:///tmp/duckinfer-quickstart.sock request-1 "Hello"
+```
+
+Check that the gateway prints this reply.
+
+```text
+request-1 DuckInfer engine reply
+```
+
+Press Ctrl+C in the engine terminal to stop it.
+
 ## Documentation
 
 - [System overview](/docs/architecture/README.md)
