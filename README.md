@@ -23,3 +23,21 @@ cmake -S . -B build
 cmake --build build
 ./build/duckinfer
 ```
+
+## Documentation
+
+### Tools
+
+- Command-line interface (planned)
+- Inference server and WebSocket API (planned)
+- Benchmark runner (planned)
+
+### Development
+
+- [Build from source](#quick-start)
+- [System overview](docs/architecture/README.md)
+- [Contributing](CONTRIBUTING.md)
+
+## Acknowledgements
+
+<!-- Credit third-party libraries and contributions here as the project grows. -->
