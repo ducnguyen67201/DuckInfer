@@ -4,6 +4,7 @@ project(DuckInfer LANGUAGES CXX)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 find_package(Boost 1.74 CONFIG REQUIRED)
+find_package(CURL 7.85 REQUIRED)
 find_package(Threads REQUIRED)
 find_package(cppzmq CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
@@ -22,6 +23,7 @@ endif()
 add_library(duckinfer_checkpoint STATIC
     model-catalog/model_registry.cpp
     src/model/checkpoint.cpp
+    src/model/hugging_face_checkpoint.cpp
     src/model/qwen2/qwen2_checkpoint.cpp
     src/model/safetensors.cpp
 )
@@ -29,9 +31,14 @@ target_include_directories(duckinfer_checkpoint PUBLIC src model-catalog)
 target_link_libraries(duckinfer_checkpoint PUBLIC nlohmann_json::nlohmann_json)
 target_compile_features(duckinfer_checkpoint PUBLIC cxx_std_20)
 
+add_library(duckinfer_https STATIC src/transport/https_download.cpp)
+target_link_libraries(duckinfer_https PRIVATE CURL::libcurl)
+target_compile_features(duckinfer_https PRIVATE cxx_std_20)
+
 add_executable(duckinfer
     src/main.cpp
     src/cli/arguments.cpp
+    src/cli/checkpoint_download_progress.cpp
     src/cli/inspect_checkpoint.cpp
     src/gateway/gateway.cpp
     src/gateway/engine_client.cpp
@@ -48,6 +55,7 @@ target_link_libraries(duckinfer PRIVATE
     Threads::Threads
     cppzmq
     duckinfer_checkpoint
+    duckinfer_https
     nlohmann_json::nlohmann_json
     ${DUCKINFER_LIBUV_TARGET}
 )
@@ -65,9 +73,15 @@ if(BUILD_TESTING)
 
     add_executable(duckinfer_inspect_checkpoint_test
         tests/inspect_checkpoint_test.cpp
+        src/cli/checkpoint_download_progress.cpp
         src/cli/inspect_checkpoint.cpp
     )
-    target_link_libraries(duckinfer_inspect_checkpoint_test PRIVATE duckinfer_checkpoint)
+    target_link_libraries(duckinfer_inspect_checkpoint_test PRIVATE duckinfer_checkpoint duckinfer_https)
     add_test(NAME inspect_checkpoint COMMAND duckinfer_inspect_checkpoint_test)
     set_tests_properties(inspect_checkpoint PROPERTIES LABELS integration)
+
+    add_executable(duckinfer_hugging_face_checkpoint_test tests/hugging_face_checkpoint_test.cpp)
+    target_link_libraries(duckinfer_hugging_face_checkpoint_test PRIVATE duckinfer_checkpoint)
+    add_test(NAME hugging_face_checkpoint COMMAND duckinfer_hugging_face_checkpoint_test)
+    set_tests_properties(hugging_face_checkpoint PROPERTIES LABELS integration)
 endif()

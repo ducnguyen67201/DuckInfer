@@ -16,18 +16,18 @@ DuckInfer is a C++ inference engine built to make pretrained language models eas
 
 ## Quick start
 
-Build with CMake 3.20+, a C++20 compiler, Boost headers, cppzmq, libuv, and nlohmann/json.
+Build with CMake 3.20+, a C++20 compiler, Boost headers, cppzmq, libcurl 7.85+, libuv, and nlohmann/json.
 
-On macOS, install the libraries with Homebrew.
+On macOS, use the libcurl from the Xcode SDK and install the other libraries with Homebrew.
 
 ```sh
 brew install boost cppzmq libuv nlohmann-json
 ```
 
-On Ubuntu, install the development packages.
+On Ubuntu 24.04, install the development packages.
 
 ```sh
-sudo apt-get install cppzmq-dev libboost-dev libuv1-dev nlohmann-json3-dev pkg-config
+sudo apt-get install cppzmq-dev libboost-dev libcurl4-openssl-dev libuv1-dev nlohmann-json3-dev pkg-config
 ```
 
 For Windows, see the [Windows build instructions](/docs/build.md).
@@ -50,6 +50,14 @@ Wait for `Gateway ready`. In Postman, open a WebSocket connection to `ws://127.0
 ```
 
 The current build sends the fixed text `DuckInfer engine reply` in a `delta` message, followed by `finished`. Both carry `request-1`. Press Ctrl+C to stop DuckInfer.
+
+### Inspect a checkpoint
+
+```sh
+./build/duckinfer inspect-checkpoint Qwen/Qwen2.5-0.5B-Instruct
+```
+
+The first run fetches the config and single SafeTensors weights file from Hugging Face. Download progress and the final cache path go to stderr. The inspection JSON goes to stdout. Later runs reuse the cached revision offline. You can also pass a local checkpoint directory. [Cache location and supported checkpoints](/docs/architecture/cpp-module-design.md#model-checkpoints)
 
 ## Documentation
 

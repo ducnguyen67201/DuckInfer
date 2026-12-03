@@ -6,7 +6,7 @@
 
 namespace duckinfer::cli {
 
-void inspect_checkpoint(const std::filesystem::path & directory, std::ostream & out);
+void inspect_checkpoint(const std::filesystem::path & source, std::ostream & out);
 
 }  // namespace duckinfer::cli
 
