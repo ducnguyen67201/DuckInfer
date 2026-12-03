@@ -1,0 +1,24 @@
+# DuckInfer repository instructions
+
+## Where to look
+
+- [README.md](README.md) is the entry point. Keep the project summary, current capabilities, and shortest verified build and run example there.
+- [docs/architecture/](docs/architecture/) holds the serving design. The [diagram JSON](docs/architecture/duckinfer-serving-architecture.json) is the editable source. The [SVG](docs/architecture/duckinfer-serving-architecture.svg) is its rendered copy.
+- Use code, build and test results, and Git to verify project status. Check the remote branch before describing a local change as published. Use Git history for routine changes.
+
+## C++ readability
+
+- Prioritize code a maintainer can read. Follow the guidance on names, control flow, and abstraction in [CONTRIBUTING.md](CONTRIBUTING.md#write-code-people-can-follow).
+- Format changed C++ files with `clang-format -i <files>`. The root [.clang-format](.clang-format) defines the project style. On macOS with Xcode, use `xcrun clang-format` if the command is unavailable directly.
+- Verify formatting with `clang-format --dry-run --Werror <files>` before submitting changes.
+
+## Keep docs current
+
+- Update the affected docs in the same change as an interface, command, supported platform, or architectural change. Keep instructions in one place and link to them from elsewhere.
+- Keep short build instructions in the README. Add `docs/build.md` when supported platforms need separate instructions, and link it from the README.
+- Edit architecture diagrams in place. Regenerate the SVG from its JSON and include both in the same change. Check the README links and keep generated viewers, previews, and local build files out of commits.
+- Label capabilities as planned or implemented. State which platforms and backends have been verified. Run changed commands where possible and name any platforms still untested.
+- For a major design decision, record its date, status, rationale, alternatives, and a link to the relevant issue or pull request when available. Keep the note with the related architecture docs.
+- When publishing benchmark numbers, record the commit, hardware, model and precision, workload, and reproduction command.
+
+References: [llama.cpp quick start and build guide](https://github.com/ggml-org/llama.cpp#quick-start) and [Kubernetes enhancement proposals](https://github.com/kubernetes/enhancements/blob/master/keps/sig-architecture/0000-kep-process/README.md).
