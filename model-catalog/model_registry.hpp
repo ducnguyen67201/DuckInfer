@@ -1,7 +1,7 @@
 #ifndef DUCKINFER_MODEL_MODEL_REGISTRY_HPP
 #define DUCKINFER_MODEL_MODEL_REGISTRY_HPP
 
-#include "safetensors.hpp"
+#include "model/safetensors.hpp"
 
 #include <nlohmann/json_fwd.hpp>
 #include <span>

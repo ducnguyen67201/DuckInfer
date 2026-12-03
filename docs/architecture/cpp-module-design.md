@@ -20,7 +20,9 @@ The arrows show the intended dependencies within each process. Scheduling and mo
 
 ## Local model checkpoint
 
-`Checkpoint` reads `model_type` from a local `config.json`. The model registry looks up that key and selects the handler or rejects it before opening the weight file. The `qwen2` folder contains the code that validates Qwen2 config and checks tensor names and shapes after `SafetensorsFile` reads the weights. [`@/src/model/model_registry.cpp`](/src/model/model_registry.cpp) · [`@/src/model/qwen2/qwen2_checkpoint.cpp`](/src/model/qwen2/qwen2_checkpoint.cpp)
+`Checkpoint` reads `model_type` from a local `config.json`. The model catalog lists supported types and their handlers in `MODEL_REGISTRY`. The registry is compiled into DuckInfer and rejects unsupported types before opening the weight file. [`@/model-catalog/model_registry.cpp`](/model-catalog/model_registry.cpp)
+
+To support another model type, implement its `read_config` and `validate_weights` callbacks in a model-specific folder under `src/model/`. Add the handler source to the `duckinfer_checkpoint` target and register the callbacks under its `model_type` in `MODEL_REGISTRY`. The Qwen2 handler validates its config and checks tensor names and shapes after `SafetensorsFile` reads the weights. [`@/CMakeLists.txt`](/CMakeLists.txt) · [`@/src/model/qwen2/qwen2_checkpoint.cpp`](/src/model/qwen2/qwen2_checkpoint.cpp)
 
 `Checkpoint` owns the host buffer for one `model.safetensors` file. Tensor views expose names, shapes, and bytes in their stored BF16, FP16, or FP32 type. Fetch the checkpoint files before calling `inspect-checkpoint`. [Checkpoint loading issue](https://github.com/ducnguyen67201/DuckInfer/issues/11)
 
