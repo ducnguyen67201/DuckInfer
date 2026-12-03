@@ -1,9 +1,25 @@
-# DuckInfer
+# ![DuckInfer](docs/assets/duckinfer-banner.png)
 
-DuckInfer is a from-scratch C++ inference engine for pretrained language models. This diagram shows the proposed Phase 1 serving architecture for one Apple GPU, from a WebSocket client through the ZMQ process boundary to the scheduler and custom Metal backend. The C++20 stack for the server, runtime, and benchmark tools was approved in the project discussion on December 2, 2026. Implementation is planned.
+<p align="center"><strong>LLM inference and serving in C++</strong></p>
 
-![DuckInfer Phase 1 architecture. The client connects to a WebSocket gateway, which uses ZMQ to reach the engine. The scheduler manages KV capacity and dispatches model steps to the Metal backend. A separate benchmark runner can replay requests against DuckInfer and a reference server.](docs/architecture/duckinfer-serving-architecture.svg)
+<p align="center">
+  <a href="CMakeLists.txt"><img src="https://img.shields.io/badge/C%2B%2B-20-118979" alt="C++20"></a>
+  <a href="https://github.com/ducnguyen67201/DuckInfer/actions/workflows/ci.yml"><img src="https://github.com/ducnguyen67201/DuckInfer/actions/workflows/ci.yml/badge.svg?event=pull_request" alt="CI status"></a>
+  <img src="https://img.shields.io/badge/status-early%20development-b57614" alt="Status: early development">
+</p>
 
-[Editable diagram source](docs/architecture/duckinfer-serving-architecture.json)
+<p align="center"><a href="docs/architecture/README.md">Architecture</a> · <a href="CONTRIBUTING.md">Contributing</a></p>
 
-vLLM V1 informed the frontend–engine split, the use of ZMQ between processes, and where scheduling and KV-cache management live. DuckInfer’s design uses a WebSocket `/generate` endpoint and a C++ model runner with custom Metal kernels. [vLLM V1 process architecture](https://docs.vllm.ai/en/stable/design/arch_overview/#v1-process-architecture)
+## Description
+
+DuckInfer is a from-scratch engine for serving pretrained language models. The first target is a single Apple GPU with a custom Metal backend.
+
+## Quick start
+
+Build with CMake 3.20+ and a C++20 compiler. The starter executable prints `DuckInfer`.
+
+```sh
+cmake -S . -B build
+cmake --build build
+./build/duckinfer
+```
