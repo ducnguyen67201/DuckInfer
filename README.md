@@ -12,52 +12,44 @@
 
 ## Description
 
-DuckInfer is a from-scratch engine for serving pretrained language models. The first target is a single Apple GPU with a custom Metal backend.
-
-The gateway and engine communicate over local ZeroMQ. The WebSocket API, model execution, and benchmark runner are planned.
+DuckInfer is a C++ inference engine built to make pretrained language models easy to serve.
 
 ## Quick start
 
-Build with CMake 3.20+, a C++20 compiler, cppzmq, and nlohmann/json.
+Build with CMake 3.20+, a C++20 compiler, Boost headers, cppzmq, libuv, and nlohmann/json.
 
 On macOS, install the libraries with Homebrew.
 
 ```sh
-brew install cppzmq nlohmann-json
+brew install boost cppzmq libuv nlohmann-json
 ```
 
 On Ubuntu, install the development packages.
 
 ```sh
-sudo apt-get install cppzmq-dev nlohmann-json3-dev pkg-config
+sudo apt-get install cppzmq-dev libboost-dev libuv1-dev nlohmann-json3-dev pkg-config
 ```
+
+For Windows, see the [Windows build instructions](/docs/build.md).
 
 ```sh
 cmake -S . -B build
 cmake --build build
 ```
 
-### Run the IPC round trip
-
-Start the engine from the repository root in one terminal.
+### Run the server
 
 ```sh
-./build/duckinfer engine ipc:///tmp/duckinfer-quickstart.sock
+./build/duckinfer serve
 ```
 
-Wait for `Engine ready`, then send a request from a second terminal in the same directory.
+Wait for `Gateway ready`. In Postman, open a WebSocket connection to `ws://127.0.0.1:8080/generate` and send this JSON message. [Postman WebSocket guide](https://learning.postman.com/docs/use/send-requests/protocols/websocket/work-with-websocket-messages)
 
-```sh
-./build/duckinfer gateway ipc:///tmp/duckinfer-quickstart.sock request-1 "Hello"
+```json
+{"type":"generate","request_id":"request-1","prompt":"Hello"}
 ```
 
-Check that the gateway prints this reply.
-
-```text
-request-1 DuckInfer engine reply
-```
-
-Press Ctrl+C in the engine terminal to stop it.
+The current build sends the fixed text `DuckInfer engine reply` in a `delta` message, followed by `finished`. Both carry `request-1`. Press Ctrl+C to stop DuckInfer.
 
 ## Documentation
 

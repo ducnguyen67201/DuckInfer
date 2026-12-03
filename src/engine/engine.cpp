@@ -17,7 +17,8 @@
 namespace duckinfer {
 namespace {
 
-constexpr int reply_send_timeout_ms = 500;
+constexpr int              REPLY_SEND_TIMEOUT_MS = 500;
+constexpr std::string_view FIXED_REPLY           = "DuckInfer engine reply";
 
 struct ReceivedSubmit {
     zmq::message_t   routing_identity;
@@ -53,18 +54,28 @@ bool send_event(zmq::socket_t & socket, const zmq::message_t & routing_identity,
 
 }  // namespace
 
-EngineEndpoint::EngineEndpoint(const std::string & endpoint) : socket_(context_, zmq::socket_type::router) {
+EngineEndpoint::EngineEndpoint() {
+    bind(transport::AUTOMATIC_ENGINE_BIND_ADDRESS);
+}
+
+EngineEndpoint::EngineEndpoint(const std::string & endpoint) {
     transport::validate_ipc_address(endpoint);
+    bind(endpoint);
+}
+
+std::string EngineEndpoint::bound_address() const {
+    return socket_.get(zmq::sockopt::last_endpoint);
+}
+
+void EngineEndpoint::bind(std::string_view endpoint) {
     socket_.set(zmq::sockopt::router_mandatory, 1);
     socket_.set(zmq::sockopt::linger, 0);
-    socket_.set(zmq::sockopt::sndtimeo, reply_send_timeout_ms);
-    socket_.set(zmq::sockopt::maxmsgsize, static_cast<std::int64_t>(protocol::max_message_bytes));
-    socket_.bind(endpoint);
+    socket_.set(zmq::sockopt::sndtimeo, REPLY_SEND_TIMEOUT_MS);
+    socket_.set(zmq::sockopt::maxmsgsize, static_cast<std::int64_t>(protocol::MAX_MESSAGE_BYTES));
+    socket_.bind(std::string(endpoint));
 }
 
 void EngineEndpoint::serve(std::string_view response_text, bool print_submit) {
-    std::cout << "Engine ready\n" << std::flush;
-
     for (;;) {
         try {
             const auto [routing_identity, request] = receive_submit(socket_);
@@ -92,7 +103,14 @@ void EngineEndpoint::serve(std::string_view response_text, bool print_submit) {
 Engine::Engine(const std::string & endpoint) : engine_endpoint_(endpoint) {}
 
 void Engine::run(bool print_submit) {
-    engine_endpoint_.serve("DuckInfer engine reply", print_submit);
+    std::cout << "Engine ready\n" << std::flush;
+    engine_endpoint_.serve(FIXED_REPLY, print_submit);
+}
+
+void Engine::run_supervised() {
+    Engine engine;
+    std::cout << "Engine ready " << engine.engine_endpoint_.bound_address() << '\n' << std::flush;
+    engine.engine_endpoint_.serve(FIXED_REPLY);
 }
 
 }  // namespace duckinfer

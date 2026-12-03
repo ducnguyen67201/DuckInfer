@@ -5,7 +5,10 @@
 
 namespace duckinfer::transport {
 
+inline constexpr std::string_view AUTOMATIC_ENGINE_BIND_ADDRESS = "tcp://127.0.0.1:*";
+
 void validate_ipc_address(std::string_view address);
+void validate_local_engine_address(std::string_view address);
 
 }  // namespace duckinfer::transport
 

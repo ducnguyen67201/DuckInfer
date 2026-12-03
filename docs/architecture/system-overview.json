@@ -302,7 +302,7 @@
     {
       "from": "engine_client",
       "to": "engine_endpoint",
-      "label": "ZMQ over ipc://",
+      "label": "Local ZMQ",
       "variant": "emphasis"
     },
     {

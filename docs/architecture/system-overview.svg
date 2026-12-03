@@ -1200,7 +1200,7 @@ opened. The complete license is preserved in
         </g>
         <g data-graph-role="automatic-crossover" style="--step:4">
           <path data-graph-role="automatic-crossover-underlay" d="M 835 749.5 L 1100 749.5" fill="none" stroke="var(--mask)" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="engine_client" data-edge-to="engine_endpoint" data-edge-label="ZMQ over ipc://" data-edge-key="4" data-composition-points="835,749.5;1100,749.5" data-composition-crossover="halo" data-composition-independent="true" d="M 835 749.5 L 1100 749.5" class="a-emphasis" data-animate="edge" style="--step: 4;" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
+          <path data-edge-from="engine_client" data-edge-to="engine_endpoint" data-edge-label="Local ZMQ" data-edge-key="4" data-composition-points="835,749.5;1100,749.5" data-composition-crossover="halo" data-composition-independent="true" d="M 835 749.5 L 1100 749.5" class="a-emphasis" data-animate="edge" style="--step: 4;" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:5">
           <path data-graph-role="automatic-crossover-underlay" d="M 1187 369 L 1187 260" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
@@ -1475,9 +1475,9 @@ opened. The complete license is preserved in
           <rect x="648" y="568.5" width="82" height="14" rx="3" class="c-mask"/>
           <text x="689" y="578.5" class="t-edge-emphasis" font-size="10" font-weight="500" textLength="78" lengthAdjust="spacingAndGlyphs" text-anchor="middle">Submit / events</text>
         </g>
-        <g data-edge-from="engine_client" data-edge-to="engine_endpoint" data-edge-label="ZMQ over ipc://" data-edge-key="4">
-          <rect x="926.5" y="729.5" width="82" height="14" rx="3" class="c-mask"/>
-          <text x="967.5" y="739.5" class="t-edge-emphasis" font-size="10" font-weight="500" textLength="78" lengthAdjust="spacingAndGlyphs" text-anchor="middle">ZMQ over ipc://</text>
+        <g data-edge-from="engine_client" data-edge-to="engine_endpoint" data-edge-label="Local ZMQ" data-edge-key="4">
+          <rect x="940.9" y="729.5" width="53.199999999999996" height="14" rx="3" class="c-mask"/>
+          <text x="967.5" y="739.5" class="t-edge-emphasis" font-size="10" font-weight="500" textLength="49.199999999999996" lengthAdjust="spacingAndGlyphs" text-anchor="middle">Local ZMQ</text>
         </g>
         <g data-edge-from="scheduler" data-edge-to="kv" data-edge-label="Reserve / release" data-edge-key="5">
           <rect x="1141.2" y="349" width="91.6" height="14" rx="3" class="c-mask"/>

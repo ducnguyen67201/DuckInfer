@@ -14,8 +14,8 @@ namespace {
 
 using Json = nlohmann::json;
 
-constexpr int         protocol_version     = 1;
-constexpr std::size_t max_request_id_bytes = 256;
+constexpr int         PROTOCOL_VERSION     = 1;
+constexpr std::size_t MAX_REQUEST_ID_BYTES = 256;
 
 const Json & required_field(const Json & message, const char * key) {
     const auto field = message.find(key);
@@ -51,7 +51,7 @@ Json parse_message(std::string_view payload) {
         throw std::invalid_argument("Expected an IPC message as a JSON object");
     }
     const auto & version = required_field(message, "version");
-    if (!version.is_number_integer() || version != protocol_version) {
+    if (!version.is_number_integer() || version != PROTOCOL_VERSION) {
         throw std::invalid_argument("Unsupported IPC protocol version");
     }
     return message;
@@ -59,7 +59,7 @@ Json parse_message(std::string_view payload) {
 
 Json make_message(const char * type, const EngineRequestId & request_id) {
     return Json{
-        { "version",    protocol_version   },
+        { "version",    PROTOCOL_VERSION   },
         { "type",       type               },
         { "request_id", request_id.value() },
     };
@@ -68,7 +68,7 @@ Json make_message(const char * type, const EngineRequestId & request_id) {
 }  // namespace
 
 EngineRequestId::EngineRequestId(std::string value) : value_(std::move(value)) {
-    if (value_.empty() || value_.size() > max_request_id_bytes) {
+    if (value_.empty() || value_.size() > MAX_REQUEST_ID_BYTES) {
         throw std::invalid_argument("IPC request ID must be between 1 and 256 bytes");
     }
 }

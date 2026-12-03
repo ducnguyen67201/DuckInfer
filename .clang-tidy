@@ -11,6 +11,9 @@ Checks: >-
   portability-*,
   misc-*,
   -misc-no-recursion
+WarningsAsErrors: readability-identifier-naming
+HeaderFilterRegex: '(^|/)src/'
 FormatStyle: none
 CheckOptions:
   readability-function-size.NestingThreshold: 4
+  readability-identifier-naming.ConstexprVariableCase: UPPER_CASE

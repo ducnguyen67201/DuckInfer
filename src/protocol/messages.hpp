@@ -9,7 +9,7 @@
 
 namespace duckinfer::protocol {
 
-inline constexpr std::size_t max_message_bytes = 65'536;
+inline constexpr std::size_t MAX_MESSAGE_BYTES = 65'536;
 
 class EngineRequestId {
   public:
