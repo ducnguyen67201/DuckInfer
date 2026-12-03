@@ -5,6 +5,7 @@
 - [README.md](README.md) is the entry point. Keep the project summary, current capabilities, and shortest verified build and run example there.
 - Start with the [system overview](docs/architecture/README.md) for the full request path. See the [C++ module design](docs/architecture/cpp-module-design.md) for the proposed classes and their responsibilities.
 - Use code, build and test results, and Git to verify project status. Check the remote branch before describing a local change as published. Use Git history for routine changes.
+- When asked to open a DuckInfer issue, look for an existing issue first, then use the [issue script](scripts/create-issue.sh) with the [implementation template](.github/ISSUE_TEMPLATE/implementation.md) headings.
 
 ## C++ readability
 
