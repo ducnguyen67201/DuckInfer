@@ -19,10 +19,21 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Lint Markdown links
+        run: |
+          python3 -m venv "$RUNNER_TEMP/duckinfer-docs"
+          "$RUNNER_TEMP/duckinfer-docs/bin/python" -m pip install markdown-it-py==4.3.0
+          "$RUNNER_TEMP/duckinfer-docs/bin/python" scripts/lint-markdown-links.py
+
       - name: Check formatting with clang-format
         run: |
           git ls-files -z -- '*.c' '*.cc' '*.cpp' '*.cxx' '*.h' '*.hh' '*.hpp' '*.hxx' '*.cu' '*.cuh' |
             xargs -0 -r clang-format-18 --dry-run --Werror --
+
+      - name: Install C++ dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cppzmq-dev nlohmann-json3-dev pkg-config
 
       - name: Configure CMake
         run: cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++-18 -DCMAKE_EXPORT_COMPILE_COMMANDS=ON

@@ -26,3 +26,9 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+External build dependencies
+
+- cppzmq, MIT License. https://github.com/zeromq/cppzmq/blob/master/LICENSE
+- libzmq, Mozilla Public License 2.0. https://github.com/zeromq/libzmq/blob/master/LICENSE
+- JSON for Modern C++, MIT License. https://github.com/nlohmann/json/blob/develop/LICENSE.MIT
