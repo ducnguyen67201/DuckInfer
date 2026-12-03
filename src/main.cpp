@@ -1,5 +1,6 @@
 #include "cli/arguments.hpp"
 #include "cli/inspect_checkpoint.hpp"
+#include "cli/models.hpp"
 #include "engine/engine.hpp"
 #include "gateway/gateway.hpp"
 #include "server/engine_process.hpp"
@@ -40,6 +41,9 @@ int main(int argc, char ** argv) {
         }
         if (mode == "inspect-checkpoint" && args.size() == 3) {
             duckinfer::cli::inspect_checkpoint(args[2], std::cout);
+            return EXIT_SUCCESS;
+        }
+        if (mode == "models" && duckinfer::cli::manage_models(args.subspan(2), std::cout)) {
             return EXIT_SUCCESS;
         }
         if (mode == "serve") {

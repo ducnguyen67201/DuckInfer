@@ -40,6 +40,7 @@ add_executable(duckinfer
     src/cli/arguments.cpp
     src/cli/checkpoint_download_progress.cpp
     src/cli/inspect_checkpoint.cpp
+    src/cli/models.cpp
     src/gateway/gateway.cpp
     src/gateway/engine_client.cpp
     src/gateway/engine_worker.cpp
@@ -84,4 +85,10 @@ if(BUILD_TESTING)
     target_link_libraries(duckinfer_hugging_face_checkpoint_test PRIVATE duckinfer_checkpoint)
     add_test(NAME hugging_face_checkpoint COMMAND duckinfer_hugging_face_checkpoint_test)
     set_tests_properties(hugging_face_checkpoint PROPERTIES LABELS integration)
+
+    add_test(NAME models_cli
+        COMMAND ${CMAKE_COMMAND} "-DDUCKINFER=$<TARGET_FILE:duckinfer>"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/models_cli_test.cmake"
+    )
+    set_tests_properties(models_cli PROPERTIES LABELS integration)
 endif()
