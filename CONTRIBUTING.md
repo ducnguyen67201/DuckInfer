@@ -19,6 +19,16 @@ Follow the boundaries in the [system overview](docs/architecture/README.md). The
 - Run the build and relevant checks. For inference changes, describe how you verified the output. Include the measured workload and setup when claiming a performance improvement.
 - In review, trace one input through the change. Check that the names, ownership, and boundaries make it easy to explain what happens and where work can fail.
 
+## Track implementation work
+
+Start the [Implementation task template](.github/ISSUE_TEMPLATE/implementation.md) with the current behavior and the intended outcome. Link to the specific design section, code, or prior issue a contributor should read first. Add the scope, acceptance checks, and any prerequisite issues. With GitHub CLI authenticated, run this from the repository root using a Markdown file for the issue body.
+
+```sh
+./scripts/create-issue.sh "Issue title" path/to/issue.md
+```
+
+Pass `-` as the second argument to read the body from standard input. The script opens the issue in DuckInfer and prints its URL.
+
 ## Pull request checks
 
 The [GitHub Actions workflow](.github/workflows/ci.yml) runs when a pull request opens, reopens, or receives a new commit. It checks source formatting, builds the program with Clang, runs `clang-tidy` against the CMake compilation database, and launches the executable. The build checks C++ types. Review `clang-tidy` warnings in the job log.
