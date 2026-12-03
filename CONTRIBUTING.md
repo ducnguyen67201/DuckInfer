@@ -29,6 +29,19 @@ Start the [Implementation task template](/.github/ISSUE_TEMPLATE/implementation.
 
 Pass `-` as the second argument to read the body from standard input. The script opens the issue in DuckInfer and prints its URL.
 
+By default, the script assigns one label using the first matching title rule below. It matches whole words and ignores capitalization.
+
+1. `documentation` for titles starting with `doc`, `docs`, `document`, `documentation`, or `README`, or a documentation edit such as `Update the README` or `Fix docs`.
+2. `bug` for titles starting with `bug`, `bugfix`, `crash`, `fix`, or `regression`.
+3. `question` for titles starting with `question`, `how`, or `why`, or ending in a question mark.
+4. `enhancement` for other titles, including routine implementation work.
+
+To override the inferred label, append one `--label NAME` for each label you want. Use the exact label names from DuckInfer and quote names containing spaces. The script checks every label against the repository before creating the issue.
+
+```sh
+./scripts/create-issue.sh "Fix model loading" path/to/issue.md --label bug --label "help wanted"
+```
+
 ## Pull request checks
 
 The [GitHub Actions workflow](/.github/workflows/ci.yml) runs when a pull request opens, reopens, or receives a new commit. It lints Markdown links, checks source formatting, builds the program with Clang, runs the C++ tests and `clang-tidy`, and launches the executable. Review `clang-tidy` warnings in the job log.
