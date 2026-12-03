@@ -38,6 +38,10 @@ cmake --build build
 - [System overview](docs/architecture/README.md)
 - [Contributing](CONTRIBUTING.md)
 
+## License
+
+DuckInfer's original code and documentation are all rights reserved. See the [copyright notice](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES).
+
 ## Acknowledgements
 
 <!-- Credit third-party libraries and contributions here as the project grows. -->
