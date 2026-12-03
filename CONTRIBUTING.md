@@ -31,7 +31,15 @@ Pass `-` as the second argument to read the body from standard input. The script
 
 ## Pull request checks
 
-The [GitHub Actions workflow](/.github/workflows/ci.yml) runs when a pull request opens, reopens, or receives a new commit. It lints Markdown links, checks source formatting, builds the program with Clang, runs `clang-tidy` against the CMake compilation database, and launches the executable. The build checks C++ types. Review `clang-tidy` warnings in the job log.
+The [GitHub Actions workflow](/.github/workflows/ci.yml) runs when a pull request opens, reopens, or receives a new commit. It lints Markdown links, checks source formatting, builds the program with Clang, runs the C++ tests and `clang-tidy`, and launches the executable. Review `clang-tidy` warnings in the job log.
+
+After building, run the same C++ tests locally. The checkpoint tests use a small generated fixture and run offline.
+
+```sh
+ctest --test-dir build --output-on-failure
+```
+
+With a multi-config generator such as Visual Studio, add `-C Release` or select the configuration you built.
 
 ## Verify checkpoint loading
 
