@@ -3,7 +3,7 @@
 ## Where to look
 
 - [README.md](README.md) is the entry point. Keep the project summary, current capabilities, and shortest verified build and run example there.
-- [docs/architecture/](docs/architecture/) holds the serving design. The [diagram JSON](docs/architecture/duckinfer-serving-architecture.json) is the editable source. The [SVG](docs/architecture/duckinfer-serving-architecture.svg) is its rendered copy.
+- Start with the [system overview](docs/architecture/README.md) for the full request path. See the [C++ module design](docs/architecture/cpp-module-design.md) for the proposed classes and their responsibilities.
 - Use code, build and test results, and Git to verify project status. Check the remote branch before describing a local change as published. Use Git history for routine changes.
 
 ## C++ readability
@@ -16,6 +16,7 @@
 
 - Update the affected docs in the same change as an interface, command, supported platform, or architectural change. Keep instructions in one place and link to them from elsewhere.
 - Keep short build instructions in the README. Add `docs/build.md` when supported platforms need separate instructions, and link it from the README.
+- Name architecture files after their subject in kebab-case. Give each diagram's JSON and SVG the same base name and set reading order in the architecture README.
 - Edit architecture diagrams in place. Regenerate the SVG from its JSON and include both in the same change. Check the README links and keep generated viewers, previews, and local build files out of commits.
 - Label capabilities as planned or implemented. State which platforms and backends have been verified. Run changed commands where possible and name any platforms still untested.
 - For a major design decision, record its date, status, rationale, alternatives, and a link to the relevant issue or pull request when available. Keep the note with the related architecture docs.

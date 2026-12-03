@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/status-early%20development-b57614" alt="Status: early development">
 </p>
 
-<p align="center"><a href="docs/architecture/README.md">Architecture</a> · <a href="CONTRIBUTING.md">Contributing</a></p>
+<p align="center"><a href="docs/architecture/README.md">System overview</a> · <a href="CONTRIBUTING.md">Contributing</a></p>
 
 ## Description
 

@@ -10,7 +10,7 @@
 
 ## Keep responsibilities clear
 
-Follow the boundaries in the [serving design](docs/architecture/duckinfer-serving-architecture.svg). The scheduler chooses which requests and tokens to run. The model runner executes that plan and returns results. The gateway delivers those results to the right client. Within one component, start with concrete types and introduce an interface when it serves a real boundary, such as CPU and Metal implementations of the same model step.
+Follow the boundaries in the [system overview](docs/architecture/README.md). The scheduler chooses which requests and tokens to run. The model runner executes that plan and returns results. The gateway delivers those results to the right client. Within one component, start with concrete types and introduce an interface when it serves a real boundary, such as CPU and Metal implementations of the same model step.
 
 ## Before submitting a change
 

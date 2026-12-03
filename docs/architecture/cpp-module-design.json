@@ -1,0 +1,95 @@
+{
+  "schema_version": 1,
+  "diagram_type": "class",
+  "meta": {
+    "title": "DuckInfer | Proposed Gateway and Engine Classes",
+    "locale": "en",
+    "quality_profile": "showcase",
+    "output": ".archify/cpp-module-design/cpp-module-design.html",
+    "legend": {
+      "entries": {"dependency": {"label": "Proposed class dependency"}}
+    },
+    "repository": {
+      "url": "https://github.com/ducnguyen67201/DuckInfer.git",
+      "revision": "22855ef07fcdc417ae2316f11ec2397cfa9aff1b"
+    }
+  },
+  "layout": {
+    "mode": "grid",
+    "typeW": 194,
+    "gapX": 72,
+    "gapY": 82
+  },
+  "types": [
+    {
+      "id": "gateway",
+      "label": "Gateway",
+      "kind": "class",
+      "sublabel": "Proposed client-facing role",
+      "row": 0,
+      "col": 0,
+      "sources": [
+        {"path": "docs/architecture/duckinfer-serving-architecture.json", "line": 389, "end_line": 405, "label": "Gateway responsibilities in the system proposal"}
+      ]
+    },
+    {
+      "id": "engine",
+      "label": "Engine",
+      "kind": "class",
+      "sublabel": "Proposed inference role",
+      "row": 0,
+      "col": 1.5,
+      "sources": [
+        {"path": "docs/architecture/duckinfer-serving-architecture.json", "line": 409, "end_line": 414, "label": "Engine responsibilities in the system proposal"}
+      ]
+    },
+    {
+      "id": "request_stream_router",
+      "label": "RequestStreamRouter",
+      "kind": "class",
+      "sublabel": "Routes replies to clients",
+      "row": 1,
+      "col": 0,
+      "sources": [
+        {"path": "docs/architecture/duckinfer-serving-architecture.json", "line": 398, "end_line": 405, "label": "Proposed request routing"}
+      ]
+    },
+    {
+      "id": "scheduler",
+      "label": "Scheduler",
+      "kind": "class",
+      "sublabel": "Chooses what runs next",
+      "row": 1,
+      "col": 1,
+      "sources": [
+        {"path": "docs/architecture/duckinfer-serving-architecture.json", "line": 409, "end_line": 414, "label": "Proposed work selection"}
+      ]
+    },
+    {
+      "id": "model_runner",
+      "label": "ModelRunner",
+      "kind": "class",
+      "sublabel": "Runs model steps",
+      "row": 1,
+      "col": 2,
+      "sources": [
+        {"path": "docs/architecture/duckinfer-serving-architecture.json", "line": 409, "end_line": 414, "label": "Proposed model execution"}
+      ]
+    }
+  ],
+  "relationships": [
+    {"from": "gateway", "to": "request_stream_router", "kind": "dependency", "label": "Routes replies"},
+    {"from": "engine", "to": "scheduler", "kind": "dependency", "label": "Plans work"},
+    {"from": "engine", "to": "model_runner", "kind": "dependency", "label": "Runs work"}
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Design scaffold",
+      "items": [
+        "Gateway and Engine are example names for the top-level classes. Add collaborators as their behavior is built.",
+        "The current starter CLI prints DuckInfer. The two processes and their classes are proposed."
+      ]
+    }
+  ]
+}
