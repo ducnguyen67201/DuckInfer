@@ -20,6 +20,7 @@ endif()
 add_executable(duckinfer
     src/main.cpp
     src/cli/arguments.cpp
+    src/cli/inspect_checkpoint.cpp
     src/gateway/gateway.cpp
     src/gateway/engine_client.cpp
     src/gateway/engine_worker.cpp
@@ -27,6 +28,9 @@ add_executable(duckinfer
     src/gateway/websocket_endpoint.cpp
     src/server/engine_process.cpp
     src/engine/engine.cpp
+    src/model/checkpoint.cpp
+    src/model/qwen2_checkpoint.cpp
+    src/model/safetensors.cpp
     src/protocol/messages.cpp
     src/transport/ipc_address.cpp
 )
