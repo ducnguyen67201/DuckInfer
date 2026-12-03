@@ -1,0 +1,511 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "DuckInfer | Serving Architecture",
+    "locale": "en",
+    "quality_profile": "showcase",
+    "output": ".archify/duckinfer-serving-architecture.html"
+  },
+  "components": [
+    {
+      "id": "client",
+      "type": "external",
+      "label": "Client",
+      "sublabel": "Stream or wait",
+      "pos": [
+        40,
+        369
+      ],
+      "size": [
+        131,
+        65
+      ]
+    },
+    {
+      "id": "serve",
+      "type": "backend",
+      "label": "serve",
+      "sublabel": "Launch and supervise",
+      "pos": [
+        305,
+        195
+      ],
+      "size": [
+        174,
+        65
+      ]
+    },
+    {
+      "id": "ws",
+      "type": "frontend",
+      "label": "WebSocketEndpoint",
+      "sublabel": "Validate and encode JSON",
+      "pos": [
+        305,
+        369
+      ],
+      "size": [
+        174,
+        65
+      ]
+    },
+    {
+      "id": "router",
+      "type": "backend",
+      "label": "RequestStreamRouter",
+      "sublabel": "Request routing and delivery",
+      "pos": [
+        637,
+        369
+      ],
+      "size": [
+        198,
+        65
+      ]
+    },
+    {
+      "id": "engine_client",
+      "type": "messagebus",
+      "label": "EngineClient",
+      "sublabel": "ZMQ DEALER",
+      "pos": [
+        637,
+        717
+      ],
+      "size": [
+        198,
+        65
+      ]
+    },
+    {
+      "id": "engine_endpoint",
+      "type": "messagebus",
+      "label": "EngineEndpoint",
+      "sublabel": "ZMQ ROUTER",
+      "pos": [
+        1100,
+        717
+      ],
+      "size": [
+        174,
+        65
+      ]
+    },
+    {
+      "id": "scheduler",
+      "type": "backend",
+      "label": "Scheduler",
+      "sublabel": "Admission, queue and batch plans",
+      "pos": [
+        1100,
+        369
+      ],
+      "size": [
+        174,
+        65
+      ]
+    },
+    {
+      "id": "kv",
+      "type": "database",
+      "label": "KVCacheManager",
+      "sublabel": "Reserve and release KV capacity",
+      "pos": [
+        1100,
+        195
+      ],
+      "size": [
+        174,
+        65
+      ]
+    },
+    {
+      "id": "runner",
+      "type": "backend",
+      "label": "ModelRunner",
+      "sublabel": "Qwen forward and sampling",
+      "pos": [
+        1463,
+        369
+      ],
+      "size": [
+        163,
+        65
+      ]
+    },
+    {
+      "id": "checkpoint",
+      "type": "database",
+      "label": "Model checkpoint",
+      "sublabel": "Qwen SafeTensors on disk",
+      "pos": [
+        1463,
+        39
+      ],
+      "size": [
+        173,
+        65
+      ]
+    },
+    {
+      "id": "device_memory",
+      "type": "database",
+      "label": "Device memory",
+      "sublabel": "Shared weights and active KV",
+      "pos": [
+        1463,
+        873
+      ],
+      "size": [
+        173,
+        65
+      ]
+    },
+    {
+      "id": "model_registry",
+      "type": "cloud",
+      "label": "Model repository",
+      "sublabel": "Hugging Face and model revision",
+      "pos": [
+        1100,
+        39
+      ],
+      "size": [
+        174,
+        65
+      ]
+    },
+    {
+      "id": "gpu_backend",
+      "type": "backend",
+      "label": "GPUBackend",
+      "sublabel": "Custom Metal kernels",
+      "pos": [
+        1458,
+        541
+      ],
+      "size": [
+        173,
+        65
+      ]
+    },
+    {
+      "id": "input",
+      "type": "backend",
+      "label": "InputProcessor",
+      "sublabel": "Chat template and token IDs",
+      "pos": [
+        978,
+        541
+      ],
+      "size": [
+        173,
+        65
+      ]
+    },
+    {
+      "id": "output",
+      "type": "backend",
+      "label": "OutputProcessor",
+      "sublabel": "Detokenize and report usage",
+      "pos": [
+        1221,
+        541
+      ],
+      "size": [
+        173,
+        65
+      ]
+    },
+    {
+      "id": "benchmark",
+      "type": "external",
+      "label": "Benchmark runner",
+      "sublabel": "C++ replay and metrics",
+      "pos": [
+        40,
+        545
+      ],
+      "size": [
+        152,
+        65
+      ]
+    },
+    {
+      "id": "baseline",
+      "type": "external",
+      "label": "Reference server",
+      "sublabel": "MLX-LM or vLLM",
+      "pos": [
+        40,
+        745
+      ],
+      "size": [
+        152,
+        65
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "security-group",
+      "label": "Gateway process · C++",
+      "wraps": [
+        "serve",
+        "ws",
+        "router",
+        "engine_client"
+      ],
+      "pad": 22
+    },
+    {
+      "kind": "security-group",
+      "label": "Engine process · C++",
+      "wraps": [
+        "engine_endpoint",
+        "scheduler",
+        "kv",
+        "runner",
+        "gpu_backend",
+        "input",
+        "output"
+      ],
+      "pad": 22
+    }
+  ],
+  "connections": [
+    {
+      "from": "serve",
+      "to": "ws",
+      "label": "Bind when ready",
+      "variant": "default"
+    },
+    {
+      "from": "client",
+      "to": "ws",
+      "label": "WS /generate",
+      "variant": "emphasis"
+    },
+    {
+      "from": "ws",
+      "to": "router",
+      "label": "Generate / cancel",
+      "variant": "emphasis"
+    },
+    {
+      "from": "router",
+      "to": "engine_client",
+      "label": "Submit / events",
+      "variant": "emphasis"
+    },
+    {
+      "from": "engine_client",
+      "to": "engine_endpoint",
+      "label": "ZMQ over ipc://",
+      "variant": "emphasis"
+    },
+    {
+      "from": "scheduler",
+      "to": "kv",
+      "label": "Reserve / release",
+      "variant": "default"
+    },
+    {
+      "from": "scheduler",
+      "to": "runner",
+      "label": "Execute StepPlan",
+      "variant": "emphasis"
+    },
+    {
+      "from": "checkpoint",
+      "to": "runner",
+      "label": "Read at startup",
+      "variant": "default"
+    },
+    {
+      "from": "gpu_backend",
+      "to": "device_memory",
+      "label": "Load weights / use KV",
+      "variant": "default"
+    },
+    {
+      "from": "model_registry",
+      "to": "checkpoint",
+      "label": "Pull if missing",
+      "variant": "default"
+    },
+    {
+      "from": "runner",
+      "to": "gpu_backend",
+      "label": "Execute step",
+      "variant": "emphasis"
+    },
+    {
+      "from": "engine_endpoint",
+      "to": "input",
+      "label": "Registered submit",
+      "variant": "emphasis"
+    },
+    {
+      "from": "input",
+      "to": "scheduler",
+      "label": "Prompt IDs / status",
+      "variant": "emphasis"
+    },
+    {
+      "from": "engine_endpoint",
+      "to": "scheduler",
+      "label": "Register / cancel",
+      "variant": "default"
+    },
+    {
+      "from": "scheduler",
+      "to": "output",
+      "label": "Tokens / status",
+      "variant": "default"
+    },
+    {
+      "from": "output",
+      "to": "engine_endpoint",
+      "label": "Deltas / terminal",
+      "variant": "default"
+    },
+    {
+      "from": "benchmark",
+      "to": "ws",
+      "label": "WebSocket replay",
+      "variant": "dashed"
+    },
+    {
+      "from": "benchmark",
+      "to": "baseline",
+      "label": "HTTP/SSE replay",
+      "variant": "dashed"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Startup and connection ownership",
+      "items": [
+        "serve resolves a local or pinned model revision. It opens /generate after the engine warms up and reports its usable KV capacity.",
+        "WebSocketEndpoint parses and validates client JSON, then encodes responses with one bounded writer per connection."
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Request routing",
+      "items": [
+        "The client supplies an ID unique among active requests on its socket. The router assigns a server request ID.",
+        "RequestStreamRouter stores server request ID to connection and client request ID before submitting to the engine.",
+        "The router delivers events with the original client ID. It removes the route after a terminal event is queued for delivery or the socket closes.",
+        "The client chooses stream or wait per generation. Both modes use ZMQ and the same scheduler queue.",
+        "The router sends streaming text as deltas. For wait mode it holds a bounded text buffer and sends the full text on completion."
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Engine responsibilities",
+      "items": [
+        "EngineEndpoint validates Submit and registers its request in the scheduler-owned state table before invoking InputProcessor. Cancel addresses that same record.",
+        "The scheduler selects a batch. ModelRunner runs it on the assigned GPU and samples tokens for each request.",
+        "ModelRunner loads checkpoint tensors and calls our GPU backend to execute the forward pass. The engine reports usable KV capacity after warmup."
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Input and output processing",
+      "items": [
+        "InputProcessor applies the chat template, tokenizes the prompt and checks prompt length plus the output cap. The scheduler rechecks request state before queueing.",
+        "OutputProcessor detokenizes sampled IDs incrementally, flushes pending text before Finished, and attaches usage and the finish reason.",
+        "The gateway routes the resulting text and chooses streaming or one completion message."
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Weights and KV cache",
+      "items": [
+        "The local checkpoint holds pretrained weights in SafeTensors, model config and tokenizer files. The engine loads a pinned revision.",
+        "The runner loads one model per engine. Requests share its weights in GPU-accessible memory.",
+        "KVCacheManager accounts for per-request capacity and owns cache lifetime. The runner owns the K/V tensors in device memory and exposes cache handles.",
+        "Context includes prompt and generated tokens. Active requests share weights and add to the KV budget as their contexts grow.",
+        "The first design reserves KV capacity for the prompt and output cap before running a request. A request waits for free capacity or is rejected if it can never fit."
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Request lifecycle",
+      "items": [
+        "The usual path is preprocessing, queued, prefilling, decoding, completed. Accepted means the tokenized request made it into the queue.",
+        "Cancel is idempotent. If a request is preprocessing or queued, completion of tokenization cannot enqueue it after cancel. Running requests stop getting new work.",
+        "When cancel wins, discard late results and free affected KV after the current GPU step completes. Each request has one terminal outcome."
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Admission and deadlines",
+      "items": [
+        "Bound WebSocket frame bytes, outstanding requests per connection, and total gateway routes. Before preprocessing, cap pending request count and raw prompt bytes across the engine.",
+        "Before queueing, cap total waiting prompt tokens. Reject overflow as overloaded and expire requests at their deadline. Release pending capacity when the work using it retires."
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "ZMQ message and failure contract",
+      "items": [
+        "Each message has a protocol version, type and server request ID. Commands are Submit and Cancel. Events are Accepted, Delta, Finished, Rejected and Failed.",
+        "Number text deltas starting at 1. Finished includes last_seq after the detokenizer flushes. The gateway requires every sequence through last_seq for a successful completion.",
+        "Enable ROUTER_MANDATORY and use bounded, nonblocking sends. On a sequence gap, undeliverable output, deadline or engine exit, fail the affected requests, clear their routes and cancel remaining engine work where reachable."
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "GPU step contract",
+      "items": [
+        "StepPlan specifies step ID, request ID, prefill or decode work, token range and positions, and KV cache handles. Scheduler checks total tokens and the per-step prefill cap.",
+        "After GPU completion, StepResult reports step ID, request IDs, completed token counts and sampled IDs. The scheduler commits valid results and releases KV for cancelled or completed requests."
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Phase 1 stack decision",
+      "items": [
+        "Use C++20 and CMake for the gateway, engine, benchmark runner, and correctness tools.",
+        "Implement checkpoint loading, the Qwen forward pass, token sampling, and KV storage in the engine.",
+        "Start with a single prompt and fixed token IDs on a CPU reference path. Check logits and greedy tokens against a separate reference.",
+        "Use Apple metal-cpp to allocate buffers and dispatch our own Metal kernels. Reproduce the CPU results on one Apple GPU before adding continuous batching.",
+        "Use Boost.Beast for WebSocket and cppzmq with libzmq between processes. The C++ benchmark runner and correctness tools can compare against external reference implementations."
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "GPU support by phase",
+      "items": [
+        "Phase 1 targets one Apple GPU with our Metal backend. Verify batch execution, KV limits, and both delivery modes with A and B.",
+        "Phase 2 adds our CUDA C++ backend on one Linux NVIDIA GPU. Reuse the request and step contracts and verify the same model against the reference.",
+        "Phase 3 adds one serving replica per GPU. The gateway routes each request to a ready replica with capacity and keeps it there for the life of the request."
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Benchmark setup",
+      "items": [
+        "Run the benchmark on demand outside the serving processes. Replay one workload through the WebSocket or HTTP/SSE client adapter.",
+        "Use MLX-LM on the Mac for Phase 1 and vLLM on the same Linux GPU as our engine for Phase 2. Run the two targets separately.",
+        "Match the checkpoint and precision where supported, the tokenizer and chat template, input and output limits, sampling settings, warmup, and prefix-cache state. Record any differences."
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Benchmark workloads and results",
+      "items": [
+        "Compare streaming A alone, A with a short B, and A with a long-prompt B. Keep B’s output cap fixed and submit B after A’s first visible text.",
+        "Sweep fixed offered arrival rates through saturation. Schedule arrivals independently of responses and keep failures and rejections in the report.",
+        "Record first visible text, completion latency, streamed text gaps, output tokens per second, and failures or rejections. Capture queue time and KV memory when exposed.",
+        "Report p50 and p95 latency and, for defined latency targets, successful requests per second meeting those targets. Client text gaps reflect the protocol and its chunking.",
+        "Save workload and run settings, per-request timestamps, actual token counts and outcomes, and a side-by-side report."
+      ]
+    }
+  ]
+}
