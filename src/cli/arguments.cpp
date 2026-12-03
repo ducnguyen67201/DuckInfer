@@ -33,7 +33,7 @@ std::chrono::milliseconds parse_timeout(std::string_view argument) {
 
 void print_usage(std::ostream & out) {
     out << "Usage:\n"
-        << "  duckinfer inspect-checkpoint <directory>\n"
+        << "  duckinfer inspect-checkpoint <directory | owner/model>\n"
         << "  duckinfer serve [--port <port>]\n"
         << "  duckinfer engine <ipc-endpoint> [--print-submit]\n"
         << "  duckinfer gateway <ipc-endpoint> <request-id> <prompt> [timeout-ms]\n";

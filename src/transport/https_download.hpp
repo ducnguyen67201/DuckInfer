@@ -1,0 +1,28 @@
+#ifndef DUCKINFER_TRANSPORT_HTTPS_DOWNLOAD_HPP
+#define DUCKINFER_TRANSPORT_HTTPS_DOWNLOAD_HPP
+
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <optional>
+#include <string_view>
+
+namespace duckinfer::transport {
+
+struct DownloadProgress {
+    std::uint64_t                bytes_received;
+    std::optional<std::uint64_t> total_bytes;
+};
+
+using DownloadProgressCallback = std::function<void(const DownloadProgress &)>;
+
+// Streams a public HTTPS response to a staging file. A failed download can leave partial bytes.
+// Progress is best-effort. The total is absent when libcurl has no positive size.
+void download_https(std::string_view                 url,
+                    const std::filesystem::path &    destination,
+                    std::optional<std::uint64_t>     max_bytes   = std::nullopt,
+                    const DownloadProgressCallback & on_progress = {});
+
+}  // namespace duckinfer::transport
+
+#endif  // DUCKINFER_TRANSPORT_HTTPS_DOWNLOAD_HPP

@@ -50,6 +50,8 @@ class Checkpoint {
   public:
     explicit Checkpoint(const std::filesystem::path & directory);
 
+    static void validate_config(const std::filesystem::path & path);
+
     const CheckpointConfig &    config() const;
     std::span<const TensorView> tensors() const;
 

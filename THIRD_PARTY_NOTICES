@@ -30,6 +30,7 @@ SOFTWARE.
 External build dependencies
 
 - Boost.Asio and Boost.Beast, Boost Software License 1.0. https://www.boost.org/LICENSE_1_0.txt
+- libcurl, curl license. https://curl.se/docs/copyright.html
 - libuv, MIT License. https://github.com/libuv/libuv/blob/v1.x/LICENSE
 - cppzmq, MIT License. https://github.com/zeromq/cppzmq/blob/master/LICENSE
 - libzmq, Mozilla Public License 2.0. https://github.com/zeromq/libzmq/blob/master/LICENSE

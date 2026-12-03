@@ -92,6 +92,10 @@ std::string_view checkpoint_field_name(CheckpointField field) {
 Checkpoint::Checkpoint(const std::filesystem::path & directory) :
     Checkpoint(directory, read_config(directory / "config.json")) {}
 
+void Checkpoint::validate_config(const std::filesystem::path & path) {
+    static_cast<void>(read_config(path));
+}
+
 Checkpoint::Checkpoint(const std::filesystem::path & directory, ResolvedConfig resolved) :
     config_(std::move(resolved.config)),
     weights_(directory / "model.safetensors") {
