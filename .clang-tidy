@@ -1,0 +1,16 @@
+---
+Checks: >-
+  -*,
+  bugprone-*,
+  readability-*,
+  -readability-function-cognitive-complexity,
+  -readability-identifier-length,
+  -readability-magic-numbers,
+  clang-analyzer-*,
+  performance-*,
+  portability-*,
+  misc-*,
+  -misc-no-recursion
+FormatStyle: none
+CheckOptions:
+  readability-function-size.NestingThreshold: 4

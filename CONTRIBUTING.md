@@ -1,0 +1,39 @@
+# Contributing to DuckInfer
+
+## Write code people can follow
+
+- Use names that say what the value represents or what the function does. Prefer `prompt_token_count`, `reserve_kv_capacity`, and `release_finished_requests`.
+- Give each function one clear job. Keep related steps together so a reader can follow the flow in order. Prefer a straightforward loop and explicit branches when they make the code easier to read.
+- Extract a helper when its name explains a domain rule, it contains logic shared by real callers, or it isolates a dependency such as a GPU API. Keep a simple operation near its caller when that makes it easier to understand.
+- Make ownership and units clear at interfaces. In the inference path, distinguish token counts, bytes, and time. Explain buffer lifetimes and synchronization requirements where callers need them.
+- Explain constraints in comments. For example, a KV allocation can be reused after the GPU step that references it completes.
+
+## Keep responsibilities clear
+
+Follow the boundaries in the [serving design](docs/architecture/duckinfer-serving-architecture.svg). The scheduler chooses which requests and tokens to run. The model runner executes that plan and returns results. The gateway delivers those results to the right client. Within one component, start with concrete types and introduce an interface when it serves a real boundary, such as CPU and Metal implementations of the same model step.
+
+## Before submitting a change
+
+- Keep the change focused and update any affected docs alongside it. Follow the documentation rules in [AGENTS.md](AGENTS.md).
+- Format changed C++ files using the root [`.clang-format`](.clang-format), taken from [llama.cpp’s configuration](https://github.com/ggml-org/llama.cpp/blob/master/.clang-format). Check the current executable with `clang-format --dry-run --Werror src/main.cpp`. On macOS with Xcode, use `xcrun clang-format` if needed.
+- Run the build and relevant checks. For inference changes, describe how you verified the output. Include the measured workload and setup when claiming a performance improvement.
+- In review, trace one input through the change. Check that the names, ownership, and boundaries make it easy to explain what happens and where work can fail.
+
+## Pull request checks
+
+The [GitHub Actions workflow](.github/workflows/ci.yml) runs when a pull request opens, reopens, or receives a new commit. It checks source formatting, builds the program with Clang, runs `clang-tidy` against the CMake compilation database, and launches the executable. The build checks C++ types. Review `clang-tidy` warnings in the job log.
+
+## Run static analysis
+
+Run `clang-tidy` on changed C++ source files. The root [`.clang-tidy`](.clang-tidy) follows [llama.cpp’s grouped-check setup](https://github.com/ggml-org/llama.cpp/blob/master/.clang-tidy) and covers bugs, readability, static analysis, performance, and portability. Review readability warnings in context. Use `clang-format` for formatting.
+
+From the repository root, configure with a Makefiles or Ninja generator to export the compiler commands, then point `clang-tidy` at the build directory.
+
+```sh
+cmake -S . -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+clang-tidy -p build src/main.cpp
+```
+
+On macOS, Homebrew provides `clang-tidy` in its `llvm` formula. If it is outside your `PATH`, use `"$(brew --prefix llvm)/bin/clang-tidy" -p build src/main.cpp` for the second command.
+
+References include the [llama.cpp contributor guide](https://github.com/ggml-org/llama.cpp/blob/master/CONTRIBUTING.md#coding-guidelines) and the [C++ Core Guidelines](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines).

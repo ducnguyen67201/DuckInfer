@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  cpp:
+    name: C++ checks
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check formatting with clang-format
+        run: |
+          git ls-files -z -- '*.c' '*.cc' '*.cpp' '*.cxx' '*.h' '*.hh' '*.hpp' '*.hxx' '*.cu' '*.cuh' |
+            xargs -0 -r clang-format-18 --dry-run --Werror --
+
+      - name: Configure CMake
+        run: cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++-18 -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+
+      - name: Build and type-check
+        run: cmake --build build
+
+      - name: Analyze C++ with clang-tidy
+        run: run-clang-tidy-18 -p build -clang-tidy-binary clang-tidy-18 -quiet
+
+      - name: Run the executable
+        run: ./build/duckinfer
