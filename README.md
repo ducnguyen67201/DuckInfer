@@ -55,6 +55,7 @@ The current build sends the fixed text `DuckInfer engine reply` in a `delta` mes
 
 - [System overview](/docs/architecture/README.md)
 - [C++ module design](/docs/architecture/cpp-module-design.md)
+- [Verify checkpoint loading](/CONTRIBUTING.md#verify-checkpoint-loading)
 - [Contributing](/CONTRIBUTING.md)
 
 ## License

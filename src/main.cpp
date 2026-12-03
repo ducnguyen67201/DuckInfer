@@ -1,4 +1,5 @@
 #include "cli/arguments.hpp"
+#include "cli/inspect_checkpoint.hpp"
 #include "engine/engine.hpp"
 #include "gateway/gateway.hpp"
 #include "server/engine_process.hpp"
@@ -35,6 +36,10 @@ int main(int argc, char ** argv) {
         const std::string_view mode = args[1];
         if (mode == "--help" && args.size() == 2) {
             duckinfer::cli::print_usage(std::cout);
+            return EXIT_SUCCESS;
+        }
+        if (mode == "inspect-checkpoint" && args.size() == 3) {
+            duckinfer::cli::inspect_checkpoint(args[2], std::cout);
             return EXIT_SUCCESS;
         }
         if (mode == "serve") {

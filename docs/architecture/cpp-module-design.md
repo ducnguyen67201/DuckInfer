@@ -18,6 +18,14 @@ The arrows show the intended dependencies within each process. Scheduling and mo
 
 `Engine` owns the `EngineEndpoint`, which binds a ZMQ ROUTER socket. The ZMQ routing identity selects the destination connection. The request ID identifies which request the reply belongs to. `Scheduler` and `ModelRunner` are class placeholders for the components that will choose and execute inference work. [`@/src/engine/engine.hpp`](/src/engine/engine.hpp)
 
+## Local model checkpoint
+
+`Checkpoint` reads `model_type` from a local `config.json`. The model registry looks up that key and selects the handler or rejects it before opening the weight file. The `qwen2` folder contains the code that validates Qwen2 config and checks tensor names and shapes after `SafetensorsFile` reads the weights. [`@/src/model/model_registry.cpp`](/src/model/model_registry.cpp) · [`@/src/model/qwen2/qwen2_checkpoint.cpp`](/src/model/qwen2/qwen2_checkpoint.cpp)
+
+`Checkpoint` owns the host buffer for one `model.safetensors` file. Tensor views expose names, shapes, and bytes in their stored BF16, FP16, or FP32 type. Fetch the checkpoint files before calling `inspect-checkpoint`. [Checkpoint loading issue](https://github.com/ducnguyen67201/DuckInfer/issues/11)
+
+Host loading was verified on macOS with Qwen2.5-0.5B-Instruct in BF16 and with FP16, FP32, and mixed-dtype fixtures. [Verify checkpoint loading](/CONTRIBUTING.md#verify-checkpoint-loading)
+
 ## Cross-platform local startup
 
 The launcher starts the engine with a system-assigned loopback ZeroMQ port. After the engine binds, the launcher passes its resolved address to the gateway. It terminates and reaps the child on shutdown. [`@/src/server/engine_process.cpp`](/src/server/engine_process.cpp)
