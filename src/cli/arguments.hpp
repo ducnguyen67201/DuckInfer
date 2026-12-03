@@ -4,6 +4,7 @@
 #include "../protocol/messages.hpp"
 
 #include <chrono>
+#include <cstdint>
 #include <iosfwd>
 #include <optional>
 #include <span>
@@ -11,9 +12,13 @@
 
 namespace duckinfer::cli {
 
+struct ServeArguments {
+    std::uint16_t port;
+};
+
 struct EngineArguments {
-    std::string endpoint;
-    bool        print_submit;
+    std::optional<std::string> endpoint;
+    bool                       print_submit;
 };
 
 struct GatewayArguments {
@@ -23,6 +28,8 @@ struct GatewayArguments {
 };
 
 void print_usage(std::ostream & out);
+
+std::optional<ServeArguments> parse_serve_arguments(std::span<const char * const> arguments);
 
 std::optional<EngineArguments> parse_engine_arguments(std::span<const char * const> arguments);
 

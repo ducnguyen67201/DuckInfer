@@ -1,6 +1,7 @@
 #include "cli/arguments.hpp"
 #include "engine/engine.hpp"
 #include "gateway/gateway.hpp"
+#include "server/engine_process.hpp"
 
 #include <cstddef>
 #include <cstdlib>
@@ -9,6 +10,19 @@
 #include <span>
 #include <string_view>
 #include <utility>
+
+namespace {
+
+void run_engine(const duckinfer::cli::EngineArguments & command) {
+    if (command.endpoint) {
+        duckinfer::Engine engine(*command.endpoint);
+        engine.run(command.print_submit);
+    } else {
+        duckinfer::Engine::run_supervised();
+    }
+}
+
+}  // namespace
 
 int main(int argc, char ** argv) {
     const std::span args(argv, static_cast<std::size_t>(argc));
@@ -23,10 +37,18 @@ int main(int argc, char ** argv) {
             duckinfer::cli::print_usage(std::cout);
             return EXIT_SUCCESS;
         }
+        if (mode == "serve") {
+            if (const auto command = duckinfer::cli::parse_serve_arguments(args.subspan(2))) {
+                duckinfer::EngineProcess::initialize(argc, argv);
+                const duckinfer::EngineProcess engine;
+                const duckinfer::Gateway       gateway(engine.endpoint());
+                gateway.serve(command->port);
+                return EXIT_SUCCESS;
+            }
+        }
         if (mode == "engine") {
             if (const auto command = duckinfer::cli::parse_engine_arguments(args.subspan(2))) {
-                duckinfer::Engine engine(command->endpoint);
-                engine.run(command->print_submit);
+                run_engine(*command);
                 return EXIT_SUCCESS;
             }
         }

@@ -1,0 +1,231 @@
+#include "engine_process.hpp"
+
+#include "../transport/ipc_address.hpp"
+
+#include <uv.h>
+
+#include <algorithm>
+#include <array>
+#include <csignal>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <thread>
+
+namespace duckinfer {
+namespace {
+
+constexpr std::uint64_t    STARTUP_TIMEOUT_MS = 5'000;
+constexpr std::string_view READY_PREFIX       = "Engine ready ";
+constexpr std::string_view LOOPBACK_PREFIX    = "tcp://127.0.0.1:";
+
+void check_uv(int result, std::string_view action) {
+    if (result < 0) {
+        throw std::runtime_error(std::string(action) + ": " + uv_strerror(result));
+    }
+}
+
+std::string executable_path() {
+    std::string path(1'024, '\0');
+    for (;;) {
+        auto      length = path.size();
+        const int result = uv_exepath(path.data(), &length);
+        if (result != UV_ENOBUFS) {
+            check_uv(result, "Find the DuckInfer executable");
+            if (length < path.size() - 1) {
+                path.resize(length);
+                return path;
+            }
+        }
+        path.resize(path.size() * 2);
+    }
+}
+
+std::string parse_ready_endpoint(std::string_view line) {
+    if (line.ends_with('\r')) {
+        line.remove_suffix(1);
+    }
+    if (!line.starts_with(READY_PREFIX)) {
+        throw std::runtime_error("Expected readiness from the engine process");
+    }
+    line.remove_prefix(READY_PREFIX.size());
+    if (!line.starts_with(LOOPBACK_PREFIX)) {
+        throw std::runtime_error("Expected a loopback engine endpoint");
+    }
+    transport::validate_local_engine_address(line);
+    return std::string(line);
+}
+
+}  // namespace
+
+class EngineProcess::Impl {
+  public:
+    Impl() { check_uv(uv_loop_init(&loop_), "Initialize the engine process loop"); }
+
+    ~Impl() {
+        if (loop_thread_.joinable()) {
+            uv_async_send(&stop_);
+            loop_thread_.join();
+        } else {
+            close_handles();
+            uv_run(&loop_, UV_RUN_DEFAULT);
+        }
+        uv_loop_close(&loop_);
+    }
+
+    void start() {
+        check_uv(uv_pipe_init(&loop_, &output_, 0), "Initialize the engine output pipe");
+        check_uv(uv_timer_init(&loop_, &startup_timer_), "Initialize the engine startup timer");
+        check_uv(uv_async_init(&loop_, &stop_, on_stop), "Initialize the engine shutdown signal");
+
+        output_.data        = this;
+        startup_timer_.data = this;
+        stop_.data          = this;
+        child_.data         = this;
+
+        spawn();
+        check_uv(uv_read_start(reinterpret_cast<uv_stream_t *>(&output_), allocate_output, on_engine_output),
+                 "Read engine readiness");
+        check_uv(uv_timer_start(&startup_timer_, on_startup_timeout, STARTUP_TIMEOUT_MS, 0),
+                 "Start the engine startup timer");
+        uv_run(&loop_, UV_RUN_DEFAULT);
+
+        if (!startup_error_.empty()) {
+            throw std::runtime_error(std::string(startup_error_));
+        }
+        if (uv_is_active(reinterpret_cast<uv_handle_t *>(&child_)) == 0) {
+            throw std::runtime_error("The engine process exited before startup completed");
+        }
+        endpoint_ = parse_ready_endpoint(std::string_view(readiness_line_.data(), readiness_length_));
+
+        uv_close(reinterpret_cast<uv_handle_t *>(&startup_timer_), nullptr);
+        loop_thread_ = std::thread([this] { uv_run(&loop_, UV_RUN_DEFAULT); });
+    }
+
+    const std::string & endpoint() const { return endpoint_; }
+
+  private:
+    void spawn() {
+        auto                  executable = executable_path();
+        std::string           mode       = "engine";
+        std::string           automatic  = "--automatic";
+        std::array<char *, 4> arguments{ executable.data(), mode.data(), automatic.data(), nullptr };
+
+        std::array<uv_stdio_container_t, 3> streams{};
+        streams[0].flags       = UV_IGNORE;
+        // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange) libuv specifies this flag combination.
+        streams[1].flags       = static_cast<uv_stdio_flags>(UV_CREATE_PIPE | UV_WRITABLE_PIPE);
+        streams[1].data.stream = reinterpret_cast<uv_stream_t *>(&output_);
+        streams[2].flags       = UV_INHERIT_FD;
+        streams[2].data.fd     = 2;
+
+        uv_process_options_t options{};
+        options.file        = executable.c_str();
+        options.args        = arguments.data();
+        options.stdio       = streams.data();
+        options.stdio_count = static_cast<int>(streams.size());
+        options.exit_cb     = on_exit;
+
+        check_uv(uv_spawn(&loop_, &child_, &options), "Start the engine process");
+    }
+
+    static void allocate_output(uv_handle_t * handle, [[maybe_unused]] std::size_t suggested_size, uv_buf_t * buffer) {
+        auto & self = *static_cast<Impl *>(handle->data);
+        *buffer     = uv_buf_init(self.output_buffer_.data(), static_cast<unsigned int>(self.output_buffer_.size()));
+    }
+
+    static void on_engine_output(uv_stream_t * stream, ssize_t length, const uv_buf_t * buffer) {
+        auto & self = *static_cast<Impl *>(stream->data);
+        if (length < 0) {
+            uv_close(reinterpret_cast<uv_handle_t *>(stream), nullptr);
+            self.finish_startup("The engine output closed before it reported readiness");
+        } else if (length > 0 && !self.startup_complete_) {
+            self.receive_readiness(std::string_view(buffer->base, static_cast<std::size_t>(length)));
+        }
+    }
+
+    void receive_readiness(std::string_view chunk) {
+        const auto newline  = chunk.find('\n');
+        const auto fragment = chunk.substr(0, newline);
+        if (fragment.size() > readiness_line_.size() - readiness_length_) {
+            finish_startup("The engine readiness line exceeded the size limit");
+            return;
+        }
+        std::copy(fragment.begin(), fragment.end(), readiness_line_.data() + readiness_length_);
+        readiness_length_ += fragment.size();
+        if (newline != std::string_view::npos) {
+            finish_startup({});
+        }
+    }
+
+    static void on_startup_timeout(uv_timer_t * timer) {
+        auto & self = *static_cast<Impl *>(timer->data);
+        self.finish_startup("Timed out waiting for engine startup");
+    }
+
+    static void on_exit(uv_process_t *                process,
+                        [[maybe_unused]] std::int64_t exit_status,
+                        [[maybe_unused]] int          signal) {
+        auto & self = *static_cast<Impl *>(process->data);
+        uv_close(reinterpret_cast<uv_handle_t *>(process), nullptr);
+        self.finish_startup("The engine process exited before it reported readiness");
+    }
+
+    void finish_startup(std::string_view error) {
+        if (!startup_complete_) {
+            startup_complete_ = true;
+            startup_error_    = error;
+            uv_stop(&loop_);
+        }
+    }
+
+    static void on_stop(uv_async_t * async) { static_cast<Impl *>(async->data)->close_handles(); }
+
+    void close_handles() {
+        uv_walk(
+            &loop_,
+            [](uv_handle_t * handle, void *) {
+                if (uv_is_closing(handle)) {
+                    return;
+                }
+                if (uv_handle_get_type(handle) == UV_PROCESS && uv_is_active(handle)) {
+                    uv_process_kill(reinterpret_cast<uv_process_t *>(handle), SIGKILL);
+                } else {
+                    uv_close(handle, nullptr);
+                }
+            },
+            nullptr);
+    }
+
+    uv_loop_t             loop_{};
+    uv_pipe_t             output_{};
+    uv_timer_t            startup_timer_{};
+    uv_async_t            stop_{};
+    uv_process_t          child_{};
+    std::thread           loop_thread_;
+    std::array<char, 256> output_buffer_{};
+    std::array<char, 128> readiness_line_{};
+    std::size_t           readiness_length_ = 0;
+    bool                  startup_complete_ = false;
+    std::string_view      startup_error_;
+    std::string           endpoint_;
+};
+
+void EngineProcess::initialize(int argc, char ** argv) {
+    uv_setup_args(argc, argv);
+}
+
+EngineProcess::EngineProcess() : impl_(std::make_unique<Impl>()) {
+    impl_->start();
+}
+
+EngineProcess::~EngineProcess() = default;
+
+const std::string & EngineProcess::endpoint() const {
+    return impl_->endpoint();
+}
+
+}  // namespace duckinfer

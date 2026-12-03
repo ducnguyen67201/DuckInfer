@@ -2,90 +2,177 @@
 
 #include "../protocol/messages.hpp"
 #include "../transport/ipc_address.hpp"
+#include "engine_client.hpp"
+#include "engine_worker.hpp"
+#include "request_stream_router.hpp"
+#include "websocket_endpoint.hpp"
 
-#include <zmq.h>
-
-#include <array>
+#include <boost/asio/io_context.hpp>
+#include <boost/asio/post.hpp>
+#include <boost/asio/signal_set.hpp>
 #include <chrono>
+#include <csignal>
 #include <cstdint>
+#include <exception>
+#include <iostream>
+#include <nlohmann/json.hpp>
+#include <nlohmann/json_fwd.hpp>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
-#include <zmq.hpp>
 
 namespace duckinfer {
 namespace {
 
-using Clock = std::chrono::steady_clock;
+using Json         = nlohmann::json;
+using ConnectionId = WebSocketEndpoint::ConnectionId;
 
-void wait_for_socket(zmq::socket_t & socket, short event, Clock::time_point deadline) {
-    const auto                     remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now());
-    std::array<zmq::pollitem_t, 1> items{ { { socket.handle(), 0, event, 0 } } };
-    if (remaining.count() <= 0 || zmq::poll(items, remaining) == 0 || items.front().revents != event) {
-        throw std::runtime_error("Timed out waiting for the engine");
+struct GenerateRequest {
+    ClientRequestId request_id;
+    std::string     prompt;
+};
+
+std::string read_string(const Json & message, const char * field) {
+    const auto value = message.find(field);
+    if (value == message.end() || !value->is_string()) {
+        throw std::invalid_argument(std::string("Expected a string field: ") + field);
     }
+    return value->get<std::string>();
 }
 
-protocol::Event receive_event(zmq::socket_t & socket, Clock::time_point deadline) {
-    zmq::message_t message;
-    for (;;) {
-        wait_for_socket(socket, ZMQ_POLLIN, deadline);
-        if (socket.recv(message, zmq::recv_flags::dontwait)) {
-            break;
+GenerateRequest decode_request(std::string_view payload) {
+    const auto message = Json::parse(payload, nullptr, false);
+    if (!message.is_object() || payload.find('\0') != std::string_view::npos) {
+        throw std::invalid_argument("Expected a JSON object");
+    }
+    if (read_string(message, "type") != "generate") {
+        throw std::invalid_argument("Expected a generate request");
+    }
+
+    return GenerateRequest{ ClientRequestId{ read_string(message, "request_id") }, read_string(message, "prompt") };
+}
+
+std::string encode_event(const ClientRequestId & request_id, const protocol::Event & event) {
+    if (const auto * delta = std::get_if<protocol::Delta>(&event)) {
+        return Json{
+            { "type",       "delta"            },
+            { "request_id", request_id.value() },
+            { "seq",        delta->seq         },
+            { "text",       delta->text        },
+        }
+            .dump();
+    }
+    const auto & finished = std::get<protocol::Finished>(event);
+    return Json{
+        { "type",       "finished"         },
+        { "request_id", request_id.value() },
+        { "last_seq",   finished.last_seq  },
+    }
+        .dump();
+}
+
+class GatewayServer {
+  public:
+    GatewayServer(const std::string & engine_endpoint, std::uint16_t port) :
+        websocket_(
+            io_,
+            port,
+            [this](ConnectionId connection, std::string_view payload) { accept_request(connection, payload); },
+            [this](ConnectionId connection) { engine_worker_.discard(routes_.disconnect(connection)); }),
+        signals_(io_, SIGINT, SIGTERM),
+        engine_worker_(
+            engine_endpoint,
+            [this](protocol::Event event) {
+                boost::asio::post(io_, [this, event = std::move(event)] { deliver_event(event); });
+            },
+            [this](protocol::EngineRequestId request_id, std::string error) {
+                boost::asio::post(io_, [this, request_id = std::move(request_id), error = std::move(error)] {
+                    fail_request(request_id, error);
+                });
+            }) {}
+
+    void run() {
+        signals_.async_wait([this](const auto & error, int) {
+            if (!error) {
+                io_.stop();
+            }
+        });
+        websocket_.start();
+        std::cout << "Gateway ready ws://127.0.0.1:" << websocket_.port() << "/generate\n" << std::flush;
+        io_.run();
+    }
+
+  private:
+    void accept_request(ConnectionId connection, std::string_view payload) {
+        try {
+            auto       request   = decode_request(payload);
+            const auto engine_id = routes_.register_request(connection, request.request_id);
+
+            const bool queued =
+                engine_worker_.enqueue_request(protocol::Submit{ engine_id, std::move(request.prompt) });
+            if (!queued) {
+                fail_request(engine_id, "The engine request queue is full");
+            }
+        } catch (const std::exception & error) {
+            websocket_.send(connection,
+                            Json{
+                                { "type",    "error"      },
+                                { "message", error.what() },
+            }
+                                .dump());
         }
     }
-    if (message.more()) {
-        throw std::runtime_error("Expected a single frame from the engine");
+
+    void deliver_event(const protocol::Event & event) {
+        const auto & engine_id =
+            std::visit([](const auto & reply) -> const protocol::EngineRequestId & { return reply.request_id; }, event);
+        const auto route = routes_.find(engine_id);
+        if (!route) {
+            return;
+        }
+
+        const bool queued = websocket_.send(route->connection, encode_event(route->client_request_id, event));
+        if (!queued || std::holds_alternative<protocol::Finished>(event)) {
+            routes_.finish(engine_id);
+        }
     }
-    return protocol::decode_event(message.to_string_view());
-}
+
+    void fail_request(const protocol::EngineRequestId & engine_id, const std::string & error) {
+        if (const auto route = routes_.find(engine_id)) {
+            websocket_.send(route->connection,
+                            Json{
+                                { "type",       "error"                          },
+                                { "request_id", route->client_request_id.value() },
+                                { "message",    error                            },
+            }
+                                .dump());
+            routes_.finish(engine_id);
+        }
+    }
+
+    boost::asio::io_context io_;
+    RequestStreamRouter     routes_;
+    WebSocketEndpoint       websocket_;
+    boost::asio::signal_set signals_;
+    EngineWorker            engine_worker_;
+};
 
 }  // namespace
 
-EngineClient::EngineClient(std::string endpoint) : endpoint_(std::move(endpoint)) {
-    transport::validate_ipc_address(endpoint_);
+Gateway::Gateway(std::string engine_endpoint) : engine_endpoint_(std::move(engine_endpoint)) {
+    transport::validate_local_engine_address(engine_endpoint_);
 }
-
-std::string EngineClient::submit(const protocol::Submit & request, std::chrono::milliseconds timeout) const {
-    const auto payload = protocol::encode(request);
-    if (payload.size() > protocol::max_message_bytes) {
-        throw std::invalid_argument("IPC request exceeds the message size limit");
-    }
-
-    zmq::context_t context;
-    zmq::socket_t  socket(context, zmq::socket_type::dealer);
-    socket.set(zmq::sockopt::immediate, 1);
-    socket.set(zmq::sockopt::linger, 0);
-    socket.set(zmq::sockopt::maxmsgsize, static_cast<std::int64_t>(protocol::max_message_bytes));
-
-    const auto deadline = Clock::now() + timeout;
-    socket.connect(endpoint_);
-    for (;;) {
-        wait_for_socket(socket, ZMQ_POLLOUT, deadline);
-        if (socket.send(zmq::buffer(payload), zmq::send_flags::dontwait)) {
-            break;
-        }
-    }
-
-    const auto   first_event = receive_event(socket, deadline);
-    const auto * delta       = std::get_if<protocol::Delta>(&first_event);
-    if (delta == nullptr || delta->request_id != request.request_id || delta->seq != 1) {
-        throw std::runtime_error("Expected the first Delta for this IPC request");
-    }
-
-    const auto   terminal_event = receive_event(socket, deadline);
-    const auto * finished       = std::get_if<protocol::Finished>(&terminal_event);
-    if (finished == nullptr || finished->request_id != request.request_id || finished->last_seq != delta->seq) {
-        throw std::runtime_error("Expected the matching Finished event for this IPC request");
-    }
-    return delta->text;
-}
-
-Gateway::Gateway(std::string engine_endpoint) : engine_client_(std::move(engine_endpoint)) {}
 
 std::string Gateway::run(const protocol::Submit & request, std::chrono::milliseconds timeout) const {
-    return engine_client_.submit(request, timeout);
+    EngineClient client(engine_endpoint_);
+    return client.submit(request, timeout);
+}
+
+void Gateway::serve(std::uint16_t port) const {
+    GatewayServer server(engine_endpoint_, port);
+    server.run();
 }
 
 }  // namespace duckinfer
