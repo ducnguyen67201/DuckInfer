@@ -1,4 +1,4 @@
-#include "model/model_registry.hpp"
+#include "model_registry.hpp"
 
 #include "model/qwen2/qwen2_checkpoint.hpp"
 

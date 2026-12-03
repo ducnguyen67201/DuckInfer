@@ -20,12 +20,12 @@ else()
 endif()
 
 add_library(duckinfer_checkpoint STATIC
+    model-catalog/model_registry.cpp
     src/model/checkpoint.cpp
-    src/model/model_registry.cpp
     src/model/qwen2/qwen2_checkpoint.cpp
     src/model/safetensors.cpp
 )
-target_include_directories(duckinfer_checkpoint PUBLIC src)
+target_include_directories(duckinfer_checkpoint PUBLIC src model-catalog)
 target_link_libraries(duckinfer_checkpoint PUBLIC nlohmann_json::nlohmann_json)
 target_compile_features(duckinfer_checkpoint PUBLIC cxx_std_20)
 
