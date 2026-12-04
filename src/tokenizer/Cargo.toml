@@ -9,4 +9,6 @@ publish = false
 crate-type = ["staticlib"]
 
 [dependencies]
+minijinja = { version = "=3.1.0", default-features = false, features = ["adjacent_loop_items", "builtins", "fuel", "json", "serde"] }
+serde_json = "1"
 tokenizers = { version = "=0.22.2", default-features = false, features = ["onig"] }

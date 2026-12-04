@@ -161,4 +161,30 @@ fs::path load_hugging_face_tokenizer(std::string_view           repo_id,
     return ensure_tokenizer_file(repo_id, cache_root, download, published.path);
 }
 
+fs::path load_hugging_face_chat_tokenizer_snapshot(std::string_view           repo_id,
+                                                   const fs::path &           cache_root,
+                                                   const CheckpointDownload & download) {
+    const auto snapshot = load_hugging_face_tokenizer(repo_id, cache_root, download).parent_path();
+    const auto config   = snapshot / cache::TOKENIZER_CONFIG_FILENAME;
+    if (fs::is_regular_file(fs::symlink_status(config))) {
+        return snapshot;
+    }
+
+    const storage::StagingDirectory staging(cache_root, DOWNLOAD_PREFIX);
+    const auto                      temporary = staging.path() / cache::TOKENIZER_CONFIG_FILENAME;
+    download(snapshot_url(repo_id, snapshot) + cache::TOKENIZER_CONFIG_FILENAME, temporary, MAX_METADATA_BYTES);
+
+    std::ifstream input(temporary, std::ios::binary);
+    const auto    json = Json::parse(input, nullptr, false);
+    input.close();
+    const auto chat_template = json.find("chat_template");
+    if (chat_template == json.end() || !chat_template->is_string() ||
+        chat_template->get_ref<const std::string &>().empty()) {
+        throw std::runtime_error("Hugging Face did not return a tokenizer_config.json with a nonempty chat_template");
+    }
+
+    cache::publish_snapshot_file(temporary, config);
+    return snapshot;
+}
+
 }  // namespace duckinfer::model

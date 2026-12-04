@@ -61,6 +61,10 @@ DuckInfer reuses the checkpoint cache and downloads the checkpoint on a cache mi
 
 Place `--model` and `--port` before or after `serve`, in either order. Run `./build/duckinfer --help` for option descriptions and the default port.
 
+### HTTP chat completions
+
+With `serve --model`, send the model name and text messages to `POST /v1/chat/completions`. DuckInfer applies the chat template and tokenizes the prompt, then returns `DuckInfer chat placeholder` in a single JSON response. The server logs the client address, request method and path, and response status.
+
 ### Inspect a checkpoint
 
 ```sh

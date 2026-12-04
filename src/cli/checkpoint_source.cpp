@@ -61,4 +61,15 @@ std::filesystem::path resolve_tokenizer_file(const std::filesystem::path & sourc
                                               download_with_progress(progress));
 }
 
+std::filesystem::path resolve_chat_tokenizer_snapshot(const std::filesystem::path & source) {
+    const auto model_id = hugging_face_model_id(source);
+    if (!model_id) {
+        return source;
+    }
+
+    CheckpointDownloadProgress progress;
+    return model::load_hugging_face_chat_tokenizer_snapshot(*model_id, model::default_checkpoint_cache(),
+                                                            download_with_progress(progress));
+}
+
 }  // namespace duckinfer::cli

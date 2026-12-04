@@ -36,5 +36,7 @@ External build dependencies
 - libzmq, Mozilla Public License 2.0. https://github.com/zeromq/libzmq/blob/master/LICENSE
 - JSON for Modern C++, MIT License. https://github.com/nlohmann/json/blob/develop/LICENSE.MIT
 - Hugging Face Tokenizers, Apache License 2.0. https://github.com/huggingface/tokenizers/blob/v0.22.2/LICENSE
+- MiniJinja, Apache License 2.0. https://github.com/mitsuhiko/minijinja/blob/3.1.0/LICENSE
+- Serde JSON, MIT or Apache License 2.0. https://github.com/serde-rs/json/tree/v1.0.154
 - Oniguruma, BSD 2-Clause License. https://github.com/kkos/oniguruma/blob/v6.9.9/COPYING
 - Apple metal-cpp, Apache License 2.0. https://github.com/apple/metal-cpp/blob/f567ed836e4cbb85788c42115a2682bbe68097ee/LICENSE.txt

@@ -41,6 +41,15 @@ TokenizerBytes    duckinfer_tokenizer_decode(const TokenizerHandle * handle,
 void              duckinfer_tokenizer_release(TokenizerHandle * handle) noexcept;
 void              duckinfer_tokenizer_release_bytes(TokenizerBytes bytes) noexcept;
 void              duckinfer_tokenizer_release_ids(TokenizerIds ids) noexcept;
+
+ChatTemplateHandle * duckinfer_chat_template_load(const char *     recipe,
+                                                  std::size_t      size,
+                                                  TokenizerBytes * error) noexcept;
+TokenizerBytes       duckinfer_chat_template_render(const ChatTemplateHandle * handle,
+                                                    const char *               messages_json,
+                                                    std::size_t                size,
+                                                    TokenizerBytes *           error) noexcept;
+void                 duckinfer_chat_template_release(ChatTemplateHandle * handle) noexcept;
 }
 
 template <typename Buffer, void (*Release)(Buffer) noexcept> class TokenizerBuffer {
@@ -120,6 +129,30 @@ std::string Tokenizer::decode(std::span<const std::uint32_t> ids) const {
     check_tokenizer_error(OwnedTokenizerBytes(error), "Could not decode token IDs");
     const auto text = decoded.view();
     return { text.begin(), text.end() };
+}
+
+ChatTemplate::ChatTemplate(std::string_view recipe) {
+    TokenizerBytes error{};
+    handle_.reset(duckinfer_chat_template_load(recipe.data(), recipe.size(), &error));
+    check_tokenizer_error(OwnedTokenizerBytes(error), "Could not compile chat template");
+}
+
+ChatTemplate::~ChatTemplate() = default;
+
+ChatTemplate::ChatTemplate(ChatTemplate &&) noexcept             = default;
+ChatTemplate & ChatTemplate::operator=(ChatTemplate &&) noexcept = default;
+
+void ChatTemplate::ReleaseHandle::operator()(ChatTemplateHandle * handle) const noexcept {
+    duckinfer_chat_template_release(handle);
+}
+
+std::string ChatTemplate::render(std::string_view messages_json) const {
+    TokenizerBytes            error{};
+    const OwnedTokenizerBytes rendered(
+        duckinfer_chat_template_render(handle_.get(), messages_json.data(), messages_json.size(), &error));
+    check_tokenizer_error(OwnedTokenizerBytes(error), "Could not render chat template");
+    const auto prompt = rendered.view();
+    return { prompt.begin(), prompt.end() };
 }
 
 }  // namespace duckinfer::model

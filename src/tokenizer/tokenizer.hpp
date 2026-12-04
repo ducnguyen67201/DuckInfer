@@ -12,6 +12,7 @@
 namespace duckinfer::model {
 
 struct TokenizerHandle;
+struct ChatTemplateHandle;
 
 class Tokenizer {
   public:
@@ -32,6 +33,26 @@ class Tokenizer {
     };
 
     std::unique_ptr<TokenizerHandle, ReleaseHandle> handle_;
+};
+
+class ChatTemplate {
+  public:
+    explicit ChatTemplate(std::string_view recipe);
+    ~ChatTemplate();
+
+    ChatTemplate(const ChatTemplate &)             = delete;
+    ChatTemplate & operator=(const ChatTemplate &) = delete;
+    ChatTemplate(ChatTemplate &&) noexcept;
+    ChatTemplate & operator=(ChatTemplate &&) noexcept;
+
+    std::string render(std::string_view messages_json) const;
+
+  private:
+    struct ReleaseHandle {
+        void operator()(ChatTemplateHandle * handle) const noexcept;
+    };
+
+    std::unique_ptr<ChatTemplateHandle, ReleaseHandle> handle_;
 };
 
 }  // namespace duckinfer::model

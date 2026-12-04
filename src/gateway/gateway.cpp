@@ -2,8 +2,10 @@
 
 #include "../protocol/messages.hpp"
 #include "../transport/ipc_address.hpp"
+#include "chat_completions.hpp"
 #include "engine_client.hpp"
 #include "engine_worker.hpp"
+#include "log_color.hpp"
 #include "request_stream_router.hpp"
 #include "websocket_endpoint.hpp"
 
@@ -13,10 +15,12 @@
 #include <chrono>
 #include <csignal>
 #include <cstdint>
+#include <cstdio>
 #include <exception>
 #include <iostream>
 #include <nlohmann/json.hpp>
 #include <nlohmann/json_fwd.hpp>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -75,12 +79,20 @@ std::string encode_event(const ClientRequestId & request_id, const protocol::Eve
 
 class GatewayServer {
   public:
-    GatewayServer(const std::string & engine_endpoint, std::uint16_t port) :
+    GatewayServer(const std::string &              engine_endpoint,
+                  std::uint16_t                    port,
+                  std::optional<ChatCompletions> & chat_completions) :
         websocket_(
             io_,
             port,
             [this](ConnectionId connection, std::string_view payload) { accept_request(connection, payload); },
-            [this](ConnectionId connection) { engine_worker_.discard(routes_.disconnect(connection)); }),
+            [this](ConnectionId connection) { engine_worker_.discard(routes_.disconnect(connection)); },
+            [&chat_completions](std::string_view body) {
+                if (chat_completions.has_value()) {
+                    return chat_completions->reply(body);
+                }
+                return ChatCompletions::unavailable();
+            }),
         signals_(io_, SIGINT, SIGTERM),
         engine_worker_(
             engine_endpoint,
@@ -100,7 +112,15 @@ class GatewayServer {
             }
         });
         websocket_.start();
-        std::cout << "Gateway ready ws://127.0.0.1:" << websocket_.port() << "/generate\n" << std::flush;
+        const auto port       = websocket_.port();
+        const bool color      = log_color::enabled(stdout);
+        const auto reset      = color ? log_color::RESET : "";
+        const auto ready      = color ? log_color::GREEN : "";
+        const auto http_label = color ? log_color::CYAN : "";
+        std::cout << ready << "Gateway ready" << reset << " ws://127.0.0.1:" << port << "/generate\n"
+                  << http_label << "HTTP chat" << reset << "     POST http://127.0.0.1:" << port
+                  << "/v1/chat/completions\n"
+                  << std::flush;
         io_.run();
     }
 
@@ -170,8 +190,8 @@ std::string Gateway::run(const protocol::Submit & request, std::chrono::millisec
     return client.submit(request, timeout);
 }
 
-void Gateway::serve(std::uint16_t port) const {
-    GatewayServer server(engine_endpoint_, port);
+void Gateway::serve(std::uint16_t port, std::optional<ChatCompletions> & chat_completions) const {
+    GatewayServer server(engine_endpoint_, port, chat_completions);
     server.run();
 }
 

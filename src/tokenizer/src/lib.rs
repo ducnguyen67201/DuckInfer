@@ -1,8 +1,40 @@
 use std::ffi::c_char;
+use std::io::{self, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::{ptr, slice, str};
 
+use minijinja::syntax::SyntaxConfig;
+use minijinja::value::Serde;
+use minijinja::{Environment, ErrorKind, context};
 use tokenizers::{Result, Tokenizer};
+
+const CHAT_TEMPLATE_NAME: &str = "chat";
+const MAX_CHAT_TEMPLATE_BYTES: usize = 64 * 1024;
+const MAX_CHAT_MESSAGES_BYTES: usize = 256 * 1024;
+const MAX_CHAT_PROMPT_BYTES: usize = 256 * 1024;
+const CHAT_RENDER_FUEL: u64 = 100_000;
+const CHAT_PROMPT_TOO_LARGE: &str = "Rendered chat prompt exceeds the byte limit";
+
+type ChatTemplate = Environment<'static>;
+
+#[derive(Default)]
+struct ChatPrompt {
+    bytes: Vec<u8>,
+}
+
+impl Write for ChatPrompt {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() > MAX_CHAT_PROMPT_BYTES - self.bytes.len() {
+            return Err(io::Error::other(CHAT_PROMPT_TOO_LARGE));
+        }
+        self.bytes.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
 
 #[repr(C)]
 struct Buffer<T> {
@@ -122,4 +154,64 @@ unsafe extern "C" fn duckinfer_tokenizer_release_bytes(bytes: Buffer<u8>) {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn duckinfer_tokenizer_release_ids(ids: Buffer<u32>) {
     unsafe { ids.release() };
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn duckinfer_chat_template_load(
+    recipe: *const c_char,
+    size: usize,
+    error: &mut Buffer<u8>,
+) -> *mut ChatTemplate {
+    run(error, || {
+        if size > MAX_CHAT_TEMPLATE_BYTES {
+            return Err("Chat template exceeds the byte limit".into());
+        }
+        let recipe = str::from_utf8(unsafe { input_slice(recipe.cast::<u8>(), size) })?;
+        let mut environment = Environment::new();
+        environment.set_syntax(
+            SyntaxConfig::builder()
+                .trim_blocks(true)
+                .lstrip_blocks(true)
+                .build()?,
+        );
+        environment.set_fuel(Some(CHAT_RENDER_FUEL));
+        environment.add_template_owned(CHAT_TEMPLATE_NAME, recipe.to_owned())?;
+        Ok(Box::into_raw(Box::new(environment)))
+    })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn duckinfer_chat_template_render(
+    template: *const ChatTemplate,
+    messages_json: *const c_char,
+    size: usize,
+    error: &mut Buffer<u8>,
+) -> Buffer<u8> {
+    run(error, || {
+        let environment = unsafe { template.as_ref() }.ok_or("Chat template is not initialized")?;
+        if size > MAX_CHAT_MESSAGES_BYTES {
+            return Err("Chat messages exceed the byte limit".into());
+        }
+        let messages_json = unsafe { input_slice(messages_json.cast::<u8>(), size) };
+        let messages: Vec<serde_json::Value> = serde_json::from_slice(messages_json)?;
+        let template = environment.get_template(CHAT_TEMPLATE_NAME)?;
+        let mut prompt = ChatPrompt::default();
+        match template.render_captured_to(
+            context!(messages => Serde(&messages), add_generation_prompt => true),
+            &mut prompt,
+        ) {
+            Ok(_) => Ok(Buffer::from_vec(prompt.bytes)),
+            Err(error) if error.kind() == ErrorKind::WriteFailure => {
+                Err(CHAT_PROMPT_TOO_LARGE.into())
+            }
+            Err(error) => Err(error.into()),
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn duckinfer_chat_template_release(template: *mut ChatTemplate) {
+    if !template.is_null() {
+        unsafe { drop(Box::from_raw(template)) };
+    }
 }
