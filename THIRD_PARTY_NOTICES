@@ -35,3 +35,4 @@ External build dependencies
 - cppzmq, MIT License. https://github.com/zeromq/cppzmq/blob/master/LICENSE
 - libzmq, Mozilla Public License 2.0. https://github.com/zeromq/libzmq/blob/master/LICENSE
 - JSON for Modern C++, MIT License. https://github.com/nlohmann/json/blob/develop/LICENSE.MIT
+- Apple metal-cpp, Apache License 2.0. https://github.com/apple/metal-cpp/blob/f567ed836e4cbb85788c42115a2682bbe68097ee/LICENSE.txt

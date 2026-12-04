@@ -1,6 +1,9 @@
 #ifndef DUCKINFER_ENGINE_ENGINE_HPP
 #define DUCKINFER_ENGINE_ENGINE_HPP
 
+#include "model_runner.hpp"
+
+#include <optional>
 #include <string>
 #include <string_view>
 #include <zmq.hpp>
@@ -8,8 +11,6 @@
 namespace duckinfer {
 
 class Scheduler {};
-
-class ModelRunner {};
 
 class EngineEndpoint {
   public:
@@ -32,14 +33,14 @@ class Engine {
     explicit Engine(const std::string & endpoint);
 
     void        run(bool print_submit = false);
-    static void run_supervised();
+    static void run_supervised(std::optional<ModelRunner> model_runner = std::nullopt);
 
   private:
-    Engine() = default;
+    explicit Engine(std::optional<ModelRunner> model_runner);
 
-    EngineEndpoint engine_endpoint_;
-    Scheduler      scheduler_;
-    ModelRunner    model_runner_;
+    EngineEndpoint             engine_endpoint_;
+    Scheduler                  scheduler_;
+    std::optional<ModelRunner> model_runner_;
 };
 
 }  // namespace duckinfer

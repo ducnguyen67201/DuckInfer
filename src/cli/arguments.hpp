@@ -13,12 +13,14 @@
 namespace duckinfer::cli {
 
 struct ServeArguments {
-    std::uint16_t port;
+    std::uint16_t              port;
+    std::optional<std::string> model;
 };
 
 struct EngineArguments {
     std::optional<std::string> endpoint;
     bool                       print_submit;
+    std::optional<std::string> model;
 };
 
 struct GatewayArguments {

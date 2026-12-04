@@ -2,11 +2,15 @@
 
 #include "../protocol/messages.hpp"
 #include "../transport/ipc_address.hpp"
+#include "backend/execution_backend.hpp"
+#include "model/safetensors.hpp"
+#include "model_runner.hpp"
 
 #include <array>
 #include <cerrno>
 #include <cstdint>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -102,13 +106,20 @@ void EngineEndpoint::serve(std::string_view response_text, bool print_submit) {
 
 Engine::Engine(const std::string & endpoint) : engine_endpoint_(endpoint) {}
 
+Engine::Engine(std::optional<ModelRunner> model_runner) : model_runner_(std::move(model_runner)) {}
+
 void Engine::run(bool print_submit) {
     std::cout << "Engine ready\n" << std::flush;
     engine_endpoint_.serve(FIXED_REPLY, print_submit);
 }
 
-void Engine::run_supervised() {
-    Engine engine;
+void Engine::run_supervised(std::optional<ModelRunner> model_runner) {
+    Engine engine(std::move(model_runner));
+    if (engine.model_runner_) {
+        const auto & weights = engine.model_runner_->embedding_weights();
+        std::cerr << "Metal tensor ready: " << ModelRunner::EMBEDDING_WEIGHT_NAME << " (" << weights.byte_size()
+                  << " bytes, " << model::safetensors_dtype_name(weights.dtype()) << ")\n";
+    }
     std::cout << "Engine ready " << engine.engine_endpoint_.bound_address() << '\n' << std::flush;
     engine.engine_endpoint_.serve(FIXED_REPLY);
 }
