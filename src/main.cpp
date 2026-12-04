@@ -71,14 +71,12 @@ int main(int argc, char ** argv) {
         if (first_argument == "models" && duckinfer::cli::manage_models(args.subspan(2), std::cout)) {
             return EXIT_SUCCESS;
         }
-        if (first_argument == "serve" || first_argument == "--model" || first_argument == "--port") {
-            if (const auto command = duckinfer::cli::parse_serve_arguments(args.subspan(1))) {
-                duckinfer::EngineProcess::initialize(argc, argv);
-                const duckinfer::EngineProcess engine(command->model);
-                const duckinfer::Gateway       gateway(engine.endpoint());
-                gateway.serve(command->port);
-                return EXIT_SUCCESS;
-            }
+        if (const auto command = duckinfer::cli::parse_serve_arguments(args.subspan(1))) {
+            duckinfer::EngineProcess::initialize(argc, argv);
+            const duckinfer::EngineProcess engine(command->model);
+            const duckinfer::Gateway       gateway(engine.endpoint());
+            gateway.serve(command->port);
+            return EXIT_SUCCESS;
         }
         if (first_argument == "engine") {
             if (const auto command = duckinfer::cli::parse_engine_arguments(args.subspan(2))) {

@@ -94,6 +94,17 @@ target_compile_features(duckinfer PRIVATE cxx_std_20)
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(duckinfer_cli_arguments_test
+        tests/cli_arguments_test.cpp
+        src/cli/arguments.cpp
+        src/protocol/messages.cpp
+    )
+    target_include_directories(duckinfer_cli_arguments_test PRIVATE src)
+    target_link_libraries(duckinfer_cli_arguments_test PRIVATE nlohmann_json::nlohmann_json)
+    target_compile_features(duckinfer_cli_arguments_test PRIVATE cxx_std_20)
+    add_test(NAME cli_arguments COMMAND duckinfer_cli_arguments_test)
+    set_tests_properties(cli_arguments PROPERTIES LABELS unit)
+
     add_executable(duckinfer_model_registry_test tests/model_registry_test.cpp)
     target_link_libraries(duckinfer_model_registry_test PRIVATE duckinfer_checkpoint)
     add_test(NAME model_registry COMMAND duckinfer_model_registry_test)
