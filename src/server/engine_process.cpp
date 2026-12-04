@@ -194,12 +194,12 @@ class EngineProcess::Impl {
         self.finish_startup("Engine startup interrupted");
     }
 
-    static void on_exit(uv_process_t *                process,
-                        [[maybe_unused]] std::int64_t exit_status,
-                        [[maybe_unused]] int          signal) {
+    static void on_exit(uv_process_t * process, std::int64_t exit_status, int signal) {
         auto & self = *static_cast<Impl *>(process->data);
         uv_close(reinterpret_cast<uv_handle_t *>(process), nullptr);
-        self.finish_startup("The engine process exited before it reported readiness");
+        const bool exited_successfully = exit_status == 0 && signal == 0;
+        self.finish_startup(exited_successfully ? "The engine process exited before it reported readiness" :
+                                                  "The engine process failed before it reported readiness");
     }
 
     void finish_startup(std::string_view error) {
@@ -216,10 +216,10 @@ class EngineProcess::Impl {
         uv_walk(
             &loop_,
             [](uv_handle_t * handle, void *) {
-                if (uv_is_closing(handle)) {
+                if (uv_is_closing(handle) != 0) {
                     return;
                 }
-                if (uv_handle_get_type(handle) == UV_PROCESS && uv_is_active(handle)) {
+                if (uv_handle_get_type(handle) == UV_PROCESS && uv_is_active(handle) != 0) {
                     uv_process_kill(reinterpret_cast<uv_process_t *>(handle), SIGKILL);
                 } else {
                     uv_close(handle, nullptr);
