@@ -310,6 +310,9 @@ class WebSocketEndpoint::Impl::Session : public std::enable_shared_from_this<Ses
         }
         response_.body() = std::move(body);
         response_.prepare_payload();
+        if (request_.get().method() == http::verb::head) {
+            response_.body().clear();
+        }
         http::async_write(stream_.next_layer(), response_, [self = shared_from_this()](error_code error, std::size_t) {
             if (!error) {
                 self->log_http_response();
