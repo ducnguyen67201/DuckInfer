@@ -1,5 +1,7 @@
 #include "safetensors.hpp"
 
+#include "storage/filesystem.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -34,9 +36,7 @@ struct TensorRange {
 };
 
 [[noreturn]] void fail(const std::filesystem::path & path, std::string_view reason) {
-    const auto encoded_path = path.u8string();
-    throw std::runtime_error("SafeTensors file '" + std::string(encoded_path.begin(), encoded_path.end()) +
-                             "': " + std::string(reason));
+    throw std::runtime_error("SafeTensors file '" + storage::path_to_utf8(path) + "': " + std::string(reason));
 }
 
 [[noreturn]] void fail_tensor(const std::filesystem::path & path,

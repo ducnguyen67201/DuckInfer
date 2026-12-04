@@ -9,6 +9,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 
 namespace duckinfer::cli {
 
@@ -29,7 +30,17 @@ struct GatewayArguments {
     std::chrono::milliseconds timeout;
 };
 
+enum class TokenizeOutput : std::uint8_t { Json, DecodedText };
+
+struct TokenizeArguments {
+    std::string_view source;
+    std::string_view text;
+    TokenizeOutput   output;
+};
+
 void print_usage(std::ostream & out);
+
+std::optional<TokenizeArguments> parse_tokenize_arguments(std::span<const char * const> arguments);
 
 // Returns nullopt for other commands and reports invalid serve options by name.
 std::optional<ServeArguments> parse_serve_arguments(std::span<const char * const> arguments);

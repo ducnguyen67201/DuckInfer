@@ -1,6 +1,7 @@
 #include "cli/arguments.hpp"
 #include "cli/inspect_checkpoint.hpp"
 #include "cli/models.hpp"
+#include "cli/tokenize.hpp"
 #include "engine/engine.hpp"
 #include "engine/model_runner.hpp"
 #include "gateway/gateway.hpp"
@@ -67,6 +68,13 @@ int main(int argc, char ** argv) {
         if (first_argument == "inspect-checkpoint" && args.size() == 3) {
             duckinfer::cli::inspect_checkpoint(args[2], std::cout);
             return EXIT_SUCCESS;
+        }
+        if (first_argument == "tokenize") {
+            const auto command = duckinfer::cli::parse_tokenize_arguments(args.subspan(2));
+            if (command.has_value()) {
+                duckinfer::cli::tokenize_text(command.value(), std::cout);
+                return EXIT_SUCCESS;
+            }
         }
         if (first_argument == "models" && duckinfer::cli::manage_models(args.subspan(2), std::cout)) {
             return EXIT_SUCCESS;

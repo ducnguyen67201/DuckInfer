@@ -16,7 +16,7 @@ DuckInfer is a C++ inference engine built to make pretrained language models eas
 
 ## Quick start
 
-Build with CMake 3.20+, a C++20 compiler, Boost headers, cppzmq, libcurl 7.85+, libuv, and nlohmann/json.
+Build with CMake 3.20+, a C++20 compiler, Boost headers, cppzmq, libcurl 7.85+, libuv, and nlohmann/json. Install [Rust and Cargo](https://rustup.rs/) for the tokenizer build. CI uses Rust 1.95.
 
 On macOS, use the libcurl from the Xcode SDK and install the other libraries with Homebrew. CMake downloads the pinned Apple `metal-cpp` headers on the first configure.
 
@@ -69,6 +69,20 @@ Place `--model` and `--port` before or after `serve`, in either order. Run `./bu
 
 The first run fetches the config and single SafeTensors weights file from Hugging Face. Download progress and the final cache path go to stderr. The inspection JSON goes to stdout. Later runs reuse the cached revision offline. You can also pass a local checkpoint directory. [Cache location and supported checkpoints](/docs/architecture/cpp-module-design.md#model-checkpoints)
 
+### Inspect tokenization
+
+```sh
+./build/duckinfer tokenize Qwen/Qwen2.5-0.5B-Instruct "Hello world!"
+```
+
+The command prints token IDs and the decoded text as JSON. Pass a public Hugging Face model ID or a local directory containing `tokenizer.json`. A model ID downloads only `tokenizer.json` and reuses its cached revision offline on subsequent runs. The command handles raw text with the model's tokenizer rules. [Tokenizer and cache details](/docs/architecture/cpp-module-design.md#tokenizer)
+
+Add `--decode` after the prompt to print the decoded text on its own.
+
+```sh
+./build/duckinfer tokenize Qwen/Qwen2.5-0.5B-Instruct "Hello world!" --decode
+```
+
 ### Manage cached models
 
 ```sh
@@ -76,7 +90,7 @@ The first run fetches the config and single SafeTensors weights file from Huggin
 ./build/duckinfer models remove Qwen/Qwen2.5-0.5B-Instruct
 ```
 
-The list works offline and shows each downloaded model's ID, cached revisions, and total file size. Larger units are shown alongside the exact byte count. Use the ID as shown in the list to remove all of that model's cached snapshots and revision metadata. Removal reports progress on stderr by counting cache entries such as files and directories. It preserves other cached models and manually managed checkpoint directories, and reports an error if the selected model is missing. Inspect the model by ID again to resolve and download a fresh copy.
+The list works offline and shows each cached model's ID, cached revisions, and total file size. Larger units are shown alongside the exact byte count. Use the ID as shown in the list to remove all of that model's cached snapshots and revision metadata. Removal reports progress on stderr by counting cache entries such as files and directories. It preserves other cached models and manually managed checkpoint directories, and reports an error if the selected model is missing. Inspect the model by ID again to resolve and download a fresh copy.
 
 Both commands use the same cache location as `inspect-checkpoint`. Set `DUCKINFER_CACHE_DIR` to use a specific cache directory.
 

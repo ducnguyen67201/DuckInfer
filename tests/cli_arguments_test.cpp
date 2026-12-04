@@ -15,6 +15,8 @@ namespace {
 using duckinfer::cli::parse_engine_arguments;
 using duckinfer::cli::parse_gateway_arguments;
 using duckinfer::cli::parse_serve_arguments;
+using duckinfer::cli::parse_tokenize_arguments;
+using duckinfer::cli::TokenizeOutput;
 
 constexpr auto MODEL_SOURCE = "checkpoints/Qwen with spaces";
 constexpr auto IPC_ENDPOINT = "ipc:///tmp/duckinfer-test.sock";
@@ -70,6 +72,26 @@ void verify_serve_arguments() {
     expect_serve_error({ "serve", "serve" }, "serve");
 }
 
+void verify_tokenize_arguments() {
+    const auto defaults = parse_tokenize_arguments(std::array{ MODEL_SOURCE, "sample word" });
+    expect(defaults && defaults->source == MODEL_SOURCE && defaults->text == "sample word" &&
+               defaults->output == TokenizeOutput::Json,
+           "Unexpected tokenize defaults");
+
+    const auto decode = parse_tokenize_arguments(std::array{ MODEL_SOURCE, "sample word", "--decode" });
+    expect(decode && decode->source == MODEL_SOURCE && decode->text == "sample word" &&
+               decode->output == TokenizeOutput::DecodedText,
+           "The decode flag did not select decoded text output");
+
+    const auto literal = parse_tokenize_arguments(std::array{ MODEL_SOURCE, "--decode" });
+    expect(literal && literal->text == "--decode" && literal->output == TokenizeOutput::Json,
+           "Tokenize treated literal text as an option");
+
+    expect(!parse_tokenize_arguments(std::array{ MODEL_SOURCE }), "Tokenize accepted missing text");
+    expect(!parse_tokenize_arguments(std::array{ MODEL_SOURCE, "sample word", "--unknown" }),
+           "Tokenize accepted an unknown option");
+}
+
 void verify_internal_commands() {
     const auto automatic = parse_engine_arguments(std::array{ "--automatic", "--model", MODEL_SOURCE });
     expect(automatic && !automatic->endpoint && !automatic->print_submit && automatic->model == MODEL_SOURCE,
@@ -90,6 +112,7 @@ void verify_internal_commands() {
 int main() {
     try {
         verify_serve_arguments();
+        verify_tokenize_arguments();
         verify_internal_commands();
         return EXIT_SUCCESS;
     } catch (const std::exception & error) {
