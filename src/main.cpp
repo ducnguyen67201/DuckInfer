@@ -1,29 +1,30 @@
 #include "cli/arguments.hpp"
+#include "cli/checkpoint_source.hpp"
 #include "cli/inspect_checkpoint.hpp"
 #include "cli/models.hpp"
 #include "cli/tokenize.hpp"
 #include "engine/engine.hpp"
 #include "engine/model_runner.hpp"
+#include "gateway/chat_completions.hpp"
 #include "gateway/gateway.hpp"
 #include "server/engine_process.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <exception>
 #include <iostream>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
 
 #ifdef DUCKINFER_HAS_METAL
 #    include "backend/metal_backend.hpp"
-#    include "cli/checkpoint_source.hpp"
 
 #    include <memory>
-#else
-#    include <stdexcept>
 #endif
 
 namespace {
@@ -47,6 +48,27 @@ void run_engine(const duckinfer::cli::EngineArguments & command) {
         engine.run(command.print_submit);
     } else {
         duckinfer::Engine::run_supervised(prepare_model(command.model));
+    }
+}
+
+// TODO: Remove this placeholder when HTTP chat uses ModelRunner to generate replies.
+std::string fixed_chat_reply(std::span<const std::uint32_t> token_ids) {
+    if (token_ids.empty()) {
+        throw std::invalid_argument("A chat prompt needs at least one token");
+    }
+    return "DuckInfer chat placeholder";
+}
+
+std::optional<duckinfer::ChatCompletions> prepare_chat_completions(const std::optional<std::string> & model) {
+    if (!model) {
+        return std::nullopt;
+    }
+    try {
+        const auto snapshot = duckinfer::cli::resolve_chat_tokenizer_snapshot(*model);
+        return duckinfer::ChatCompletions(*model, snapshot, fixed_chat_reply);
+    } catch (const std::exception & error) {
+        std::cerr << "HTTP chat unavailable: " << error.what() << '\n';
+        return std::nullopt;
     }
 }
 
@@ -79,11 +101,12 @@ int main(int argc, char ** argv) {
         if (first_argument == "models" && duckinfer::cli::manage_models(args.subspan(2), std::cout)) {
             return EXIT_SUCCESS;
         }
-        if (const auto command = duckinfer::cli::parse_serve_arguments(args.subspan(1))) {
+        if (const auto serve_options = duckinfer::cli::parse_serve_arguments(args.subspan(1))) {
             duckinfer::EngineProcess::initialize(argc, argv);
-            const duckinfer::EngineProcess engine(command->model);
-            const duckinfer::Gateway       gateway(engine.endpoint());
-            gateway.serve(command->port);
+            const duckinfer::EngineProcess            engine(serve_options->model);
+            const duckinfer::Gateway                  gateway(engine.endpoint());
+            std::optional<duckinfer::ChatCompletions> chat_completions = prepare_chat_completions(serve_options->model);
+            gateway.serve(serve_options->port, chat_completions);
             return EXIT_SUCCESS;
         }
         if (first_argument == "engine") {

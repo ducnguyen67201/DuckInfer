@@ -28,6 +28,10 @@ std::filesystem::path load_hugging_face_tokenizer(std::string_view              
                                                   const std::filesystem::path & cache_root,
                                                   const CheckpointDownload &    download);
 
+std::filesystem::path load_hugging_face_chat_tokenizer_snapshot(std::string_view              repo_id,
+                                                                const std::filesystem::path & cache_root,
+                                                                const CheckpointDownload &    download);
+
 }  // namespace duckinfer::model
 
 #endif  // DUCKINFER_MODEL_HUGGING_FACE_CHECKPOINT_HPP

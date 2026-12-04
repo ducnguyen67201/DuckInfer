@@ -112,7 +112,9 @@ add_executable(duckinfer
     src/cli/progress_bar.cpp
     src/cli/tokenize.cpp
     src/gateway/gateway.cpp
+    src/gateway/chat_completions.cpp
     src/gateway/engine_client.cpp
+    src/gateway/log_color.cpp
     src/gateway/engine_worker.cpp
     src/gateway/request_stream_router.cpp
     src/gateway/websocket_endpoint.cpp
@@ -184,6 +186,17 @@ if(BUILD_TESTING)
     target_link_libraries(duckinfer_tokenizer_source_test PRIVATE duckinfer_checkpoint)
     add_test(NAME tokenizer_source COMMAND duckinfer_tokenizer_source_test)
     set_tests_properties(tokenizer_source PROPERTIES LABELS integration)
+
+    add_executable(duckinfer_chat_completions_test
+        tests/chat_completions_test.cpp
+        src/gateway/chat_completions.cpp
+    )
+    target_link_libraries(duckinfer_chat_completions_test PRIVATE
+        duckinfer_tokenizer
+        nlohmann_json::nlohmann_json
+    )
+    add_test(NAME chat_completions COMMAND duckinfer_chat_completions_test)
+    set_tests_properties(chat_completions PROPERTIES LABELS integration)
 
     add_test(NAME models_cli
         COMMAND ${CMAKE_COMMAND} "-DDUCKINFER=$<TARGET_FILE:duckinfer>"

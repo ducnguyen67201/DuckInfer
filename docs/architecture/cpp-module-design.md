@@ -2,7 +2,7 @@
 
 [Back to the system overview](/docs/architecture/README.md#system-overview) · [Editable diagram source](/docs/architecture/cpp-module-design.json)
 
-**Status — WebSocket serving with fixed replies.** `duckinfer serve` starts the engine in a separate process and opens `/generate`. [Run the server](/README.md#run-the-server)
+**Status — serving with fixed replies.** `duckinfer serve` starts the engine in a separate process and opens the loopback gateway. The gateway serves WebSocket requests on `/generate` and accepts text chat completions over HTTP. [Run the server](/README.md#run-the-server) · [HTTP chat completions](/README.md#http-chat-completions)
 
 ![Proposed C++ class structure. Gateway handles the client side and uses a RequestStreamRouter to deliver replies. Engine coordinates inference using a Scheduler to choose work and a ModelRunner to execute it.](/docs/architecture/cpp-module-design.svg)
 
@@ -13,6 +13,8 @@ The arrows show the intended dependencies within each process. Scheduling and mo
 [`WebSocketEndpoint`](/src/gateway/websocket_endpoint.hpp) owns the connections on `/generate`. The gateway validates each JSON request and registers it with [`RequestStreamRouter`](/src/gateway/request_stream_router.hpp) before submission. The router associates the engine request ID with its WebSocket connection and client request ID. It removes the mapping when the request completes or the socket closes.
 
 [`EngineClient`](/src/gateway/engine_client.hpp) reuses a ZMQ DEALER socket on the engine worker thread. The gateway forwards `Delta` and `Finished` to the original WebSocket with the client request ID. WebSocket writes are queued in order per connection.
+
+HTTP chat requests use the same listener. [`ChatCompletions`](/src/gateway/chat_completions.hpp) validates `messages`, renders the served model's `chat_template` from `tokenizer_config.json`, and encodes the prompt into token IDs. The HTTP generation callback currently returns a fixed reply in the gateway process. The template and tokenizer load once before the gateway starts. [Issue #34](https://github.com/ducnguyen67201/DuckInfer/issues/34)
 
 ## Engine process
 

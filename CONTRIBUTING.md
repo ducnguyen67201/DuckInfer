@@ -46,7 +46,7 @@ To override the inferred label, append one `--label NAME` for each label you wan
 
 The [GitHub Actions workflow](/.github/workflows/ci.yml) runs when a pull request opens, reopens, or receives a new commit. It lints Markdown links, checks source formatting, builds the program with Clang, runs the C++ tests and `clang-tidy`, and launches the executable. Review `clang-tidy` warnings in the job log.
 
-After building, run the same C++ tests locally. The checkpoint tests use a small generated fixture and run offline.
+After building, run the same C++ tests locally. The checkpoint and chat tests use small fixtures and run offline.
 
 ```sh
 ctest --test-dir build --output-on-failure

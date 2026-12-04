@@ -24,6 +24,7 @@ namespace {
 namespace fs = std::filesystem;
 using duckinfer::model::CheckpointDownload;
 using duckinfer::model::list_cached_models;
+using duckinfer::model::load_hugging_face_chat_tokenizer_snapshot;
 using duckinfer::model::load_hugging_face_checkpoint;
 using duckinfer::model::load_hugging_face_tokenizer;
 using duckinfer::model::remove_cached_model;
@@ -39,11 +40,15 @@ constexpr std::string_view REVISION     = "0123456789abcdef0123456789abcdef01234
 constexpr std::string_view REVISION_URL = "https://huggingface.co/api/models/test-owner/tiny-qwen/revision/main";
 constexpr std::string_view TOKENIZER_URL =
     "https://huggingface.co/test-owner/tiny-qwen/resolve/0123456789abcdef0123456789abcdef01234567/tokenizer.json";
+constexpr std::string_view TOKENIZER_CONFIG_URL =
+    "https://huggingface.co/test-owner/tiny-qwen/resolve/0123456789abcdef0123456789abcdef01234567/"
+    "tokenizer_config.json";
 constexpr std::string_view CONFIG_URL =
     "https://huggingface.co/test-owner/tiny-qwen/resolve/0123456789abcdef0123456789abcdef01234567/config.json";
 constexpr std::string_view WEIGHTS_URL =
     "https://huggingface.co/test-owner/tiny-qwen/resolve/0123456789abcdef0123456789abcdef01234567/model.safetensors";
-constexpr std::string_view TOKENIZER_JSON = R"({"model":{"type":"BPE"}})";
+constexpr std::string_view TOKENIZER_JSON        = R"({"model":{"type":"BPE"}})";
+constexpr std::string_view TOKENIZER_CONFIG_JSON = R"({"chat_template":"{{ messages[0].content }}"})";
 
 fs::path snapshot_path(const fs::path & cache) {
     return cache / "models--test-owner--tiny-qwen" / "snapshots" / REVISION;
@@ -64,6 +69,8 @@ CheckpointDownload fake_download(std::vector<std::string> & requests) {
             write_file(destination, revision.dump());
         } else if (url == TOKENIZER_URL) {
             write_file(destination, TOKENIZER_JSON);
+        } else if (url == TOKENIZER_CONFIG_URL) {
+            write_file(destination, TOKENIZER_CONFIG_JSON);
         } else if (url == CONFIG_URL) {
             write_file(destination, qwen2_config().dump());
         } else if (url == WEIGHTS_URL) {
@@ -175,6 +182,47 @@ void test_malformed_tokenizer_download(const fs::path & cache) {
     expect(!fs::exists(snapshot_path(cache)), "Malformed tokenizer JSON was published");
 }
 
+void test_cold_then_warm_chat_tokenizer_snapshot(const fs::path & cache) {
+    std::vector<std::string> requests;
+    const auto               download = fake_download(requests);
+    const auto               snapshot = load_hugging_face_chat_tokenizer_snapshot(REPO_ID, cache, download);
+    expect_requests(requests, { REVISION_URL, TOKENIZER_URL, TOKENIZER_CONFIG_URL });
+    expect(snapshot == snapshot_path(cache), "Chat assets are outside the pinned snapshot");
+    expect(read_file(snapshot / "tokenizer.json") == TOKENIZER_JSON, "Chat tokenizer differs from the fixture");
+    expect(read_file(snapshot / "tokenizer_config.json") == TOKENIZER_CONFIG_JSON,
+           "Chat tokenizer configuration differs from the fixture");
+
+    requests.clear();
+    expect(load_hugging_face_chat_tokenizer_snapshot(REPO_ID, cache, download) == snapshot,
+           "The warm chat tokenizer snapshot changed");
+    expect_requests(requests, {});
+}
+
+void test_chat_template_backfill(const fs::path & cache) {
+    std::vector<std::string> requests;
+    const auto               download  = fake_download(requests);
+    const auto               tokenizer = load_hugging_face_tokenizer(REPO_ID, cache, download);
+    const auto               snapshot  = tokenizer.parent_path();
+    const auto malformed = [](std::string_view url, const fs::path & destination, std::optional<std::uint64_t>) {
+        expect(url == TOKENIZER_CONFIG_URL, "Chat configuration was requested from a different revision");
+        write_file(destination, R"({"chat_template":""})");
+    };
+
+    bool rejected = false;
+    try {
+        static_cast<void>(load_hugging_face_chat_tokenizer_snapshot(REPO_ID, cache, malformed));
+    } catch (const std::runtime_error & error) {
+        rejected = std::string_view(error.what()).find("nonempty chat_template") != std::string_view::npos;
+    }
+    expect(rejected, "An empty chat template was accepted");
+    expect(!fs::exists(snapshot / "tokenizer_config.json"), "An invalid chat configuration was published");
+
+    requests.clear();
+    expect(load_hugging_face_chat_tokenizer_snapshot(REPO_ID, cache, download) == snapshot,
+           "Adding the chat template changed the pinned revision");
+    expect_requests(requests, { TOKENIZER_CONFIG_URL });
+}
+
 }  // namespace
 
 int main() {
@@ -185,6 +233,8 @@ int main() {
         test_tokenizer_then_checkpoint(directory.path() / "checkpoint");
         test_interrupted_tokenizer_download(directory.path() / "interrupted");
         test_malformed_tokenizer_download(directory.path() / "malformed");
+        test_cold_then_warm_chat_tokenizer_snapshot(directory.path() / "cold-chat");
+        test_chat_template_backfill(directory.path() / "chat-backfill");
         return EXIT_SUCCESS;
     } catch (const std::exception & error) {
         std::cerr << error.what() << '\n';

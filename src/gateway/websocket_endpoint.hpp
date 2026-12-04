@@ -15,14 +15,21 @@ namespace duckinfer {
 
 class WebSocketEndpoint {
   public:
+    struct HttpResponse {
+        unsigned int status;
+        std::string  body;
+    };
+
     using ConnectionId      = std::uint64_t;
     using MessageHandler    = std::function<void(ConnectionId, std::string_view)>;
     using DisconnectHandler = std::function<void(ConnectionId)>;
+    using ChatHandler       = std::function<HttpResponse(std::string_view)>;
 
     WebSocketEndpoint(boost::asio::io_context & io,
                       std::uint16_t             port,
                       MessageHandler            on_message,
-                      DisconnectHandler         on_disconnect);
+                      DisconnectHandler         on_disconnect,
+                      ChatHandler               on_chat);
     ~WebSocketEndpoint();
 
     WebSocketEndpoint(const WebSocketEndpoint &)             = delete;
