@@ -77,7 +77,8 @@ CheckpointSnapshot load_checkpoint_from_snapshot(std::string_view           repo
                                                  const CheckpointDownload & download,
                                                  const fs::path &           snapshot) {
     if (cache::has_checkpoint(snapshot)) {
-        return { std::make_unique<Checkpoint>(snapshot), snapshot };
+        auto checkpoint = std::make_unique<Checkpoint>(snapshot);
+        return { std::move(checkpoint), snapshot };
     }
 
     const storage::StagingDirectory staging(cache_root, DOWNLOAD_PREFIX);

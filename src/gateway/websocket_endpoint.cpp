@@ -26,9 +26,11 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <deque>
 #include <memory>
 #include <string>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 
@@ -48,6 +50,16 @@ constexpr std::size_t          MAX_OUTBOUND_MESSAGES = 64;
 constexpr std::size_t          MAX_OUTBOUND_BYTES    = 262'144;
 constexpr std::uint32_t        MAX_HEADER_BYTES      = 8'192;
 constexpr std::chrono::seconds HANDSHAKE_TIMEOUT{ 10 };
+
+template <typename Acceptor> error_code close_acceptor(Acceptor & acceptor) {
+    error_code error;
+    if constexpr (std::is_void_v<decltype(acceptor.close(error))>) {
+        acceptor.close(error);
+    } else {
+        error = acceptor.close(error);
+    }
+    return error;
+}
 
 }  // namespace
 
@@ -234,8 +246,10 @@ void WebSocketEndpoint::Impl::start() {
 }
 
 void WebSocketEndpoint::Impl::stop() noexcept {
-    error_code ignored;
-    static_cast<void>(acceptor_.close(ignored));
+    const auto close_error = close_acceptor(acceptor_);
+    if (close_error) {
+        std::fprintf(stderr, "Could not close WebSocket acceptor (error %d)\n", close_error.value());
+    }
     for (const auto & entry : sessions_) {
         entry.second->stop();
     }
