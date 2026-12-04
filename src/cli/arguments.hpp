@@ -31,6 +31,7 @@ struct GatewayArguments {
 
 void print_usage(std::ostream & out);
 
+// Returns nullopt for other commands and reports invalid serve options by name.
 std::optional<ServeArguments> parse_serve_arguments(std::span<const char * const> arguments);
 
 std::optional<EngineArguments> parse_engine_arguments(std::span<const char * const> arguments);

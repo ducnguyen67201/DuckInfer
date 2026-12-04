@@ -1,0 +1,99 @@
+#include "cli/arguments.hpp"
+
+#include <array>
+#include <chrono>
+#include <cstdlib>
+#include <exception>
+#include <initializer_list>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+
+namespace {
+
+using duckinfer::cli::parse_engine_arguments;
+using duckinfer::cli::parse_gateway_arguments;
+using duckinfer::cli::parse_serve_arguments;
+
+constexpr auto MODEL_SOURCE = "checkpoints/Qwen with spaces";
+constexpr auto IPC_ENDPOINT = "ipc:///tmp/duckinfer-test.sock";
+
+void expect(bool condition, std::string_view message) {
+    if (!condition) {
+        throw std::runtime_error(std::string(message));
+    }
+}
+
+void expect_serve_error(std::initializer_list<const char *> arguments, std::string_view option) {
+    try {
+        static_cast<void>(parse_serve_arguments(arguments));
+    } catch (const std::invalid_argument & error) {
+        expect(std::string_view(error.what()).find(option) != std::string_view::npos,
+               "Unexpected serve diagnostic: " + std::string(error.what()));
+        return;
+    }
+    throw std::runtime_error("Expected a serve diagnostic for " + std::string(option));
+}
+
+void verify_serve_arguments() {
+    const auto defaults = parse_serve_arguments(std::array{ "serve" });
+    expect(defaults && defaults->port == 8080 && !defaults->model, "Unexpected serve defaults");
+
+    const auto ephemeral = parse_serve_arguments(std::array{ "serve", "--port", "0" });
+    expect(ephemeral && ephemeral->port == 0, "Serve rejected the ephemeral port");
+
+    constexpr std::array ORDERINGS{
+        std::array{ "serve",   "--model",    MODEL_SOURCE, "--port",     "65535"      },
+        std::array{ "serve",   "--port",     "65535",      "--model",    MODEL_SOURCE },
+        std::array{ "--model", MODEL_SOURCE, "serve",      "--port",     "65535"      },
+        std::array{ "--port",  "65535",      "serve",      "--model",    MODEL_SOURCE },
+        std::array{ "--model", MODEL_SOURCE, "--port",     "65535",      "serve"      },
+        std::array{ "--port",  "65535",      "--model",    MODEL_SOURCE, "serve"      },
+    };
+    for (const auto & arguments : ORDERINGS) {
+        const auto parsed = parse_serve_arguments(arguments);
+        expect(parsed && parsed->port == 65535 && parsed->model == MODEL_SOURCE,
+               "Serve failed to preserve model or port across option orderings");
+    }
+
+    expect(!parse_serve_arguments(std::array{ "gateway" }), "Serve parser accepted another command");
+
+    expect_serve_error({ "serve", "--port", "0", "--port", "1" }, "--port");
+    expect_serve_error({ "serve", "--model", MODEL_SOURCE, "--model", "another" }, "--model");
+    expect_serve_error({ "serve", "--port" }, "--port");
+    expect_serve_error({ "serve", "--model", "--port", "8081" }, "--model");
+    expect_serve_error({ "serve", "--unknown", "value" }, "--unknown");
+    expect_serve_error({ "serve", "--port", "65536" }, "--port");
+    expect_serve_error({ "serve", "--port", "8080x" }, "--port");
+    expect_serve_error({ "--port", "8081" }, "serve");
+    expect_serve_error({ "serve", "serve" }, "serve");
+}
+
+void verify_internal_commands() {
+    const auto automatic = parse_engine_arguments(std::array{ "--automatic", "--model", MODEL_SOURCE });
+    expect(automatic && !automatic->endpoint && !automatic->print_submit && automatic->model == MODEL_SOURCE,
+           "Automatic engine settings changed");
+
+    const auto engine = parse_engine_arguments(std::array{ IPC_ENDPOINT, "--print-submit" });
+    expect(engine && engine->endpoint == IPC_ENDPOINT && engine->print_submit && !engine->model,
+           "Direct engine settings changed");
+
+    const auto gateway = parse_gateway_arguments(std::array{ IPC_ENDPOINT, "request-1", "--help" });
+    expect(gateway && gateway->engine_endpoint == IPC_ENDPOINT && gateway->request.request_id.value() == "request-1" &&
+               gateway->request.prompt == "--help" && gateway->timeout == std::chrono::milliseconds{ 2'000 },
+           "Gateway settings or literal prompt changed");
+}
+
+}  // namespace
+
+int main() {
+    try {
+        verify_serve_arguments();
+        verify_internal_commands();
+        return EXIT_SUCCESS;
+    } catch (const std::exception & error) {
+        std::cerr << error.what() << '\n';
+        return EXIT_FAILURE;
+    }
+}

@@ -2,8 +2,11 @@
 
 #include "../protocol/messages.hpp"
 
+#include <algorithm>
+#include <array>
 #include <charconv>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <ostream>
@@ -12,24 +15,43 @@
 #include <string>
 #include <string_view>
 #include <system_error>
-#include <utility>
 
 namespace duckinfer::cli {
 namespace {
 
-constexpr std::uint16_t DEFAULT_WEBSOCKET_PORT  = 8080;
-constexpr auto          DEFAULT_GATEWAY_TIMEOUT = std::chrono::milliseconds{ 2'000 };
+constexpr std::uint16_t    DEFAULT_WEBSOCKET_PORT  = 8080;
+constexpr auto             DEFAULT_GATEWAY_TIMEOUT = std::chrono::milliseconds{ 2'000 };
+constexpr std::string_view SERVE_COMMAND           = "serve";
+constexpr std::string_view MODEL_OPTION            = "--model";
+constexpr std::string_view PORT_OPTION             = "--port";
+constexpr std::string_view PRINT_SUBMIT_OPTION     = "--print-submit";
 
-std::uint16_t parse_port(std::string_view value) {
+void read_model(ServeArguments & arguments, std::string_view value) {
+    arguments.model = value;
+}
+
+void read_port(ServeArguments & arguments, std::string_view value) {
     const auto *  begin      = value.data();
     const auto *  end        = begin + value.size();
     std::uint16_t port       = 0;
     const auto [next, error] = std::from_chars(begin, end, port);
     if (error != std::errc{} || next != end) {
-        throw std::invalid_argument("WebSocket port must be between 0 and 65535");
+        throw std::invalid_argument(std::string(PORT_OPTION) + " expects an integer from 0 to 65535");
     }
-    return port;
+    arguments.port = port;
 }
+
+struct ServeOption {
+    std::string_view name;
+    std::string_view value_label;
+    std::string_view description;
+    void (*read)(ServeArguments & arguments, std::string_view value);
+};
+
+constexpr std::array SERVE_OPTIONS{
+    ServeOption{ MODEL_OPTION, "directory | owner/model", "Load a checkpoint from disk or Hugging Face.",        read_model },
+    ServeOption{ PORT_OPTION,  "port",                    "Set the WebSocket port. Use 0 to let the OS choose.", read_port  },
+};
 
 bool is_option_value(std::string_view value) {
     return !value.empty() && !value.starts_with("--");
@@ -53,41 +75,66 @@ void print_usage(std::ostream & out) {
         << "  duckinfer inspect-checkpoint <directory | owner/model>\n"
         << "  duckinfer models list\n"
         << "  duckinfer models remove <owner/model>\n"
-        << "  duckinfer serve [--model <directory | owner/model>] [--port <port>]\n"
-        << "  duckinfer engine <ipc-endpoint> [--print-submit]\n"
+        << "  duckinfer " << SERVE_COMMAND;
+    for (const auto & option : SERVE_OPTIONS) {
+        out << " [" << option.name << " <" << option.value_label << ">]";
+    }
+    out << '\n'
+        << "  duckinfer engine <ipc-endpoint> [" << PRINT_SUBMIT_OPTION << "]\n"
         << "  duckinfer gateway <ipc-endpoint> <request-id> <prompt> [timeout-ms]\n"
-        << "\nPlace --model and --port before or after serve, in either order.\n";
+        << "\nServe options\n";
+    for (const auto & option : SERVE_OPTIONS) {
+        out << "  " << option.name << " <" << option.value_label << ">  " << option.description << '\n';
+    }
+    out << "\nThe default WebSocket port is " << DEFAULT_WEBSOCKET_PORT << ".\n"
+        << "Place serve options before or after " << SERVE_COMMAND << ", in either order.\n";
 }
 
 std::optional<ServeArguments> parse_serve_arguments(std::span<const char * const> arguments) {
-    bool                         serve_seen = false;
-    std::optional<std::string>   model;
-    std::optional<std::uint16_t> port;
+    if (arguments.empty()) {
+        return std::nullopt;
+    }
+    const std::string_view first = arguments.front();
+    if (first != SERVE_COMMAND && !first.starts_with("--")) {
+        return std::nullopt;
+    }
+
+    ServeArguments                         result{ .port = DEFAULT_WEBSOCKET_PORT, .model = std::nullopt };
+    std::array<bool, SERVE_OPTIONS.size()> seen_options{};
+    bool                                   serve_seen = false;
     while (!arguments.empty()) {
-        const std::string_view option = arguments.front();
-        if (option == "serve" && !serve_seen) {
+        const std::string_view token = arguments.front();
+        if (token == SERVE_COMMAND) {
+            if (serve_seen) {
+                throw std::invalid_argument("Specify the serve command only once");
+            }
             serve_seen = true;
             arguments  = arguments.subspan(1);
             continue;
         }
-        if (arguments.size() < 2 || !is_option_value(arguments[1])) {
-            return std::nullopt;
+
+        const decltype(SERVE_OPTIONS)::const_iterator option =
+            std::ranges::find(SERVE_OPTIONS, token, &ServeOption::name);
+        if (option == SERVE_OPTIONS.end()) {
+            throw std::invalid_argument("Unknown serve option '" + std::string(token) + "'");
+        }
+        const auto index = static_cast<std::size_t>(option - SERVE_OPTIONS.begin());
+        if (seen_options[index]) {
+            throw std::invalid_argument("Specify " + std::string(option->name) + " only once");
         }
 
-        const std::string_view value = arguments[1];
-        if (option == "--model" && !model) {
-            model = std::string(value);
-        } else if (option == "--port" && !port) {
-            port = parse_port(value);
-        } else {
-            return std::nullopt;
+        if (arguments.size() < 2 || !is_option_value(arguments[1])) {
+            throw std::invalid_argument(std::string(option->name) + " expects <" + std::string(option->value_label) +
+                                        ">");
         }
-        arguments = arguments.subspan(2);
+        option->read(result, arguments[1]);
+        seen_options[index] = true;
+        arguments           = arguments.subspan(2);
     }
     if (!serve_seen) {
-        return std::nullopt;
+        throw std::invalid_argument("Expected the serve command with these options");
     }
-    return ServeArguments{ .port = port.value_or(DEFAULT_WEBSOCKET_PORT), .model = std::move(model) };
+    return result;
 }
 
 std::optional<EngineArguments> parse_engine_arguments(std::span<const char * const> arguments) {
@@ -100,7 +147,8 @@ std::optional<EngineArguments> parse_engine_arguments(std::span<const char * con
         if (arguments.size() == 1) {
             return EngineArguments{ .endpoint = std::nullopt, .print_submit = false, .model = std::nullopt };
         }
-        if (arguments.size() != 3 || std::string_view{ arguments[1] } != "--model" || !is_option_value(arguments[2])) {
+        if (arguments.size() != 3 || std::string_view{ arguments[1] } != MODEL_OPTION ||
+            !is_option_value(arguments[2])) {
             return std::nullopt;
         }
         return EngineArguments{ .endpoint = std::nullopt, .print_submit = false, .model = arguments[2] };
@@ -111,7 +159,7 @@ std::optional<EngineArguments> parse_engine_arguments(std::span<const char * con
     }
 
     const bool print_submit = arguments.size() == 2;
-    if (print_submit && std::string_view{ arguments[1] } != "--print-submit") {
+    if (print_submit && std::string_view{ arguments[1] } != PRINT_SUBMIT_OPTION) {
         return std::nullopt;
     }
     return EngineArguments{ .endpoint = arguments[0], .print_submit = print_submit, .model = std::nullopt };

@@ -59,7 +59,7 @@ On macOS, pass a model ID to prepare its embedding weights in Metal memory when 
 
 DuckInfer reuses the checkpoint cache and downloads the checkpoint on a cache miss. The engine prepares the tensor before the gateway accepts connections on the selected port. DuckInfer prints `Metal tensor ready` and the engine PID. Use that PID to select the engine process in Instruments for memory profiling. Requests still return the fixed reply while model execution is in development.
 
-Place `--model` and `--port` before or after `serve`, in either order.
+Place `--model` and `--port` before or after `serve`, in either order. Run `./build/duckinfer --help` for option descriptions and the default port.
 
 ### Inspect a checkpoint
 
