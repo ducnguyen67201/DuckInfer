@@ -13,6 +13,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace {
 
@@ -82,6 +83,63 @@ void test_chat_completions(const std::filesystem::path & fixture) {
     expect(calls == 2, "Invalid chat input reached generation");
 }
 
+void test_mistral_boundary_tokens(const std::filesystem::path & fixture) {
+    constexpr std::string_view TOKENIZER = R"json({
+        "added_tokens": [
+            {"id":1,"content":"<s>","single_word":false,"lstrip":false,"rstrip":false,"normalized":false,"special":true},
+            {"id":2,"content":"</s>","single_word":false,"lstrip":false,"rstrip":false,"normalized":false,"special":true},
+            {"id":3,"content":"[INST]","single_word":false,"lstrip":false,"rstrip":false,"normalized":false,"special":false},
+            {"id":4,"content":"[/INST]","single_word":false,"lstrip":false,"rstrip":false,"normalized":false,"special":false}
+        ],
+        "pre_tokenizer": {"type":"WhitespaceSplit"},
+        "model": {
+            "type":"WordLevel",
+            "vocab":{"[UNK]":0,"<s>":1,"</s>":2,"[INST]":3,"[/INST]":4,"Hello":5,"Hi!":6,"Again":7},
+            "unk_token":"[UNK]"
+        }
+    })json";
+    constexpr std::string_view TEMPLATE =
+        "{{ bos_token }}{% for message in messages %}"
+        "{% if message.role == 'user' %}[INST] {{ message.content }} [/INST]"
+        "{% elif message.role == 'assistant' %}{{ message.content + eos_token + ' ' }}"
+        "{% endif %}{% endfor %}";
+    const Json config = {
+        { "chat_template", TEMPLATE                                              },
+        { "bos_token",     "<s>"                                                 },
+        { "eos_token",     { { "__type", "AddedToken" }, { "content", "</s>" } } },
+    };
+    std::filesystem::create_directory(fixture);
+    write_file(fixture / "tokenizer.json", TOKENIZER);
+    write_file(fixture / "tokenizer_config.json", config.dump());
+
+    std::vector<std::uint32_t> received;
+    ChatCompletions chat("mistral-test", fixture, [&received](std::span<const std::uint32_t> ids) -> std::string {
+        received.assign(ids.begin(), ids.end());
+        return "Fixed reply";
+    });
+
+    constexpr std::string_view             SINGLE_TURN = R"json({
+        "model": "mistral-test",
+        "messages": [{"role":"user","content":"Hello"}]
+    })json";
+    constexpr std::array<std::uint32_t, 4> SINGLE_TURN_IDS{ 1, 3, 5, 4 };
+    expect(chat.reply(SINGLE_TURN).status == 200, "The single-turn Mistral request failed");
+    expect(std::ranges::equal(received, SINGLE_TURN_IDS), "The single-turn Mistral prompt lost the BOS token");
+
+    constexpr std::string_view             MULTI_TURN = R"json({
+        "model": "mistral-test",
+        "messages": [
+            {"role":"user","content":"Hello"},
+            {"role":"assistant","content":"Hi!"},
+            {"role":"user","content":"Again"}
+        ]
+    })json";
+    constexpr std::array<std::uint32_t, 9> MULTI_TURN_IDS{ 1, 3, 5, 4, 6, 2, 3, 7, 4 };
+    expect(chat.reply(MULTI_TURN).status == 200, "The multi-turn Mistral request failed");
+    expect(std::ranges::equal(received, MULTI_TURN_IDS),
+           "The multi-turn Mistral prompt has incorrect BOS or EOS tokens");
+}
+
 void test_qwen_reference(const std::filesystem::path & fixture) {
     constexpr auto             REPO_ID = "Qwen/Qwen2.5-0.5B-Instruct";
     constexpr std::string_view REQUEST = R"json({
@@ -112,6 +170,7 @@ int main(int argc, char ** argv) {
     try {
         const TemporaryDirectory directory;
         test_chat_completions(directory.path());
+        test_mistral_boundary_tokens(directory.path() / "mistral");
         if (argc == 2) {
             const std::span args(argv, static_cast<std::size_t>(argc));
             test_qwen_reference(args[1]);

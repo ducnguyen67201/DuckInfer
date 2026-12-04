@@ -5,7 +5,8 @@ use std::{ptr, slice, str};
 
 use minijinja::syntax::SyntaxConfig;
 use minijinja::value::Serde;
-use minijinja::{Environment, ErrorKind, context};
+use minijinja::{Environment, ErrorKind, Value, context};
+use serde_json::Value as JsonValue;
 use tokenizers::{Result, Tokenizer};
 
 const CHAT_TEMPLATE_NAME: &str = "chat";
@@ -14,6 +15,15 @@ const MAX_CHAT_MESSAGES_BYTES: usize = 256 * 1024;
 const MAX_CHAT_PROMPT_BYTES: usize = 256 * 1024;
 const CHAT_RENDER_FUEL: u64 = 100_000;
 const CHAT_PROMPT_TOO_LARGE: &str = "Rendered chat prompt exceeds the byte limit";
+const SPECIAL_TOKEN_NAMES: [&str; 7] = [
+    "bos_token",
+    "eos_token",
+    "unk_token",
+    "sep_token",
+    "pad_token",
+    "cls_token",
+    "mask_token",
+];
 
 type ChatTemplate = Environment<'static>;
 
@@ -156,17 +166,74 @@ unsafe extern "C" fn duckinfer_tokenizer_release_ids(ids: Buffer<u32>) {
     unsafe { ids.release() };
 }
 
+fn special_token_text(token: &JsonValue) -> Result<&str> {
+    token
+        .as_str()
+        .or_else(|| token.get("content").and_then(JsonValue::as_str))
+        .ok_or_else(|| "Expected a string or AddedToken object for a special token".into())
+}
+
+fn add_special_tokens(environment: &mut ChatTemplate, config: &JsonValue) -> Result<()> {
+    for name in SPECIAL_TOKEN_NAMES {
+        if let Some(token) = config.get(name).filter(|token| !token.is_null()) {
+            let text = special_token_text(token)?;
+            if !text.is_empty() {
+                environment.add_global(name, text.to_owned());
+            }
+        }
+    }
+
+    if let Some(tokens) = config
+        .get("additional_special_tokens")
+        .filter(|tokens| !tokens.is_null())
+    {
+        let tokens = tokens
+            .as_array()
+            .ok_or("Expected an array of additional special tokens")?;
+        if !tokens.is_empty() {
+            let values = tokens
+                .iter()
+                .map(special_token_text)
+                .collect::<Result<Vec<_>>>()?;
+            environment.add_global(
+                "additional_special_tokens",
+                values.into_iter().collect::<Value>(),
+            );
+        }
+    }
+
+    if let Some(tokens) = config
+        .get("extra_special_tokens")
+        .and_then(JsonValue::as_object)
+    {
+        for (name, token) in tokens {
+            let text = special_token_text(token)?;
+            if !text.is_empty() {
+                environment.add_global(name.clone(), text.to_owned());
+            }
+        }
+    }
+
+    Ok(())
+}
+
 #[unsafe(no_mangle)]
 unsafe extern "C" fn duckinfer_chat_template_load(
-    recipe: *const c_char,
+    config_json: *const c_char,
     size: usize,
     error: &mut Buffer<u8>,
 ) -> *mut ChatTemplate {
     run(error, || {
-        if size > MAX_CHAT_TEMPLATE_BYTES {
+        let config_json = unsafe { input_slice(config_json.cast::<u8>(), size) };
+        let config: JsonValue = serde_json::from_slice(config_json)?;
+        let recipe = config
+            .get("chat_template")
+            .and_then(JsonValue::as_str)
+            .filter(|recipe| !recipe.is_empty())
+            .ok_or("Expected a non-empty chat_template string in tokenizer_config.json")?;
+        if recipe.len() > MAX_CHAT_TEMPLATE_BYTES {
             return Err("Chat template exceeds the byte limit".into());
         }
-        let recipe = str::from_utf8(unsafe { input_slice(recipe.cast::<u8>(), size) })?;
         let mut environment = Environment::new();
         environment.set_syntax(
             SyntaxConfig::builder()
@@ -175,6 +242,7 @@ unsafe extern "C" fn duckinfer_chat_template_load(
                 .build()?,
         );
         environment.set_fuel(Some(CHAT_RENDER_FUEL));
+        add_special_tokens(&mut environment, &config)?;
         environment.add_template_owned(CHAT_TEMPLATE_NAME, recipe.to_owned())?;
         Ok(Box::into_raw(Box::new(environment)))
     })

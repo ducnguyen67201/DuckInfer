@@ -7,7 +7,6 @@
 #include <chrono>
 #include <exception>
 #include <filesystem>
-#include <fstream>
 #include <nlohmann/json.hpp>
 #include <nlohmann/json_fwd.hpp>
 #include <stdexcept>
@@ -25,16 +24,6 @@ struct ChatRequest {
     std::string model_id;
     Json        messages;
 };
-
-std::string read_chat_template(const std::filesystem::path & snapshot) {
-    std::ifstream file(snapshot / model::checkpoint_cache::TOKENIZER_CONFIG_FILENAME);
-    const auto    config = Json::parse(file, nullptr, false);
-    const auto    recipe = config.find("chat_template");
-    if (recipe == config.end() || !recipe->is_string() || recipe->get_ref<const std::string &>().empty()) {
-        throw std::runtime_error("Expected a non-empty chat_template string in tokenizer_config.json");
-    }
-    return recipe->get<std::string>();
-}
 
 HttpResponse error_response(unsigned int status, std::string_view type, std::string_view message) {
     return { status, Json{ { "error", { { "message", message }, { "type", type } } } }.dump() };
@@ -93,7 +82,7 @@ ChatCompletions::ChatCompletions(std::string                   model_id,
                                  const std::filesystem::path & tokenizer_snapshot,
                                  Generate                      generate) :
     model_id_(std::move(model_id)),
-    chat_template_(read_chat_template(tokenizer_snapshot)),
+    chat_template_(tokenizer_snapshot / model::checkpoint_cache::TOKENIZER_CONFIG_FILENAME),
     tokenizer_(tokenizer_snapshot / model::checkpoint_cache::TOKENIZER_FILENAME),
     generate_(std::move(generate)) {}
 

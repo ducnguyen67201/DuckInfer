@@ -37,7 +37,7 @@ class Tokenizer {
 
 class ChatTemplate {
   public:
-    explicit ChatTemplate(std::string_view recipe);
+    explicit ChatTemplate(const std::filesystem::path & tokenizer_config);
     ~ChatTemplate();
 
     ChatTemplate(const ChatTemplate &)             = delete;
