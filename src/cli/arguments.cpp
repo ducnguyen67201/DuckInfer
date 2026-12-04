@@ -25,6 +25,7 @@ constexpr std::string_view SERVE_COMMAND           = "serve";
 constexpr std::string_view MODEL_OPTION            = "--model";
 constexpr std::string_view PORT_OPTION             = "--port";
 constexpr std::string_view PRINT_SUBMIT_OPTION     = "--print-submit";
+constexpr std::string_view DECODE_OPTION           = "--decode";
 
 void read_model(ServeArguments & arguments, std::string_view value) {
     arguments.model = value;
@@ -73,6 +74,7 @@ std::chrono::milliseconds parse_timeout(std::string_view argument) {
 void print_usage(std::ostream & out) {
     out << "Usage:\n"
         << "  duckinfer inspect-checkpoint <directory | owner/model>\n"
+        << "  duckinfer tokenize <directory | owner/model> <text> [" << DECODE_OPTION << "]\n"
         << "  duckinfer models list\n"
         << "  duckinfer models remove <owner/model>\n"
         << "  duckinfer " << SERVE_COMMAND;
@@ -88,6 +90,23 @@ void print_usage(std::ostream & out) {
     }
     out << "\nThe default WebSocket port is " << DEFAULT_WEBSOCKET_PORT << ".\n"
         << "Place serve options before or after " << SERVE_COMMAND << ", in either order.\n";
+}
+
+std::optional<TokenizeArguments> parse_tokenize_arguments(std::span<const char * const> arguments) {
+    if (arguments.size() != 2 && arguments.size() != 3) {
+        return std::nullopt;
+    }
+
+    const bool decode_only = arguments.size() == 3;
+    if (decode_only && std::string_view{ arguments.back() } != DECODE_OPTION) {
+        return std::nullopt;
+    }
+
+    return TokenizeArguments{
+        .source = arguments[0],
+        .text   = arguments[1],
+        .output = decode_only ? TokenizeOutput::DecodedText : TokenizeOutput::Json,
+    };
 }
 
 std::optional<ServeArguments> parse_serve_arguments(std::span<const char * const> arguments) {

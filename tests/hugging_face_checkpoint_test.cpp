@@ -2,6 +2,7 @@
 
 #include "checkpoint_fixture.hpp"
 #include "model/checkpoint.hpp"
+#include "model/checkpoint_cache.hpp"
 
 #include <algorithm>
 #include <cstddef>

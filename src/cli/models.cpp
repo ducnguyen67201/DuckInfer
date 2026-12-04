@@ -1,7 +1,7 @@
 #include "models.hpp"
 
 #include "format_bytes.hpp"
-#include "model/hugging_face_checkpoint.hpp"
+#include "model/checkpoint_cache.hpp"
 #include "progress_bar.hpp"
 
 #include <cstddef>

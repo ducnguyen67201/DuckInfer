@@ -9,6 +9,7 @@ find_package(Threads REQUIRED)
 find_package(cppzmq CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
 find_package(libuv CONFIG QUIET)
+find_program(DUCKINFER_CARGO cargo REQUIRED)
 
 if(TARGET libuv::uv)
     set(DUCKINFER_LIBUV_TARGET libuv::uv)
@@ -20,16 +21,62 @@ else()
     set(DUCKINFER_LIBUV_TARGET PkgConfig::LIBUV)
 endif()
 
+add_library(duckinfer_storage STATIC src/storage/filesystem.cpp)
+target_include_directories(duckinfer_storage PUBLIC src)
+target_compile_features(duckinfer_storage PUBLIC cxx_std_20)
+
 add_library(duckinfer_checkpoint STATIC
     model-catalog/model_registry.cpp
     src/model/checkpoint.cpp
+    src/model/checkpoint_cache.cpp
     src/model/hugging_face_checkpoint.cpp
     src/model/qwen2/qwen2_checkpoint.cpp
     src/model/safetensors.cpp
 )
 target_include_directories(duckinfer_checkpoint PUBLIC src model-catalog)
-target_link_libraries(duckinfer_checkpoint PUBLIC nlohmann_json::nlohmann_json)
+target_link_libraries(duckinfer_checkpoint PUBLIC nlohmann_json::nlohmann_json PRIVATE duckinfer_storage)
 target_compile_features(duckinfer_checkpoint PUBLIC cxx_std_20)
+
+set(DUCKINFER_TOKENIZER_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/tokenizer")
+set(DUCKINFER_TOKENIZER_BUILD "${CMAKE_CURRENT_BINARY_DIR}/tokenizer")
+set(DUCKINFER_TOKENIZER_ARCHIVE
+    "${DUCKINFER_TOKENIZER_BUILD}/release/${CMAKE_STATIC_LIBRARY_PREFIX}duckinfer_tokenizer${CMAKE_STATIC_LIBRARY_SUFFIX}"
+)
+set(DUCKINFER_TOKENIZER_ENV "CARGO_TARGET_DIR=${DUCKINFER_TOKENIZER_BUILD}")
+if(APPLE)
+    # Keep the bundled tokenizer C code compatible with the app's deployment target.
+    set(DUCKINFER_TOKENIZER_MACOS_TARGET 11.0)
+    if(CMAKE_OSX_DEPLOYMENT_TARGET)
+        set(DUCKINFER_TOKENIZER_MACOS_TARGET "${CMAKE_OSX_DEPLOYMENT_TARGET}")
+    endif()
+    list(APPEND DUCKINFER_TOKENIZER_ENV "MACOSX_DEPLOYMENT_TARGET=${DUCKINFER_TOKENIZER_MACOS_TARGET}")
+endif()
+add_custom_command(
+    OUTPUT "${DUCKINFER_TOKENIZER_ARCHIVE}"
+    COMMAND ${CMAKE_COMMAND} -E env ${DUCKINFER_TOKENIZER_ENV}
+        "${DUCKINFER_CARGO}" build --release --locked --manifest-path "${DUCKINFER_TOKENIZER_SOURCE}/Cargo.toml"
+    COMMAND ${CMAKE_COMMAND} -E touch_nocreate "${DUCKINFER_TOKENIZER_ARCHIVE}"
+    DEPENDS
+        "${CMAKE_CURRENT_LIST_FILE}"
+        "${DUCKINFER_TOKENIZER_SOURCE}/Cargo.toml"
+        "${DUCKINFER_TOKENIZER_SOURCE}/Cargo.lock"
+        "${DUCKINFER_TOKENIZER_SOURCE}/src/lib.rs"
+    VERBATIM
+)
+add_custom_target(duckinfer_tokenizer_rust DEPENDS "${DUCKINFER_TOKENIZER_ARCHIVE}")
+
+add_library(duckinfer_tokenizer STATIC src/tokenizer/tokenizer.cpp)
+add_dependencies(duckinfer_tokenizer duckinfer_tokenizer_rust)
+target_include_directories(duckinfer_tokenizer PUBLIC src)
+target_compile_features(duckinfer_tokenizer PUBLIC cxx_std_20)
+target_link_libraries(duckinfer_tokenizer PRIVATE duckinfer_storage "${DUCKINFER_TOKENIZER_ARCHIVE}" Threads::Threads ${CMAKE_DL_LIBS})
+if(APPLE)
+    target_link_libraries(duckinfer_tokenizer PRIVATE iconv)
+elseif(MSVC)
+    target_link_libraries(duckinfer_tokenizer PRIVATE advapi32 bcrypt dbghelp ntdll userenv ws2_32)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_link_libraries(duckinfer_tokenizer PRIVATE m rt util)
+endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     include(FetchContent)
@@ -52,7 +99,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
 endif()
 
 add_library(duckinfer_https STATIC src/transport/https_download.cpp)
-target_link_libraries(duckinfer_https PRIVATE CURL::libcurl)
+target_link_libraries(duckinfer_https PRIVATE CURL::libcurl duckinfer_storage)
 target_compile_features(duckinfer_https PRIVATE cxx_std_20)
 
 add_executable(duckinfer
@@ -63,6 +110,7 @@ add_executable(duckinfer
     src/cli/inspect_checkpoint.cpp
     src/cli/models.cpp
     src/cli/progress_bar.cpp
+    src/cli/tokenize.cpp
     src/gateway/gateway.cpp
     src/gateway/engine_client.cpp
     src/gateway/engine_worker.cpp
@@ -80,6 +128,7 @@ target_link_libraries(duckinfer PRIVATE
     cppzmq
     duckinfer_checkpoint
     duckinfer_https
+    duckinfer_tokenizer
     nlohmann_json::nlohmann_json
     ${DUCKINFER_LIBUV_TARGET}
 )
@@ -125,6 +174,16 @@ if(BUILD_TESTING)
     target_link_libraries(duckinfer_hugging_face_checkpoint_test PRIVATE duckinfer_checkpoint)
     add_test(NAME hugging_face_checkpoint COMMAND duckinfer_hugging_face_checkpoint_test)
     set_tests_properties(hugging_face_checkpoint PROPERTIES LABELS integration)
+
+    add_executable(duckinfer_tokenizer_test tests/tokenizer_test.cpp)
+    target_link_libraries(duckinfer_tokenizer_test PRIVATE duckinfer_tokenizer nlohmann_json::nlohmann_json)
+    add_test(NAME tokenizer COMMAND duckinfer_tokenizer_test)
+    set_tests_properties(tokenizer PROPERTIES LABELS unit)
+
+    add_executable(duckinfer_tokenizer_source_test tests/tokenizer_source_test.cpp)
+    target_link_libraries(duckinfer_tokenizer_source_test PRIVATE duckinfer_checkpoint)
+    add_test(NAME tokenizer_source COMMAND duckinfer_tokenizer_source_test)
+    set_tests_properties(tokenizer_source PROPERTIES LABELS integration)
 
     add_test(NAME models_cli
         COMMAND ${CMAKE_COMMAND} "-DDUCKINFER=$<TARGET_FILE:duckinfer>"

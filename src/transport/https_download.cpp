@@ -1,5 +1,7 @@
 #include "https_download.hpp"
 
+#include "storage/filesystem.hpp"
+
 #include <curl/curl.h>
 #include <curl/easy.h>
 #include <curl/system.h>
@@ -181,8 +183,7 @@ void download_https(std::string_view                 url,
         set_option(request.get(), CURLOPT_NOPROGRESS, 0L);
     }
 
-    const auto        encoded_path = destination.u8string();
-    const std::string filename(encoded_path.begin(), encoded_path.end());
+    const auto filename = storage::path_to_utf8(destination);
 
     std::ofstream file(destination, std::ios::binary | std::ios::trunc);
     if (!file) {

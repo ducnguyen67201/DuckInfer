@@ -2,6 +2,7 @@
 
 #include "model_registry.hpp"
 #include "safetensors.hpp"
+#include "storage/filesystem.hpp"
 
 #include <filesystem>
 #include <fstream>
@@ -37,9 +38,8 @@ struct Checkpoint::ResolvedConfig {
 };
 
 Checkpoint::ResolvedConfig Checkpoint::read_config(const std::filesystem::path & path) {
-    const auto        encoded_path = path.u8string();
-    const std::string filename(encoded_path.begin(), encoded_path.end());
-    std::ifstream     file(path);
+    const auto    filename = storage::path_to_utf8(path);
+    std::ifstream file(path);
     if (!file) {
         throw std::runtime_error("Could not open checkpoint config '" + filename + "'");
     }

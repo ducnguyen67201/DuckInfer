@@ -1,9 +1,12 @@
 #include "checkpoint_download_progress.hpp"
 
 #include "format_bytes.hpp"
+#include "model/checkpoint_cache.hpp"
 #include "progress_bar.hpp"
+#include "storage/filesystem.hpp"
 #include "transport/https_download.hpp"
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -13,6 +16,19 @@
 
 namespace duckinfer::cli {
 namespace {
+
+namespace cache = model::checkpoint_cache;
+
+struct ProgressLabel {
+    std::string_view filename;
+    std::string_view text;
+};
+
+constexpr std::array DOWNLOAD_LABELS{
+    ProgressLabel{ cache::CONFIG_FILENAME,    "[1/2] config.json"       },
+    ProgressLabel{ cache::WEIGHTS_FILENAME,   "[2/2] model.safetensors" },
+    ProgressLabel{ cache::TOKENIZER_FILENAME, cache::TOKENIZER_FILENAME },
+};
 
 ProgressUpdate describe_download(const transport::DownloadProgress & progress, double seconds, bool complete) {
     std::ostringstream    detail;
@@ -38,13 +54,16 @@ ProgressUpdate describe_download(const transport::DownloadProgress & progress, d
 void CheckpointDownloadProgress::download(std::string_view              url,
                                           const std::filesystem::path & destination,
                                           std::optional<std::uint64_t>  max_bytes) {
-    const auto       filename = destination.filename();
+    const auto       filename = storage::path_to_utf8(destination.filename());
     std::string_view label;
-    if (filename == "config.json") {
-        label = "[1/2] config.json";
-    } else if (filename == "model.safetensors") {
-        label = "[2/2] model.safetensors";
-    } else {
+    for (const auto & entry : DOWNLOAD_LABELS) {
+        if (entry.filename == filename) {
+            label = entry.text;
+            break;
+        }
+    }
+
+    if (label.empty()) {
         transport::download_https(url, destination, max_bytes);
         return;
     }

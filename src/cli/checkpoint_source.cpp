@@ -2,7 +2,9 @@
 
 #include "checkpoint_download_progress.hpp"
 #include "model/checkpoint.hpp"
+#include "model/checkpoint_cache.hpp"
 #include "model/hugging_face_checkpoint.hpp"
+#include "storage/filesystem.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -14,26 +16,49 @@
 #include <utility>
 
 namespace duckinfer::cli {
+namespace {
+
+std::optional<std::string> hugging_face_model_id(const std::filesystem::path & source) {
+    auto source_name = storage::path_to_utf8(source);
+    if (!model::is_hugging_face_model_id(source_name) || std::filesystem::is_directory(source)) {
+        return std::nullopt;
+    }
+    return source_name;
+}
+
+model::CheckpointDownload download_with_progress(CheckpointDownloadProgress & progress) {
+    return [&progress](std::string_view url, const std::filesystem::path & destination,
+                       std::optional<std::uint64_t> max_bytes) {
+        progress.download(url, destination, max_bytes);
+    };
+}
+
+}  // namespace
 
 std::unique_ptr<model::Checkpoint> load_checkpoint(const std::filesystem::path & source) {
-    const auto        encoded_source = source.u8string();
-    const std::string source_name(encoded_source.begin(), encoded_source.end());
-    const bool        from_hub = model::is_hugging_face_model_id(source_name) && !std::filesystem::is_directory(source);
-    if (!from_hub) {
+    const auto model_id = hugging_face_model_id(source);
+    if (!model_id) {
         return std::make_unique<model::Checkpoint>(source);
     }
 
     CheckpointDownloadProgress progress;
-    const auto                 download = [&progress](std::string_view url, const std::filesystem::path & destination,
-                                      std::optional<std::uint64_t> max_bytes) {
-        progress.download(url, destination, max_bytes);
-    };
-    auto snapshot = model::load_hugging_face_checkpoint(source_name, model::default_checkpoint_cache(), download);
+    auto snapshot = model::load_hugging_face_checkpoint(*model_id, model::default_checkpoint_cache(),
+                                                        download_with_progress(progress));
     if (progress.downloaded_files()) {
-        const auto encoded_path = snapshot.snapshot_path.u8string();
-        std::cerr << "Checkpoint cached at " << std::string(encoded_path.begin(), encoded_path.end()) << '\n';
+        std::cerr << "Checkpoint cached at " << storage::path_to_utf8(snapshot.snapshot_path) << '\n';
     }
     return std::move(snapshot.checkpoint);
+}
+
+std::filesystem::path resolve_tokenizer_file(const std::filesystem::path & source) {
+    const auto model_id = hugging_face_model_id(source);
+    if (!model_id) {
+        return source / "tokenizer.json";
+    }
+
+    CheckpointDownloadProgress progress;
+    return model::load_hugging_face_tokenizer(*model_id, model::default_checkpoint_cache(),
+                                              download_with_progress(progress));
 }
 
 }  // namespace duckinfer::cli
