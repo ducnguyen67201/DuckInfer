@@ -1,8 +1,7 @@
 #include "inspect_checkpoint.hpp"
 
-#include "checkpoint_download_progress.hpp"
+#include "checkpoint_source.hpp"
 #include "model/checkpoint.hpp"
-#include "model/hugging_face_checkpoint.hpp"
 #include "model/safetensors.hpp"
 
 #include <array>
@@ -11,16 +10,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
-#include <iostream>
-#include <memory>
 #include <nlohmann/json.hpp>
 #include <nlohmann/json_fwd.hpp>
-#include <optional>
 #include <ostream>
 #include <ranges>
 #include <stdexcept>
-#include <string>
-#include <string_view>
 #include <utility>
 
 namespace duckinfer::cli {
@@ -98,37 +92,16 @@ Json describe_tensor(const model::TensorView & tensor) {
     };
 }
 
-void write_checkpoint_report(const model::Checkpoint & checkpoint, std::ostream & out) {
-    auto tensors = Json::array();
-    for (const auto & tensor : checkpoint.tensors()) {
-        tensors.push_back(describe_tensor(tensor));
-    }
-    out << Json{ { "config", describe_config(checkpoint.config()) }, { "tensors", std::move(tensors) } }.dump() << '\n';
-}
-
 }  // namespace
 
 void inspect_checkpoint(const std::filesystem::path & source, std::ostream & out) {
-    const auto        encoded_source = source.u8string();
-    const std::string source_name(encoded_source.begin(), encoded_source.end());
-    const bool        from_hub = model::is_hugging_face_model_id(source_name) && !std::filesystem::is_directory(source);
-    if (!from_hub) {
-        const model::Checkpoint checkpoint(source);
-        write_checkpoint_report(checkpoint, out);
-        return;
+    const auto checkpoint = load_checkpoint(source);
+    auto       tensors    = Json::array();
+    for (const auto & tensor : checkpoint->tensors()) {
+        tensors.push_back(describe_tensor(tensor));
     }
-
-    CheckpointDownloadProgress progress;
-    const auto                 download = [&progress](std::string_view url, const std::filesystem::path & destination,
-                                      std::optional<std::uint64_t> max_bytes) {
-        progress.download(url, destination, max_bytes);
-    };
-    const auto snapshot = model::load_hugging_face_checkpoint(source_name, model::default_checkpoint_cache(), download);
-    if (progress.downloaded_files()) {
-        const auto encoded_path = snapshot.snapshot_path.u8string();
-        std::cerr << "Checkpoint cached at " << std::string(encoded_path.begin(), encoded_path.end()) << '\n';
-    }
-    write_checkpoint_report(*snapshot.checkpoint, out);
+    out << Json{ { "config", describe_config(checkpoint->config()) }, { "tensors", std::move(tensors) } }.dump()
+        << '\n';
 }
 
 }  // namespace duckinfer::cli

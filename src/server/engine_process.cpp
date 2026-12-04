@@ -9,7 +9,9 @@
 #include <csignal>
 #include <cstddef>
 #include <cstdint>
+#include <iostream>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -18,9 +20,10 @@
 namespace duckinfer {
 namespace {
 
-constexpr std::uint64_t    STARTUP_TIMEOUT_MS = 5'000;
-constexpr std::string_view READY_PREFIX       = "Engine ready ";
-constexpr std::string_view LOOPBACK_PREFIX    = "tcp://127.0.0.1:";
+constexpr std::uint64_t    STARTUP_TIMEOUT_MS       = 5'000;
+constexpr std::uint64_t    MODEL_STARTUP_TIMEOUT_MS = 30ULL * 60 * 1'000;
+constexpr std::string_view READY_PREFIX             = "Engine ready ";
+constexpr std::string_view LOOPBACK_PREFIX          = "tcp://127.0.0.1:";
 
 void check_uv(int result, std::string_view action) {
     if (result < 0) {
@@ -76,7 +79,7 @@ class EngineProcess::Impl {
         uv_loop_close(&loop_);
     }
 
-    void start() {
+    void start(const std::optional<std::string> & model) {
         check_uv(uv_pipe_init(&loop_, &output_, 0), "Initialize the engine output pipe");
         check_uv(uv_timer_init(&loop_, &startup_timer_), "Initialize the engine startup timer");
         check_uv(uv_async_init(&loop_, &stop_, on_stop), "Initialize the engine shutdown signal");
@@ -86,10 +89,13 @@ class EngineProcess::Impl {
         stop_.data          = this;
         child_.data         = this;
 
-        spawn();
+        watch_startup_signal(interrupt_, SIGINT);
+        watch_startup_signal(terminate_, SIGTERM);
+        spawn(model);
         check_uv(uv_read_start(reinterpret_cast<uv_stream_t *>(&output_), allocate_output, on_engine_output),
                  "Read engine readiness");
-        check_uv(uv_timer_start(&startup_timer_, on_startup_timeout, STARTUP_TIMEOUT_MS, 0),
+        const auto startup_timeout = model ? MODEL_STARTUP_TIMEOUT_MS : STARTUP_TIMEOUT_MS;
+        check_uv(uv_timer_start(&startup_timer_, on_startup_timeout, startup_timeout, 0),
                  "Start the engine startup timer");
         uv_run(&loop_, UV_RUN_DEFAULT);
 
@@ -100,19 +106,36 @@ class EngineProcess::Impl {
             throw std::runtime_error("The engine process exited before startup completed");
         }
         endpoint_ = parse_ready_endpoint(std::string_view(readiness_line_.data(), readiness_length_));
+        if (model) {
+            std::cerr << "Engine PID: " << child_.pid << '\n';
+        }
 
         uv_close(reinterpret_cast<uv_handle_t *>(&startup_timer_), nullptr);
+        uv_close(reinterpret_cast<uv_handle_t *>(&interrupt_), nullptr);
+        uv_close(reinterpret_cast<uv_handle_t *>(&terminate_), nullptr);
         loop_thread_ = std::thread([this] { uv_run(&loop_, UV_RUN_DEFAULT); });
     }
 
     const std::string & endpoint() const { return endpoint_; }
 
   private:
-    void spawn() {
+    void watch_startup_signal(uv_signal_t & watcher, int signal) {
+        check_uv(uv_signal_init(&loop_, &watcher), "Initialize the engine startup signal watcher");
+        watcher.data = this;
+        check_uv(uv_signal_start(&watcher, on_startup_signal, signal), "Watch for engine startup interruption");
+    }
+
+    void spawn(const std::optional<std::string> & model) {
         auto                  executable = executable_path();
         std::string           mode       = "engine";
         std::string           automatic  = "--automatic";
-        std::array<char *, 4> arguments{ executable.data(), mode.data(), automatic.data(), nullptr };
+        std::string           model_flag = "--model";
+        auto                  model_arg  = model.value_or("");
+        std::array<char *, 6> arguments{ executable.data(), mode.data(), automatic.data(), nullptr, nullptr, nullptr };
+        if (model) {
+            arguments[3] = model_flag.data();
+            arguments[4] = model_arg.data();
+        }
 
         std::array<uv_stdio_container_t, 3> streams{};
         streams[0].flags       = UV_IGNORE;
@@ -166,6 +189,11 @@ class EngineProcess::Impl {
         self.finish_startup("Timed out waiting for engine startup");
     }
 
+    static void on_startup_signal(uv_signal_t * watcher, [[maybe_unused]] int signal) {
+        auto & self = *static_cast<Impl *>(watcher->data);
+        self.finish_startup("Engine startup interrupted");
+    }
+
     static void on_exit(uv_process_t *                process,
                         [[maybe_unused]] std::int64_t exit_status,
                         [[maybe_unused]] int          signal) {
@@ -203,6 +231,8 @@ class EngineProcess::Impl {
     uv_loop_t             loop_{};
     uv_pipe_t             output_{};
     uv_timer_t            startup_timer_{};
+    uv_signal_t           interrupt_{};
+    uv_signal_t           terminate_{};
     uv_async_t            stop_{};
     uv_process_t          child_{};
     std::thread           loop_thread_;
@@ -218,8 +248,8 @@ void EngineProcess::initialize(int argc, char ** argv) {
     uv_setup_args(argc, argv);
 }
 
-EngineProcess::EngineProcess() : impl_(std::make_unique<Impl>()) {
-    impl_->start();
+EngineProcess::EngineProcess(const std::optional<std::string> & model) : impl_(std::make_unique<Impl>()) {
+    impl_->start(model);
 }
 
 EngineProcess::~EngineProcess() = default;

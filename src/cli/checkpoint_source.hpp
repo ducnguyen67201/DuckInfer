@@ -1,0 +1,15 @@
+#ifndef DUCKINFER_CLI_CHECKPOINT_SOURCE_HPP
+#define DUCKINFER_CLI_CHECKPOINT_SOURCE_HPP
+
+#include "model/checkpoint.hpp"
+
+#include <filesystem>
+#include <memory>
+
+namespace duckinfer::cli {
+
+std::unique_ptr<model::Checkpoint> load_checkpoint(const std::filesystem::path & source);
+
+}  // namespace duckinfer::cli
+
+#endif  // DUCKINFER_CLI_CHECKPOINT_SOURCE_HPP

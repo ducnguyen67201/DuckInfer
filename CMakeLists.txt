@@ -31,6 +31,26 @@ target_include_directories(duckinfer_checkpoint PUBLIC src model-catalog)
 target_link_libraries(duckinfer_checkpoint PUBLIC nlohmann_json::nlohmann_json)
 target_compile_features(duckinfer_checkpoint PUBLIC cxx_std_20)
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    include(FetchContent)
+    if(POLICY CMP0135)
+        cmake_policy(SET CMP0135 NEW)
+    endif()
+    FetchContent_Declare(metal_cpp
+        URL https://codeload.github.com/apple/metal-cpp/tar.gz/f567ed836e4cbb85788c42115a2682bbe68097ee
+        URL_HASH SHA256=c3d867f795340934ce3d61b06f84bd019528102fb8ea45e0f193d6ae24912e62
+    )
+    FetchContent_MakeAvailable(metal_cpp)
+
+    find_library(DUCKINFER_METAL_FRAMEWORK Metal REQUIRED)
+    find_library(DUCKINFER_FOUNDATION_FRAMEWORK Foundation REQUIRED)
+    add_library(duckinfer_metal STATIC src/backend/metal_backend.cpp)
+    target_include_directories(duckinfer_metal PUBLIC src)
+    target_include_directories(duckinfer_metal SYSTEM PRIVATE ${metal_cpp_SOURCE_DIR})
+    target_link_libraries(duckinfer_metal PRIVATE ${DUCKINFER_METAL_FRAMEWORK} ${DUCKINFER_FOUNDATION_FRAMEWORK})
+    target_compile_features(duckinfer_metal PUBLIC cxx_std_20)
+endif()
+
 add_library(duckinfer_https STATIC src/transport/https_download.cpp)
 target_link_libraries(duckinfer_https PRIVATE CURL::libcurl)
 target_compile_features(duckinfer_https PRIVATE cxx_std_20)
@@ -39,6 +59,7 @@ add_executable(duckinfer
     src/main.cpp
     src/cli/arguments.cpp
     src/cli/checkpoint_download_progress.cpp
+    src/cli/checkpoint_source.cpp
     src/cli/inspect_checkpoint.cpp
     src/cli/models.cpp
     src/cli/progress_bar.cpp
@@ -49,6 +70,7 @@ add_executable(duckinfer
     src/gateway/websocket_endpoint.cpp
     src/server/engine_process.cpp
     src/engine/engine.cpp
+    src/engine/model_runner.cpp
     src/protocol/messages.cpp
     src/transport/ipc_address.cpp
 )
@@ -61,6 +83,10 @@ target_link_libraries(duckinfer PRIVATE
     nlohmann_json::nlohmann_json
     ${DUCKINFER_LIBUV_TARGET}
 )
+if(TARGET duckinfer_metal)
+    target_link_libraries(duckinfer PRIVATE duckinfer_metal)
+    target_compile_definitions(duckinfer PRIVATE DUCKINFER_HAS_METAL)
+endif()
 if(WIN32)
     target_link_libraries(duckinfer PRIVATE ws2_32 mswsock)
 endif()
@@ -76,6 +102,7 @@ if(BUILD_TESTING)
     add_executable(duckinfer_inspect_checkpoint_test
         tests/inspect_checkpoint_test.cpp
         src/cli/checkpoint_download_progress.cpp
+        src/cli/checkpoint_source.cpp
         src/cli/inspect_checkpoint.cpp
         src/cli/progress_bar.cpp
     )

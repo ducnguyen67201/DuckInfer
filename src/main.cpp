@@ -2,6 +2,7 @@
 #include "cli/inspect_checkpoint.hpp"
 #include "cli/models.hpp"
 #include "engine/engine.hpp"
+#include "engine/model_runner.hpp"
 #include "gateway/gateway.hpp"
 #include "server/engine_process.hpp"
 
@@ -9,18 +10,42 @@
 #include <cstdlib>
 #include <exception>
 #include <iostream>
+#include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <utility>
 
+#ifdef DUCKINFER_HAS_METAL
+#    include "backend/metal_backend.hpp"
+#    include "cli/checkpoint_source.hpp"
+
+#    include <memory>
+#else
+#    include <stdexcept>
+#endif
+
 namespace {
+
+std::optional<duckinfer::ModelRunner> prepare_model(const std::optional<std::string> & model) {
+    if (!model) {
+        return std::nullopt;
+    }
+#ifdef DUCKINFER_HAS_METAL
+    auto       backend    = std::make_unique<duckinfer::MetalBackend>();
+    const auto checkpoint = duckinfer::cli::load_checkpoint(*model);
+    return duckinfer::ModelRunner(std::move(backend), *checkpoint);
+#else
+    throw std::runtime_error("Serving with --model requires a build with the macOS Metal backend");
+#endif
+}
 
 void run_engine(const duckinfer::cli::EngineArguments & command) {
     if (command.endpoint) {
         duckinfer::Engine engine(*command.endpoint);
         engine.run(command.print_submit);
     } else {
-        duckinfer::Engine::run_supervised();
+        duckinfer::Engine::run_supervised(prepare_model(command.model));
     }
 }
 
@@ -34,34 +59,34 @@ int main(int argc, char ** argv) {
     }
 
     try {
-        const std::string_view mode = args[1];
-        if (mode == "--help" && args.size() == 2) {
+        const std::string_view first_argument = args[1];
+        if (first_argument == "--help" && args.size() == 2) {
             duckinfer::cli::print_usage(std::cout);
             return EXIT_SUCCESS;
         }
-        if (mode == "inspect-checkpoint" && args.size() == 3) {
+        if (first_argument == "inspect-checkpoint" && args.size() == 3) {
             duckinfer::cli::inspect_checkpoint(args[2], std::cout);
             return EXIT_SUCCESS;
         }
-        if (mode == "models" && duckinfer::cli::manage_models(args.subspan(2), std::cout)) {
+        if (first_argument == "models" && duckinfer::cli::manage_models(args.subspan(2), std::cout)) {
             return EXIT_SUCCESS;
         }
-        if (mode == "serve") {
-            if (const auto command = duckinfer::cli::parse_serve_arguments(args.subspan(2))) {
+        if (first_argument == "serve" || first_argument == "--model" || first_argument == "--port") {
+            if (const auto command = duckinfer::cli::parse_serve_arguments(args.subspan(1))) {
                 duckinfer::EngineProcess::initialize(argc, argv);
-                const duckinfer::EngineProcess engine;
+                const duckinfer::EngineProcess engine(command->model);
                 const duckinfer::Gateway       gateway(engine.endpoint());
                 gateway.serve(command->port);
                 return EXIT_SUCCESS;
             }
         }
-        if (mode == "engine") {
+        if (first_argument == "engine") {
             if (const auto command = duckinfer::cli::parse_engine_arguments(args.subspan(2))) {
                 run_engine(*command);
                 return EXIT_SUCCESS;
             }
         }
-        if (mode == "gateway") {
+        if (first_argument == "gateway") {
             if (auto command = duckinfer::cli::parse_gateway_arguments(args.subspan(2))) {
                 const duckinfer::Gateway gateway(std::move(command->engine_endpoint));
                 const auto               reply = gateway.run(command->request, command->timeout);
