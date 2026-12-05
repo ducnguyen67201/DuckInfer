@@ -2,6 +2,7 @@
 #define DUCKINFER_MODEL_CPU_DENSE_DECODER_HPP
 
 #include "model/cpu/dense_layer.hpp"
+#include "model/cpu/normalization.hpp"
 #include "model/decoder_model.hpp"
 #include "model/safetensors.hpp"
 
@@ -21,7 +22,8 @@ struct DenseDecoderConfig {
     std::vector<std::uint32_t> eos_token_ids;
 };
 
-template <typename FamilyConfig> DenseDecoderConfig dense_decoder_config(const FamilyConfig & config) {
+template <typename FamilyConfig>
+DenseDecoderConfig dense_decoder_config(const FamilyConfig & config, NormConfig normalization) {
     return {
         .layer = {
             .hidden_size = config.hidden_size,
@@ -29,7 +31,7 @@ template <typename FamilyConfig> DenseDecoderConfig dense_decoder_config(const F
             .num_attention_heads = config.num_attention_heads,
             .num_key_value_heads = config.num_key_value_heads,
             .max_position_embeddings = config.max_position_embeddings,
-            .rms_norm_eps = config.rms_norm_eps,
+            .normalization = normalization,
             .rope_theta = config.rope_theta,
         },
         .num_hidden_layers = config.num_hidden_layers,

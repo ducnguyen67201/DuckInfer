@@ -15,9 +15,9 @@ struct Projection {
 };
 
 std::size_t        matrix_size(std::size_t rows, std::size_t columns);
+bool               is_positive_float(double value);
 std::vector<float> read_floats(const TensorView & tensor);
 float              dot_product(std::span<const float> a, std::span<const float> b);
-std::vector<float> rms_norm(std::span<const float> input, std::span<const float> weights, float epsilon);
 std::vector<float> project(std::span<const float> input, std::size_t input_width, const Projection & projection);
 
 }  // namespace duckinfer::model::cpu

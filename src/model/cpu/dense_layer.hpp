@@ -1,6 +1,7 @@
 #ifndef DUCKINFER_MODEL_CPU_DENSE_LAYER_HPP
 #define DUCKINFER_MODEL_CPU_DENSE_LAYER_HPP
 
+#include "model/cpu/normalization.hpp"
 #include "model/safetensors.hpp"
 
 #include <cstddef>
@@ -15,7 +16,7 @@ struct DenseLayerConfig {
     std::size_t num_attention_heads;
     std::size_t num_key_value_heads;
     std::size_t max_position_embeddings;
-    double      rms_norm_eps;
+    NormConfig  normalization;
     double      rope_theta;
 };
 
@@ -48,8 +49,8 @@ class DenseLayer {
 
   private:
     struct Weights {
-        std::vector<float> input_norm;
-        std::vector<float> post_attention_norm;
+        Normalization      input_norm;
+        Normalization      post_attention_norm;
         std::vector<float> query;
         std::vector<float> query_bias;
         std::vector<float> key;
@@ -62,7 +63,7 @@ class DenseLayer {
         std::vector<float> mlp_down;
     };
 
-    static Weights load_weights(const DenseLayerTensors & views);
+    static Weights load_weights(NormConfig normalization, const DenseLayerTensors & views);
 
     std::vector<float> attention(std::span<const float> normalized,
                                  std::size_t            start_position,
