@@ -167,6 +167,24 @@ if(WIN32)
 endif()
 target_compile_features(duckinfer PRIVATE cxx_std_20)
 
+add_executable(duckinfer_bench
+    src/benchmark/main.cpp
+    src/benchmark/duckinfer_stream.cpp
+    src/benchmark/vllm_stream.cpp
+)
+set_target_properties(duckinfer_bench PROPERTIES OUTPUT_NAME duckinfer-bench)
+target_link_libraries(duckinfer_bench PRIVATE
+    Boost::headers
+    CURL::libcurl
+    Threads::Threads
+    duckinfer_storage
+    nlohmann_json::nlohmann_json
+)
+if(WIN32)
+    target_link_libraries(duckinfer_bench PRIVATE ws2_32 mswsock)
+endif()
+target_compile_features(duckinfer_bench PRIVATE cxx_std_20)
+
 include(CTest)
 if(BUILD_TESTING)
     find_package(Python3 QUIET COMPONENTS Interpreter)
