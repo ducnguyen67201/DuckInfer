@@ -1,15 +1,19 @@
 #ifndef DUCKINFER_PROTOCOL_MESSAGES_HPP
 #define DUCKINFER_PROTOCOL_MESSAGES_HPP
 
+#include "sampling/sampling_config.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
 #include <variant>
+#include <vector>
 
 namespace duckinfer::protocol {
 
-inline constexpr std::size_t MAX_MESSAGE_BYTES = 65'536;
+inline constexpr std::size_t   MAX_MESSAGE_BYTES     = 65'536;
+inline constexpr std::uint32_t MAX_GENERATION_TOKENS = 128;
 
 class EngineRequestId {
   public:
@@ -27,6 +31,13 @@ struct Submit {
     std::string     prompt;
 };
 
+struct Generate {
+    EngineRequestId            request_id;
+    std::vector<std::uint32_t> token_ids;
+    std::uint32_t              max_new_tokens;
+    SamplingConfig             sampling{};
+};
+
 struct Delta {
     EngineRequestId request_id;
     std::uint64_t   seq;
@@ -38,14 +49,33 @@ struct Finished {
     std::uint64_t   last_seq;
 };
 
-using Event = std::variant<Delta, Finished>;
+struct Generated {
+    EngineRequestId            request_id;
+    std::vector<std::uint32_t> token_ids;
+    bool                       reached_eos;
+};
+
+struct GenerationFailure {
+    EngineRequestId request_id;
+    bool            invalid_request;
+    std::string     message;
+};
+
+using Request          = std::variant<Submit, Generate>;
+using Event            = std::variant<Delta, Finished>;
+using GenerationResult = std::variant<Generated, GenerationFailure>;
 
 std::string encode(const Submit & submit);
+std::string encode(const Generate & generate);
 std::string encode(const Delta & delta);
 std::string encode(const Finished & finished);
+std::string encode(const Generated & generated);
+std::string encode(const GenerationFailure & failure);
 
-Submit decode_submit(std::string_view payload);
-Event  decode_event(std::string_view payload);
+Submit           decode_submit(std::string_view payload);
+Request          decode_request(std::string_view payload);
+Event            decode_event(std::string_view payload);
+GenerationResult decode_generation_result(std::string_view payload);
 
 }  // namespace duckinfer::protocol
 

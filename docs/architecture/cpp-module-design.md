@@ -94,7 +94,22 @@ Press Ctrl+C in the engine terminal to stop it.
 
 ## Typed requests at process boundaries
 
-The IPC protocol uses `EngineRequestId` on versioned JSON messages. Each `Submit` produces a `Delta` and a `Finished` with the same ID. The ID must be 1–256 bytes and each JSON message is limited to 64 KiB. [`@/src/protocol/messages.hpp`](/src/protocol/messages.hpp)
+The gateway and engine exchange version 1 JSON messages over local ZeroMQ. The engine uses the ZeroMQ routing identity to reply to the originating connection and echoes the `request_id` to identify the request. An `EngineRequestId` is 1–256 bytes. Each JSON payload is limited to 64 KiB. [`@/src/protocol/messages.hpp`](/src/protocol/messages.hpp) · [`@/src/protocol/messages.cpp`](/src/protocol/messages.cpp)
+
+| Request | Reply |
+| --- | --- |
+| `Submit` carries a text prompt. | The placeholder path replies with `Delta` followed by `Finished`. |
+| `Generate` carries a nonempty array of unsigned 32-bit prompt `token_ids`, a `max_new_tokens` budget from 1 to 128, and optional `sampling` overrides. | The engine sends one terminal result. `Generated` contains the completed batch of new token IDs and `reached_eos`. `GenerationFailure` contains a diagnostic `message` and an `invalid_request` flag. True identifies invalid generation input. False covers an unavailable decoder or an engine failure. |
+
+Malformed wire payloads are logged and discarded during decoding. These examples show the request payload and the two possible terminal reply payloads.
+
+```jsonl
+{"version":1,"type":"generate","request_id":"req-42","token_ids":[14990],"max_new_tokens":3,"sampling":{"temperature":0}}
+{"version":1,"type":"generated","request_id":"req-42","token_ids":[3837,35946,104133],"reached_eos":false}
+{"version":1,"type":"generation_failure","request_id":"req-42","invalid_request":false,"message":"The engine has no loaded model"}
+```
+
+An internal client can use `Generate` with an engine that has a CPU `ModelRunner`. Both public gateway flows still return fixed replies at this stage. WebSocket `/generate` uses `Submit`, and HTTP `/v1/chat/completions` returns its fixed chat reply from the gateway. OpenAI-style HTTP streaming uses server-sent events with `data:` lines carrying `chat.completion.chunk` JSON objects. [OpenAI Chat Completions streaming events](https://developers.openai.com/api/reference/resources/chat/subresources/completions/streaming-events/)
 
 The WebSocket API uses a distinct type for the ID supplied by the client. The planned cancellation path will use the same ID mapping.
 

@@ -3,6 +3,7 @@
 
 #include "../protocol/messages.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <functional>
 #include <memory>
@@ -10,17 +11,19 @@
 
 namespace duckinfer {
 
-// Owns the gateway-side ZeroMQ connection to the engine. Call stream() on the
-// owning thread to deliver replies as they arrive, through the Finished event.
+// Owns the gateway-side ZeroMQ connection to the engine. Use it on its owning thread.
 class EngineClient {
   public:
     explicit EngineClient(std::string endpoint);
     ~EngineClient();
 
-    std::string submit(const protocol::Submit & request, std::chrono::milliseconds timeout);
-    void        stream(const protocol::Submit &                     request,
-                       std::chrono::milliseconds                    timeout,
-                       const std::function<void(protocol::Event)> & deliver);
+    std::string                submit(const protocol::Submit & request, std::chrono::milliseconds timeout);
+    void                       stream(const protocol::Submit &                     request,
+                                      std::chrono::milliseconds                    timeout,
+                                      const std::function<void(protocol::Event)> & deliver);
+    protocol::GenerationResult generate(const protocol::Generate & request,
+                                        std::chrono::milliseconds  timeout,
+                                        const std::atomic_bool *   stopping = nullptr);
 
   private:
     struct Connection;

@@ -181,7 +181,7 @@ if(BUILD_TESTING)
         src/protocol/messages.cpp
     )
     target_include_directories(duckinfer_cli_arguments_test PRIVATE src)
-    target_link_libraries(duckinfer_cli_arguments_test PRIVATE nlohmann_json::nlohmann_json)
+    target_link_libraries(duckinfer_cli_arguments_test PRIVATE duckinfer_sampling nlohmann_json::nlohmann_json)
     target_compile_features(duckinfer_cli_arguments_test PRIVATE cxx_std_20)
     add_test(NAME cli_arguments COMMAND duckinfer_cli_arguments_test)
     set_tests_properties(cli_arguments PROPERTIES LABELS unit)
@@ -245,6 +245,34 @@ if(BUILD_TESTING)
     )
     add_test(NAME chat_completions COMMAND duckinfer_chat_completions_test)
     set_tests_properties(chat_completions PROPERTIES LABELS integration)
+
+    add_executable(duckinfer_gateway_generation_ipc_test
+        tests/gateway_generation_ipc_test.cpp
+        src/engine/engine.cpp
+        src/engine/model_runner.cpp
+        src/gateway/engine_client.cpp
+        src/gateway/engine_worker.cpp
+        src/protocol/messages.cpp
+        src/server/engine_process.cpp
+        src/transport/ipc_address.cpp
+    )
+    target_link_libraries(duckinfer_gateway_generation_ipc_test PRIVATE
+        duckinfer_cpu_decoder
+        nlohmann_json::nlohmann_json
+        Threads::Threads
+        cppzmq
+        ${DUCKINFER_LIBUV_TARGET}
+    )
+    if(WIN32)
+        target_link_libraries(duckinfer_gateway_generation_ipc_test PRIVATE ws2_32 mswsock)
+    endif()
+    add_test(NAME gateway_generation_ipc
+        COMMAND ${CMAKE_COMMAND}
+            "-DFIXTURE_WRITER=$<TARGET_FILE:duckinfer_native_cpu_decoder_test>"
+            "-DIPC_TEST=$<TARGET_FILE:duckinfer_gateway_generation_ipc_test>"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_gateway_generation_ipc.cmake"
+    )
+    set_tests_properties(gateway_generation_ipc PROPERTIES LABELS integration TIMEOUT 35)
 
     add_test(NAME models_cli
         COMMAND ${CMAKE_COMMAND} "-DDUCKINFER=$<TARGET_FILE:duckinfer>"

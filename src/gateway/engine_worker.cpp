@@ -4,6 +4,7 @@
 #include "engine_client.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <deque>
@@ -14,6 +15,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <variant>
 
 namespace duckinfer {
 namespace {
@@ -22,6 +24,21 @@ using Clock = std::chrono::steady_clock;
 
 constexpr std::size_t MAX_QUEUED_REQUESTS = 64;
 constexpr auto        REQUEST_TIMEOUT     = std::chrono::seconds{ 2 };
+constexpr auto        GENERATION_TIMEOUT  = std::chrono::seconds{ 120 };
+
+protocol::GenerationResult generate_result(EngineClient &             client,
+                                           const protocol::Generate & request,
+                                           std::chrono::milliseconds  remaining,
+                                           const std::atomic_bool &   stopping) {
+    try {
+        if (remaining.count() <= 0) {
+            throw std::runtime_error("Timed out waiting for the engine");
+        }
+        return client.generate(request, remaining, &stopping);
+    } catch (const std::exception & error) {
+        return protocol::GenerationFailure{ request.request_id, false, error.what() };
+    }
+}
 
 }  // namespace
 
@@ -33,19 +50,30 @@ EngineWorker::EngineWorker(std::string endpoint, EventHandler on_event, ErrorHan
 EngineWorker::~EngineWorker() {
     {
         const std::lock_guard lock(mutex_);
-        stopping_ = true;
+        stopping_.store(true);
     }
     request_available_.notify_one();
     thread_.join();
 }
 
 bool EngineWorker::enqueue_request(protocol::Submit request) {
+    return enqueue(PendingRequest{ std::move(request), Clock::now() + REQUEST_TIMEOUT });
+}
+
+bool EngineWorker::enqueue_generation(protocol::Generate request, GenerationHandler deliver) {
+    return enqueue(PendingRequest{
+        PendingGeneration{ std::move(request), std::move(deliver) },
+        Clock::now() + GENERATION_TIMEOUT,
+    });
+}
+
+bool EngineWorker::enqueue(PendingRequest request) {
     const std::lock_guard lock(mutex_);
-    if (requests_.size() >= MAX_QUEUED_REQUESTS) {
+    if (stopping_.load() || requests_.size() >= MAX_QUEUED_REQUESTS) {
         return false;
     }
 
-    requests_.push_back(PendingRequest{ std::move(request), Clock::now() + REQUEST_TIMEOUT });
+    requests_.push_back(std::move(request));
     request_available_.notify_one();
     return true;
 }
@@ -53,7 +81,8 @@ bool EngineWorker::enqueue_request(protocol::Submit request) {
 void EngineWorker::discard(std::span<const protocol::EngineRequestId> request_ids) {
     const std::lock_guard lock(mutex_);
     std::erase_if(requests_, [&](const PendingRequest & pending) {
-        return std::ranges::find(request_ids, pending.request.request_id) != request_ids.end();
+        const auto * request = std::get_if<protocol::Submit>(&pending.request);
+        return request != nullptr && std::ranges::find(request_ids, request->request_id) != request_ids.end();
     });
 }
 
@@ -61,8 +90,8 @@ void EngineWorker::discard(std::span<const protocol::EngineRequestId> request_id
 // Shutdown wakes the worker and returns an empty result to end the loop.
 std::optional<EngineWorker::PendingRequest> EngineWorker::wait_for_next_request() {
     std::unique_lock lock(mutex_);
-    request_available_.wait(lock, [this] { return stopping_ || !requests_.empty(); });
-    if (stopping_) {
+    request_available_.wait(lock, [this] { return stopping_.load() || !requests_.empty(); });
+    if (stopping_.load()) {
         return std::nullopt;
     }
 
@@ -74,14 +103,23 @@ std::optional<EngineWorker::PendingRequest> EngineWorker::wait_for_next_request(
 void EngineWorker::process_requests(std::string endpoint) {
     EngineClient client(std::move(endpoint));
     while (auto pending = wait_for_next_request()) {
+        const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(pending->deadline - Clock::now());
+        if (const auto * generation = std::get_if<PendingGeneration>(&pending->request)) {
+            auto result = generate_result(client, generation->request, remaining, stopping_);
+            if (!stopping_.load()) {
+                generation->deliver(std::move(result));
+            }
+            continue;
+        }
+
+        auto & request = std::get<protocol::Submit>(pending->request);
         try {
-            const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(pending->deadline - Clock::now());
             if (remaining.count() <= 0) {
                 throw std::runtime_error("Timed out waiting for the engine");
             }
-            client.stream(pending->request, remaining, on_event_);
+            client.stream(request, remaining, on_event_);
         } catch (const std::exception & error) {
-            on_error_(std::move(pending->request.request_id), error.what());
+            on_error_(std::move(request.request_id), error.what());
         }
     }
 }
