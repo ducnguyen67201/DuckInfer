@@ -2,11 +2,11 @@
 
 [Back to the system overview](/docs/architecture/README.md#system-overview) · [Editable diagram source](/docs/architecture/cpp-module-design.json)
 
-**Status — serving with fixed replies.** `duckinfer serve` starts the engine in a separate process and opens the loopback gateway. The gateway serves WebSocket requests on `/generate` and accepts text chat completions over HTTP. [Run the server](/README.md#run-the-server) · [HTTP chat completions](/README.md#http-chat-completions)
+**Status** · CPU generation for nonstreaming HTTP chat · Fixed replies on WebSocket `/generate`. `duckinfer serve` starts the engine in a separate process and opens the loopback gateway. [Run the server](/README.md#run-the-server) · [HTTP chat completions](/README.md#http-chat-completions)
 
 ![Proposed C++ class structure. Gateway handles the client side and uses a RequestStreamRouter to deliver replies. Engine coordinates inference using a Scheduler to choose work and a ModelRunner to execute it.](/docs/architecture/cpp-module-design.svg)
 
-The arrows show the intended dependencies within each process. Scheduling and model inference are planned.
+The arrows show the intended dependencies within each process. Scheduling and real-token streaming are planned.
 
 ## Gateway process
 
@@ -14,11 +14,17 @@ The arrows show the intended dependencies within each process. Scheduling and mo
 
 [`EngineClient`](/src/gateway/engine_client.hpp) reuses a ZMQ DEALER socket on the engine worker thread. The gateway forwards `Delta` and `Finished` to the original WebSocket with the client request ID. WebSocket writes are queued in order per connection.
 
-HTTP chat requests use the same listener. [`ChatCompletions`](/src/gateway/chat_completions.hpp) validates `messages`, renders the served model's `chat_template` from `tokenizer_config.json`, and encodes the prompt into token IDs. The HTTP generation callback currently returns a fixed reply in the gateway process. The template and tokenizer load once before the gateway starts. [Issue #34](https://github.com/ducnguyen67201/DuckInfer/issues/34)
+### HTTP chat generation
+
+![The gateway validates and tokenizes a chat request, sends prompt IDs over loopback ZMQ, and decodes the generated IDs from the engine.](/docs/architecture/http-chat-generation.svg)
+
+[`ChatCompletions`](/src/gateway/chat_completions.hpp) validates `messages`, renders the served model’s `chat_template`, and encodes the prompt. The gateway worker submits token IDs and a token budget over loopback ZMQ. The engine calls the same `ModelRunner::generate()` used by the CLI. The worker posts the generated IDs back to the gateway I/O thread, where the tokenizer decodes the IDs into one HTTP reply. [Editable request flow](/docs/architecture/http-chat-generation.json) · [HTTP entry point #34](https://github.com/ducnguyen67201/DuckInfer/issues/34)
+
+The engine owns the prepared decoder for the server’s lifetime. Each HTTP request gets its own token position and KV cache. The gateway loads the model’s tokenizer and template once at startup. Verified with the pinned Qwen2 checkpoint on Apple silicon.
 
 ## Engine process
 
-`Engine` owns the `EngineEndpoint`, which binds a ZMQ ROUTER socket. The ZMQ routing identity selects the destination connection. The request ID identifies which request the reply belongs to. The live engine owns the prepared embedding tensor when a model is selected. Scheduling is planned. [`@/src/engine/engine.hpp`](/src/engine/engine.hpp) · [`@/src/engine/model_runner.hpp`](/src/engine/model_runner.hpp)
+`Engine` owns the `EngineEndpoint`, which binds a ZMQ ROUTER socket. The ZMQ routing identity selects the destination connection. The request ID ties the reply to its request. Server startup creates a CPU `ModelRunner` for the selected checkpoint. The HTTP and CLI paths use the native Qwen2 or Llama decoder for prefill and decode. [`@/src/engine/engine.hpp`](/src/engine/engine.hpp) · [`@/src/engine/model_runner.hpp`](/src/engine/model_runner.hpp)
 
 ### Token selection
 

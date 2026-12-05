@@ -238,8 +238,10 @@ if(BUILD_TESTING)
     add_executable(duckinfer_chat_completions_test
         tests/chat_completions_test.cpp
         src/gateway/chat_completions.cpp
+        src/protocol/messages.cpp
     )
     target_link_libraries(duckinfer_chat_completions_test PRIVATE
+        duckinfer_sampling
         duckinfer_tokenizer
         nlohmann_json::nlohmann_json
     )
@@ -273,6 +275,17 @@ if(BUILD_TESTING)
             -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_gateway_generation_ipc.cmake"
     )
     set_tests_properties(gateway_generation_ipc PROPERTIES LABELS integration TIMEOUT 35)
+
+    if(UNIX)
+        find_package(Python3 QUIET COMPONENTS Interpreter)
+        if(Python3_Interpreter_FOUND)
+            add_test(NAME chat_cpu_roundtrip
+                COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/chat_cpu_roundtrip_test.py"
+                    "$<TARGET_FILE:duckinfer>" "$<TARGET_FILE:duckinfer_native_cpu_decoder_test>"
+            )
+            set_tests_properties(chat_cpu_roundtrip PROPERTIES LABELS integration TIMEOUT 40)
+        endif()
+    endif()
 
     add_test(NAME models_cli
         COMMAND ${CMAKE_COMMAND} "-DDUCKINFER=$<TARGET_FILE:duckinfer>"

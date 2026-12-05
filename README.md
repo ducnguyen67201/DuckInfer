@@ -51,19 +51,29 @@ Wait for `Gateway ready`. In Postman, open a WebSocket connection to `ws://127.0
 
 The current build sends the fixed text `DuckInfer engine reply` in a `delta` message, followed by `finished`. Both carry `request-1`. Press Ctrl+C to stop DuckInfer.
 
-On macOS, pass a model ID to prepare its embedding weights in Metal memory when the engine starts.
+Pass a model ID to load a native CPU decoder for HTTP chat.
 
 ```sh
 ./build/duckinfer --model Qwen/Qwen2.5-0.5B-Instruct serve --port 8081
 ```
 
-DuckInfer reuses the checkpoint cache and downloads the checkpoint on a cache miss. The engine prepares the tensor before the gateway accepts connections on the selected port. DuckInfer prints `Metal tensor ready` and the engine PID. Use that PID to select the engine process in Instruments for memory profiling. Requests still return the fixed reply while model execution is in development.
+DuckInfer reuses the checkpoint cache and loads the model in the engine before the gateway accepts requests. On macOS, startup also prepares the embedding tensor in Metal memory and prints `Metal tensor ready` with the engine PID. The CPU decoder runs HTTP chat requests.
 
 Place `--model` and `--port` before or after `serve`, in either order. Run `./build/duckinfer --help` for option descriptions and the default port.
 
 ### HTTP chat completions
 
-With `serve --model`, send the model name and text messages to `POST /v1/chat/completions`. DuckInfer applies the chat template and tokenizes the prompt, then returns `DuckInfer chat placeholder` in a single JSON response. The server logs the client address, request method and path, and response status.
+Start the server with a supported chat model as shown above, then send a request to the HTTP endpoint.
+
+```sh
+curl -sS http://127.0.0.1:8081/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"Qwen/Qwen2.5-0.5B-Instruct","messages":[{"role":"user","content":"What is 2 + 2?"}],"max_tokens":8}'
+```
+
+The gateway applies the model’s chat template, encodes the prompt, and sends token IDs to the engine. The response contains generated text in `choices[0].message.content`. Omit `stream` or set it to `false` for a single response. The optional `max_tokens` field defaults to 16 and accepts 1 through 128. [HTTP request flow](/docs/architecture/cpp-module-design.md#http-chat-generation)
+
+Add `temperature`, `top_k`, `min_p`, `top_p`, `repetition_penalty`, or `seed` to the JSON request to configure [token sampling](#token-sampling).
 
 ### Inspect a checkpoint
 

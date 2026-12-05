@@ -11,13 +11,11 @@
 #include "server/engine_process.hpp"
 
 #include <cstddef>
-#include <cstdint>
 #include <cstdlib>
 #include <exception>
 #include <iostream>
 #include <optional>
 #include <span>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -34,12 +32,12 @@ std::optional<duckinfer::ModelRunner> prepare_model(const std::optional<std::str
     if (!model) {
         return std::nullopt;
     }
+    const auto checkpoint = duckinfer::cli::load_generation_checkpoint(*model, duckinfer::require_cpu_support);
 #ifdef DUCKINFER_HAS_METAL
-    auto       backend    = std::make_unique<duckinfer::MetalBackend>();
-    const auto checkpoint = duckinfer::cli::load_checkpoint(*model);
+    auto backend = std::make_unique<duckinfer::MetalBackend>();
     return duckinfer::ModelRunner(std::move(backend), *checkpoint);
 #else
-    throw std::runtime_error("Serving with --model requires a build with the macOS Metal backend");
+    return duckinfer::ModelRunner(*checkpoint);
 #endif
 }
 
@@ -52,21 +50,13 @@ void run_engine(const duckinfer::cli::EngineArguments & command) {
     }
 }
 
-// TODO: Remove this placeholder when HTTP chat uses ModelRunner to generate replies.
-std::string fixed_chat_reply(std::span<const std::uint32_t> token_ids) {
-    if (token_ids.empty()) {
-        throw std::invalid_argument("A chat prompt needs at least one token");
-    }
-    return "DuckInfer chat placeholder";
-}
-
 std::optional<duckinfer::ChatCompletions> prepare_chat_completions(const std::optional<std::string> & model) {
     if (!model) {
         return std::nullopt;
     }
     try {
         const auto snapshot = duckinfer::cli::resolve_chat_tokenizer_snapshot(*model);
-        return duckinfer::ChatCompletions(*model, snapshot, fixed_chat_reply);
+        return duckinfer::ChatCompletions(*model, snapshot);
     } catch (const std::exception & error) {
         std::cerr << "HTTP chat unavailable: " << error.what() << '\n';
         return std::nullopt;
