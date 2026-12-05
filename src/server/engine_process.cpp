@@ -1,5 +1,6 @@
 #include "engine_process.hpp"
 
+#include "../terminal_color.hpp"
 #include "../transport/ipc_address.hpp"
 
 #include <uv.h>
@@ -9,6 +10,7 @@
 #include <csignal>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -107,7 +109,8 @@ class EngineProcess::Impl {
         }
         endpoint_ = parse_ready_endpoint(std::string_view(readiness_line_.data(), readiness_length_));
         if (model) {
-            std::cerr << "Engine PID: " << child_.pid << '\n';
+            const terminal_color::Palette diagnostics(stderr);
+            std::cerr << diagnostics.apply(terminal_color::Style::Accent, "Engine PID:") << ' ' << child_.pid << '\n';
         }
 
         uv_close(reinterpret_cast<uv_handle_t *>(&startup_timer_), nullptr);

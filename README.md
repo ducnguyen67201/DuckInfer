@@ -37,6 +37,8 @@ cmake -S . -B build
 cmake --build build
 ```
 
+Run `./build/duckinfer --help` to list commands and options. DuckInfer highlights headings, model IDs, status messages, and diagnostics on supported terminals. Piped and redirected output stays plain. Set `NO_COLOR` to a nonempty value to disable styling. JSON and decoded text are always emitted without added styling.
+
 ### Run the server
 
 ```sh

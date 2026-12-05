@@ -1,6 +1,8 @@
 #ifndef DUCKINFER_CLI_PROGRESS_BAR_HPP
 #define DUCKINFER_CLI_PROGRESS_BAR_HPP
 
+#include "../terminal_color.hpp"
+
 #include <chrono>
 #include <cstddef>
 #include <optional>
@@ -29,15 +31,16 @@ class ProgressBar {
   private:
     using Clock = std::chrono::steady_clock;
 
-    std::string format_line(const ProgressUpdate & progress, bool complete) const;
-    void        write_line(std::string line, bool complete);
+    static std::string format_detail(const ProgressUpdate & progress, bool complete);
+    void               write_line(std::string detail, bool complete);
 
-    std::string       label_;
-    Clock::time_point started_;
-    Clock::time_point last_update_;
-    bool              terminal_;
-    bool              finished_   = false;
-    std::size_t       line_width_ = 0;
+    std::string             label_;
+    Clock::time_point       started_;
+    Clock::time_point       last_update_;
+    bool                    terminal_;
+    terminal_color::Palette palette_;
+    bool                    finished_   = false;
+    std::size_t             line_width_ = 0;
 };
 
 }  // namespace duckinfer::cli

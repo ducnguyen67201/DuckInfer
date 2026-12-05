@@ -120,7 +120,7 @@ SamplingConfig parse_sampling_options(std::span<const char * const> arguments) {
 
 }  // namespace
 
-void generate_tokens(std::span<const char * const> arguments, std::ostream & out) {
+bool generate_tokens(std::span<const char * const> arguments, std::ostream & out) {
     if (!arguments.empty() && arguments.front() == MODEL_OPTION) {
         arguments = arguments.subspan(1);
         if (arguments.empty() || !is_option_value(arguments.front())) {
@@ -128,7 +128,7 @@ void generate_tokens(std::span<const char * const> arguments, std::ostream & out
         }
     }
     if (arguments.size() < 3 || std::string_view{ arguments.front() }.empty()) {
-        throw std::invalid_argument(std::string("Usage: ") + GENERATE_TOKENS_USAGE);
+        return false;
     }
     if (std::ranges::any_of(arguments.subspan(1), [](std::string_view argument) {
             return argument == MODEL_OPTION;
@@ -162,6 +162,7 @@ void generate_tokens(std::span<const char * const> arguments, std::ostream & out
         { "token_ids", runner.generate(prompt, token_budget, sampling) },
     });
     out << result.dump() << '\n';
+    return true;
 }
 
 }  // namespace duckinfer::cli

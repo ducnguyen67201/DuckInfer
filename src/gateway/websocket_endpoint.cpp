@@ -1,7 +1,7 @@
 #include "websocket_endpoint.hpp"
 
 #include "../protocol/messages.hpp"
-#include "log_color.hpp"
+#include "../terminal_color.hpp"
 
 #include <algorithm>
 #include <boost/asio/buffer.hpp>
@@ -87,16 +87,16 @@ bool is_json_content_type(beast::string_view content_type) {
     return beast::iequals(media_type.substr(first, last - first + 1), "application/json");
 }
 
-std::string_view http_status_color(unsigned int status) {
+terminal_color::Style http_status_style(unsigned int status) {
     switch (status / 100) {
         case 2:
-            return log_color::GREEN;
+            return terminal_color::Style::Success;
         case 4:
-            return log_color::YELLOW;
+            return terminal_color::Style::Warning;
         case 5:
-            return log_color::RED;
+            return terminal_color::Style::Error;
         default:
-            return {};
+            return terminal_color::Style::Plain;
     }
 }
 
@@ -356,12 +356,12 @@ class WebSocketEndpoint::Impl::Session : public std::enable_shared_from_this<Ses
         } else {
             line << peer;
         }
-        const auto status = response_.result_int();
-        const auto color  = log_color::enabled(stderr) ? http_status_color(status) : std::string_view{};
-        const auto reset  = color.empty() ? "" : log_color::RESET;
+        const auto                    status = response_.result_int();
+        const terminal_color::Palette diagnostics(stderr);
         line << " - \"" << (method.empty() ? "-" : method) << ' ' << (log_path.empty() ? "-" : log_path) << " HTTP/"
-             << request.version() / 10 << '.' << request.version() % 10 << "\" " << color << status << ' '
-             << response_.reason() << reset << '\n';
+             << request.version() / 10 << '.' << request.version() % 10 << "\" "
+             << diagnostics.apply(http_status_style(status), std::to_string(status)) << ' ' << response_.reason()
+             << '\n';
         std::cerr << line.str();
     }
 

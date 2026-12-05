@@ -1,11 +1,11 @@
 #include "gateway.hpp"
 
 #include "../protocol/messages.hpp"
+#include "../terminal_color.hpp"
 #include "../transport/ipc_address.hpp"
 #include "chat_completions.hpp"
 #include "engine_client.hpp"
 #include "engine_worker.hpp"
-#include "log_color.hpp"
 #include "request_stream_router.hpp"
 #include "sampling/sampling_config.hpp"
 #include "websocket_endpoint.hpp"
@@ -127,13 +127,11 @@ class GatewayServer {
             }
         });
         websocket_.start();
-        const auto port       = websocket_.port();
-        const bool color      = log_color::enabled(stdout);
-        const auto reset      = color ? log_color::RESET : "";
-        const auto ready      = color ? log_color::GREEN : "";
-        const auto http_label = color ? log_color::CYAN : "";
-        std::cout << ready << "Gateway ready" << reset << " ws://127.0.0.1:" << port << "/generate\n"
-                  << http_label << "HTTP chat" << reset << "     POST http://127.0.0.1:" << port
+        const auto                    port = websocket_.port();
+        const terminal_color::Palette output(stdout);
+        std::cout << output.apply(terminal_color::Style::Success, "Gateway ready") << " ws://127.0.0.1:" << port
+                  << "/generate\n"
+                  << output.apply(terminal_color::Style::Accent, "HTTP chat") << "     POST http://127.0.0.1:" << port
                   << "/v1/chat/completions\n"
                   << std::flush;
         io_.run();

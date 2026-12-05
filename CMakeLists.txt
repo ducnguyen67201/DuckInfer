@@ -122,6 +122,9 @@ add_library(duckinfer_https STATIC src/transport/https_download.cpp)
 target_link_libraries(duckinfer_https PRIVATE CURL::libcurl duckinfer_storage)
 target_compile_features(duckinfer_https PRIVATE cxx_std_20)
 
+add_library(duckinfer_terminal_color STATIC src/terminal_color.cpp)
+target_compile_features(duckinfer_terminal_color PRIVATE cxx_std_20)
+
 add_executable(duckinfer
     src/main.cpp
     src/cli/arguments.cpp
@@ -135,7 +138,6 @@ add_executable(duckinfer
     src/gateway/gateway.cpp
     src/gateway/chat_completions.cpp
     src/gateway/engine_client.cpp
-    src/gateway/log_color.cpp
     src/gateway/engine_worker.cpp
     src/gateway/request_stream_router.cpp
     src/gateway/websocket_endpoint.cpp
@@ -151,6 +153,7 @@ target_link_libraries(duckinfer PRIVATE
     cppzmq
     duckinfer_https
     duckinfer_cpu_decoder
+    duckinfer_terminal_color
     duckinfer_tokenizer
     nlohmann_json::nlohmann_json
     ${DUCKINFER_LIBUV_TARGET}
@@ -181,7 +184,8 @@ if(BUILD_TESTING)
         src/protocol/messages.cpp
     )
     target_include_directories(duckinfer_cli_arguments_test PRIVATE src)
-    target_link_libraries(duckinfer_cli_arguments_test PRIVATE duckinfer_sampling nlohmann_json::nlohmann_json)
+    target_link_libraries(duckinfer_cli_arguments_test PRIVATE
+        duckinfer_sampling duckinfer_terminal_color nlohmann_json::nlohmann_json)
     target_compile_features(duckinfer_cli_arguments_test PRIVATE cxx_std_20)
     add_test(NAME cli_arguments COMMAND duckinfer_cli_arguments_test)
     set_tests_properties(cli_arguments PROPERTIES LABELS unit)
@@ -216,7 +220,8 @@ if(BUILD_TESTING)
         src/cli/inspect_checkpoint.cpp
         src/cli/progress_bar.cpp
     )
-    target_link_libraries(duckinfer_inspect_checkpoint_test PRIVATE duckinfer_checkpoint duckinfer_https)
+    target_link_libraries(duckinfer_inspect_checkpoint_test PRIVATE
+        duckinfer_checkpoint duckinfer_https duckinfer_terminal_color)
     add_test(NAME inspect_checkpoint COMMAND duckinfer_inspect_checkpoint_test)
     set_tests_properties(inspect_checkpoint PROPERTIES LABELS integration)
 
@@ -260,6 +265,7 @@ if(BUILD_TESTING)
     )
     target_link_libraries(duckinfer_gateway_generation_ipc_test PRIVATE
         duckinfer_cpu_decoder
+        duckinfer_terminal_color
         nlohmann_json::nlohmann_json
         Threads::Threads
         cppzmq
@@ -290,6 +296,12 @@ if(BUILD_TESTING)
     if(UNIX)
         find_package(Python3 QUIET COMPONENTS Interpreter)
         if(Python3_Interpreter_FOUND)
+            add_test(NAME cli_usage
+                COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_usage_test.py"
+                    "$<TARGET_FILE:duckinfer>" "$<TARGET_FILE:duckinfer_native_cpu_decoder_test>"
+            )
+            set_tests_properties(cli_usage PROPERTIES LABELS integration TIMEOUT 30)
+
             add_test(NAME http_chat_generation
                 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/http_chat_generation_test.py"
                     "$<TARGET_FILE:duckinfer>" "$<TARGET_FILE:duckinfer_native_cpu_decoder_test>"

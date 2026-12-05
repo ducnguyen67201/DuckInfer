@@ -9,8 +9,10 @@
 #include "gateway/chat_completions.hpp"
 #include "gateway/gateway.hpp"
 #include "server/engine_process.hpp"
+#include "terminal_color.hpp"
 
 #include <cstddef>
+#include <cstdio>
 #include <cstdlib>
 #include <exception>
 #include <iostream>
@@ -27,6 +29,9 @@
 #endif
 
 namespace {
+
+using duckinfer::terminal_color::Palette;
+using duckinfer::terminal_color::Style;
 
 std::optional<duckinfer::ModelRunner> prepare_model(const std::optional<std::string> & model) {
     if (!model) {
@@ -50,7 +55,8 @@ void run_engine(const duckinfer::cli::EngineArguments & command) {
     }
 }
 
-std::optional<duckinfer::ChatCompletions> prepare_chat_completions(const std::optional<std::string> & model) {
+std::optional<duckinfer::ChatCompletions> prepare_chat_completions(const std::optional<std::string> & model,
+                                                                   const Palette &                    diagnostics) {
     if (!model) {
         return std::nullopt;
     }
@@ -58,7 +64,7 @@ std::optional<duckinfer::ChatCompletions> prepare_chat_completions(const std::op
         const auto snapshot = duckinfer::cli::resolve_chat_tokenizer_snapshot(*model);
         return duckinfer::ChatCompletions(*model, snapshot);
     } catch (const std::exception & error) {
-        std::cerr << "HTTP chat unavailable: " << error.what() << '\n';
+        std::cerr << diagnostics.apply(Style::Warning, "HTTP chat unavailable:") << ' ' << error.what() << '\n';
         return std::nullopt;
     }
 }
@@ -66,16 +72,18 @@ std::optional<duckinfer::ChatCompletions> prepare_chat_completions(const std::op
 }  // namespace
 
 int main(int argc, char ** argv) {
+    const Palette   output(stdout);
+    const Palette   diagnostics(stderr);
     const std::span args(argv, static_cast<std::size_t>(argc));
     if (args.size() <= 1) {
-        std::cout << "DuckInfer\n";
+        std::cout << output.apply(Style::Heading, "DuckInfer") << '\n';
         return EXIT_SUCCESS;
     }
 
     try {
         const std::string_view first_argument = args[1];
         if (first_argument == "--help" && args.size() == 2) {
-            duckinfer::cli::print_usage(std::cout);
+            duckinfer::cli::print_usage(std::cout, output);
             return EXIT_SUCCESS;
         }
         if (first_argument == "inspect-checkpoint" && args.size() == 3) {
@@ -83,8 +91,11 @@ int main(int argc, char ** argv) {
             return EXIT_SUCCESS;
         }
         if (first_argument == "generate-tokens") {
-            duckinfer::cli::generate_tokens(args.subspan(2), std::cout);
-            return EXIT_SUCCESS;
+            if (duckinfer::cli::generate_tokens(args.subspan(2), std::cout)) {
+                return EXIT_SUCCESS;
+            }
+            duckinfer::cli::print_generate_tokens_usage(std::cerr, diagnostics);
+            return EXIT_FAILURE;
         }
         if (first_argument == "tokenize") {
             const auto command = duckinfer::cli::parse_tokenize_arguments(args.subspan(2));
@@ -93,14 +104,15 @@ int main(int argc, char ** argv) {
                 return EXIT_SUCCESS;
             }
         }
-        if (first_argument == "models" && duckinfer::cli::manage_models(args.subspan(2), std::cout)) {
+        if (first_argument == "models" && duckinfer::cli::manage_models(args.subspan(2), std::cout, output)) {
             return EXIT_SUCCESS;
         }
         if (const auto serve_options = duckinfer::cli::parse_serve_arguments(args.subspan(1))) {
             duckinfer::EngineProcess::initialize(argc, argv);
             const duckinfer::EngineProcess            engine(serve_options->model);
             const duckinfer::Gateway                  gateway(engine.endpoint());
-            std::optional<duckinfer::ChatCompletions> chat_completions = prepare_chat_completions(serve_options->model);
+            std::optional<duckinfer::ChatCompletions> chat_completions =
+                prepare_chat_completions(serve_options->model, diagnostics);
             gateway.serve(serve_options->port, chat_completions);
             return EXIT_SUCCESS;
         }
@@ -119,9 +131,9 @@ int main(int argc, char ** argv) {
             }
         }
 
-        duckinfer::cli::print_usage(std::cerr);
+        duckinfer::cli::print_usage(std::cerr, diagnostics);
     } catch (const std::exception & error) {
-        std::cerr << error.what() << '\n';
+        std::cerr << diagnostics.apply(Style::Error, error.what()) << '\n';
     }
     return EXIT_FAILURE;
 }

@@ -2,6 +2,7 @@
 #define DUCKINFER_CLI_ARGUMENTS_HPP
 
 #include "../protocol/messages.hpp"
+#include "../terminal_color.hpp"
 
 #include <chrono>
 #include <cstdint>
@@ -14,9 +15,6 @@
 namespace duckinfer::cli {
 
 inline constexpr std::string_view MODEL_OPTION = "--model";
-inline constexpr auto             GENERATE_TOKENS_USAGE =
-    "duckinfer generate-tokens --model <directory | owner/model> <max-new-tokens> <token-id> "
-    "[token-id ...] [sampling options]";
 
 constexpr bool is_option_value(std::string_view value) {
     return !value.empty() && !value.starts_with("--");
@@ -47,7 +45,8 @@ struct TokenizeArguments {
     TokenizeOutput   output;
 };
 
-void print_usage(std::ostream & out);
+void print_usage(std::ostream & out, const terminal_color::Palette & palette);
+void print_generate_tokens_usage(std::ostream & out, const terminal_color::Palette & palette);
 
 std::optional<TokenizeArguments> parse_tokenize_arguments(std::span<const char * const> arguments);
 

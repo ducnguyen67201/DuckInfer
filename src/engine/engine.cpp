@@ -1,6 +1,7 @@
 #include "engine.hpp"
 
 #include "../protocol/messages.hpp"
+#include "../terminal_color.hpp"
 #include "../transport/ipc_address.hpp"
 #include "backend/execution_backend.hpp"
 #include "model/safetensors.hpp"
@@ -9,6 +10,7 @@
 #include <array>
 #include <cerrno>
 #include <cstdint>
+#include <cstdio>
 #include <exception>
 #include <iostream>
 #include <optional>
@@ -22,6 +24,9 @@
 
 namespace duckinfer {
 namespace {
+
+using terminal_color::Palette;
+using terminal_color::Style;
 
 constexpr int              REPLY_SEND_TIMEOUT_MS = 500;
 constexpr std::string_view FIXED_REPLY           = "DuckInfer engine reply";
@@ -71,7 +76,8 @@ protocol::GenerationResult generate(const ModelRunner * runner, const protocol::
     } catch (const std::out_of_range & error) {
         return protocol::GenerationFailure{ request.request_id, true, error.what() };
     } catch (const std::exception & error) {
-        std::cerr << "Model generation failed: " << error.what() << '\n';
+        const Palette diagnostics(stderr);
+        std::cerr << diagnostics.apply(Style::Error, "Model generation failed:") << ' ' << error.what() << '\n';
         return protocol::GenerationFailure{ request.request_id, false, "Model generation failed" };
     }
 }
@@ -87,7 +93,8 @@ void reply_to_generation(zmq::socket_t &            socket,
         },
         result);
     if (!send_message(socket, routing_identity, payload)) {
-        std::cerr << "Timed out sending the generation result\n";
+        const Palette diagnostics(stderr);
+        std::cerr << diagnostics.apply(Style::Warning, "Timed out sending the generation result") << '\n';
     }
 }
 
@@ -115,6 +122,7 @@ void EngineEndpoint::bind(std::string_view endpoint) {
 }
 
 void EngineEndpoint::serve(std::string_view response_text, const ModelRunner * model_runner, bool print_submit) {
+    const Palette diagnostics(stderr);
     for (;;) {
         try {
             const auto [routing_identity, request] = receive_request(socket_);
@@ -132,15 +140,16 @@ void EngineEndpoint::serve(std::string_view response_text, const ModelRunner * m
             const protocol::Finished finished{ submit.request_id, delta.seq };
             if (!send_message(socket_, routing_identity, protocol::encode(delta)) ||
                 !send_message(socket_, routing_identity, protocol::encode(finished))) {
-                std::cerr << "Timed out sending the IPC reply\n";
+                std::cerr << diagnostics.apply(Style::Warning, "Timed out sending the IPC reply") << '\n';
             }
         } catch (const std::invalid_argument & error) {
-            std::cerr << error.what() << '\n';
+            std::cerr << diagnostics.apply(Style::Error, error.what()) << '\n';
         } catch (const zmq::error_t & error) {
             if (error.num() != EHOSTUNREACH) {
                 throw;
             }
-            std::cerr << "IPC client disconnected before receiving its reply\n";
+            std::cerr << diagnostics.apply(Style::Warning, "IPC client disconnected before receiving its reply")
+                      << '\n';
         }
     }
 }
@@ -150,7 +159,8 @@ Engine::Engine(const std::string & endpoint) : engine_endpoint_(endpoint) {}
 Engine::Engine(std::optional<ModelRunner> model_runner) : model_runner_(std::move(model_runner)) {}
 
 void Engine::run(bool print_submit) {
-    std::cout << "Engine ready\n" << std::flush;
+    const Palette output(stdout);
+    std::cout << output.apply(Style::Success, "Engine ready") << '\n' << std::flush;
     engine_endpoint_.serve(FIXED_REPLY, nullptr, print_submit);
 }
 
@@ -158,9 +168,11 @@ void Engine::run_supervised(std::optional<ModelRunner> model_runner) {
     Engine       engine(std::move(model_runner));
     const auto * runner = engine.model_runner_ ? &*engine.model_runner_ : nullptr;
     if (runner != nullptr && runner->has_embedding_weights()) {
-        const auto & weights = runner->embedding_weights();
-        std::cerr << "Metal tensor ready: " << ModelRunner::EMBEDDING_WEIGHT_NAME << " (" << weights.byte_size()
-                  << " bytes, " << model::safetensors_dtype_name(weights.dtype()) << ")\n";
+        const auto &  weights = runner->embedding_weights();
+        const Palette diagnostics(stderr);
+        std::cerr << diagnostics.apply(Style::Success, "Metal tensor ready:") << ' '
+                  << ModelRunner::EMBEDDING_WEIGHT_NAME << " (" << weights.byte_size() << " bytes, "
+                  << model::safetensors_dtype_name(weights.dtype()) << ")\n";
     }
     std::cout << "Engine ready " << engine.engine_endpoint_.bound_address() << '\n' << std::flush;
     engine.engine_endpoint_.serve(FIXED_REPLY, runner);
