@@ -1,0 +1,207 @@
+"""Check human and machine CLI output with pipes and terminals."""
+
+from concurrent.futures import ThreadPoolExecutor
+import errno
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import tty
+
+
+STYLE = re.compile(rb"\x1b\[[0-9;]*m")
+EMPHASIZED_TEXT = re.compile(rb"\x1b\[[0-9;]*m([^\x1b]+)\x1b\[0m")
+GENERATE_TOKENS_SYNOPSIS = (
+    b"duckinfer generate-tokens --model <directory | owner/model> <max-new-tokens> "
+    b"<token-id> [token-id ...] [sampling options]\n"
+)
+USAGE = b"Usage: " + GENERATE_TOKENS_SYNOPSIS
+MODEL_ID = "example/Tiny"
+
+
+def read_terminal(descriptor):
+    output = bytearray()
+    while True:
+        try:
+            chunk = os.read(descriptor, 4096)
+        except OSError as error:
+            if error.errno != errno.EIO:
+                raise
+            # Linux signals that the slave closed with EIO, while macOS returns EOF.
+            break
+        if not chunk:
+            break
+        output.extend(chunk)
+    return bytes(output)
+
+
+def run_command(command, env, terminal=None):
+    streams = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
+    if terminal is None:
+        return subprocess.run(command, env=env, timeout=5, **streams)
+
+    master_fd, slave_fd = os.openpty()
+    with os.fdopen(master_fd, "rb") as master, ThreadPoolExecutor(max_workers=1) as reader:
+        with os.fdopen(slave_fd, "wb") as slave:
+            tty.setraw(slave.fileno())
+            output = reader.submit(read_terminal, master.fileno())
+            streams[terminal] = slave
+            result = subprocess.run(command, env=env, timeout=5, **streams)
+        setattr(result, terminal, output.result())
+    return result
+
+
+def other_stream(stream):
+    return "stderr" if stream == "stdout" else "stdout"
+
+
+def read_output(result, stream, status):
+    assert result.returncode == status and getattr(result, other_stream(stream)) == b"", result
+    return getattr(result, stream)
+
+
+def assert_emphasis(styled, plain, emphasized):
+    styles = STYLE.findall(styled)
+    assert styles and styles[0] != b"\x1b[0m" and styles[-1] == b"\x1b[0m", styled
+    assert STYLE.sub(b"", styled) == plain, styled
+    spans = EMPHASIZED_TEXT.findall(styled)
+    assert all(any(label in span for span in spans) for label in emphasized), styled
+
+
+def check_presentation(command, env, stream, status, emphasized):
+    plain = read_output(run_command(command, env), stream, status)
+    assert plain and b"\x1b" not in plain, plain
+
+    opposite_terminal = run_command(command, env, terminal=other_stream(stream))
+    assert read_output(opposite_terminal, stream, status) == plain, opposite_terminal
+
+    with tempfile.TemporaryFile() as redirected:
+        streams = {stream: redirected, other_stream(stream): subprocess.PIPE}
+        result = subprocess.run(command, env=env, timeout=5, **streams)
+        assert read_output(result, stream, status) is None, result
+        redirected.seek(0)
+        assert redirected.read() == plain, result
+
+    styled = read_output(run_command(command, env, terminal=stream), stream, status)
+    assert_emphasis(styled, plain, emphasized)
+
+    empty_no_color = run_command(command, dict(env, NO_COLOR=""), terminal=stream)
+    assert read_output(empty_no_color, stream, status) == styled, empty_no_color
+    for settings in ({"NO_COLOR": "1"}, {"NO_COLOR": "0"}, {"TERM": "dumb"}):
+        fallback = run_command(command, {**env, **settings}, terminal=stream)
+        assert read_output(fallback, stream, status) == plain, fallback
+
+    return plain
+
+
+def read_machine_output(command, env):
+    piped = read_output(run_command(command, env), "stdout", 0)
+    terminal = read_output(run_command(command, env, terminal="stdout"), "stdout", 0)
+    assert b"\x1b" not in piped and terminal == piped, (piped, terminal)
+    return piped
+
+
+def check_machine_output(binary, fixture, env):
+    with tempfile.TemporaryDirectory(prefix="duckinfer-cli-usage-") as directory:
+        model = Path(directory)
+        subprocess.run([fixture, "--write-chat-fixture", model], check=True, timeout=5)
+        command = [binary, "generate-tokens"]
+        for model_args in ([model], ["--model", model]):
+            output = read_machine_output([*command, *model_args, "1", "0"], env)
+            assert output == b'{"token_ids":[0]}\n', output
+
+        inspected = read_machine_output([binary, "inspect-checkpoint", model], env)
+        assert json.loads(inspected)["config"]["model_type"] == "qwen2", inspected
+
+        (model / "tokenizer.json").write_text(json.dumps({
+            "pre_tokenizer": {"type": "WhitespaceSplit"},
+            "model": {"type": "WordLevel", "vocab": {"Hello": 0, "[UNK]": 1}, "unk_token": "[UNK]"},
+        }), encoding="utf-8")
+        tokenize = [binary, "tokenize", model, "Hello"]
+        tokenized = read_machine_output(tokenize, env)
+        assert tokenized == b'{"decoded_text":"Hello","token_ids":[0]}\n', tokenized
+        decoded = read_machine_output([*tokenize, "--decode"], env)
+        assert decoded == b"Hello\n", decoded
+
+
+def write_cached_model(cache):
+    revision = "0123456789abcdef0123456789abcdef01234567"
+    model = cache / ("models--" + MODEL_ID.replace("/", "--"))
+    snapshot = model / "snapshots" / revision
+    snapshot.mkdir(parents=True)
+    (model / "main").write_text(revision, encoding="ascii")
+    (snapshot / "config.json").write_text("{}", encoding="ascii")
+    (snapshot / "model.safetensors").write_bytes(b"weights")
+    return model
+
+
+def remove_cached_model(binary, cache, env, terminal):
+    model = write_cached_model(cache)
+    result = run_command([binary, "models", "remove", MODEL_ID], dict(env, DUCKINFER_CACHE_DIR=str(cache)), terminal)
+    assert result.returncode == 0 and not model.exists(), result
+    return result
+
+
+def progress_boundaries(stderr):
+    assert stderr.startswith(b"\r") and stderr.endswith(b"\n"), stderr
+    # Intermediate redraws depend on the duration of the removal.
+    frames = stderr.split(b"\r")
+    assert len(frames) >= 3 and b"(complete)" in frames[-1], stderr
+    return b"\r" + frames[1] + b"\r" + frames[-1]
+
+
+def check_models(binary, env):
+    with tempfile.TemporaryDirectory(prefix="duckinfer-cli-models-") as directory:
+        root = Path(directory)
+        cache = root / "list"
+        listing_env = dict(env, DUCKINFER_CACHE_DIR=str(cache))
+        command = [binary, "models", "list"]
+        empty = check_presentation(command, listing_env, "stdout", 0, (b"No cached models.",))
+        assert empty == b"No cached models.\n", empty
+
+        write_cached_model(cache)
+        listed = check_presentation(command, listing_env, "stdout", 0, (b"Cached models", MODEL_ID.encode()))
+        assert listed.startswith(b"Cached models (1)\n"), listed
+
+        plain = remove_cached_model(binary, root / "plain", dict(env, NO_COLOR="1"), "stderr")
+        confirmation = remove_cached_model(binary, root / "confirmation", env, "stdout")
+        progress = remove_cached_model(binary, root / "progress", env, "stderr")
+        assert plain.stdout == progress.stdout == f"Removed cached model {MODEL_ID}.\n".encode(), plain
+        assert b"\x1b" not in plain.stderr and b"\x1b" not in confirmation.stderr, (plain, confirmation)
+        assert_emphasis(confirmation.stdout, plain.stdout, (b"Removed cached model",))
+        assert_emphasis(progress_boundaries(progress.stderr), progress_boundaries(plain.stderr), (b"Removing",))
+
+
+def main():
+    binary, fixture = sys.argv[1:]
+    env = dict(os.environ, TERM="xterm-256color")
+    env.pop("NO_COLOR", None)
+
+    banner = check_presentation([binary], env, "stdout", 0, (b"DuckInfer",))
+    assert banner == b"DuckInfer\n", banner
+    help_text = check_presentation(
+        [binary, "--help"], env, "stdout", 0,
+        (b"Usage:", b"Sampling options", b"generate-tokens", b"--temperature", b"--repetition-penalty"),
+    )
+    assert help_text.startswith(b"Usage:\n") and b"  " + GENERATE_TOKENS_SYNOPSIS in help_text, help_text
+    assert b"pass the model as the first positional argument" in help_text, help_text
+    unknown = check_presentation([binary, "unknown-command"], env, "stderr", 1, (b"Usage:",))
+    assert unknown == help_text, unknown
+
+    command = [binary, "generate-tokens"]
+    usage = check_presentation([*command, "hello"], env, "stderr", 1, (b"Usage:", b"generate-tokens", b"--model"))
+    assert usage == USAGE, usage
+    named = run_command([*command, "--model", "local-model", "1"], env)
+    assert read_output(named, "stderr", 1) == USAGE, named
+    missing = b"--model expects <directory | owner/model>"
+    assert check_presentation([*command, "--model"], env, "stderr", 1, (missing,)) == missing + b"\n"
+
+    check_models(binary, env)
+    check_machine_output(binary, fixture, env)
+
+
+if __name__ == "__main__":
+    main()

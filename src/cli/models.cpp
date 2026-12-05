@@ -1,5 +1,6 @@
 #include "models.hpp"
 
+#include "../terminal_color.hpp"
 #include "format_bytes.hpp"
 #include "model/checkpoint_cache.hpp"
 #include "progress_bar.hpp"
@@ -15,17 +16,19 @@
 namespace duckinfer::cli {
 namespace {
 
-void print_cached_models(std::ostream & out) {
+using terminal_color::Style;
+
+void print_cached_models(std::ostream & out, const terminal_color::Palette & palette) {
     const auto models = model::list_cached_models(model::default_checkpoint_cache());
     if (models.empty()) {
-        out << "No cached models.\n";
+        out << palette.apply(Style::Heading, "No cached models.") << '\n';
         return;
     }
 
     constexpr std::string_view BULLET = "\xE2\x80\xA2";
-    out << "Cached models (" << models.size() << ")\n";
+    out << palette.apply(Style::Heading, "Cached models") << " (" << models.size() << ")\n";
     for (const auto & entry : models) {
-        out << '\n' << BULLET << ' ' << entry.model_id << "\n  Size       ";
+        out << '\n' << BULLET << ' ' << palette.apply(Style::Accent, entry.model_id) << "\n  Size       ";
         if (entry.size_bytes < BYTES_PER_KIB) {
             out << entry.size_bytes << " bytes\n";
         } else {
@@ -47,7 +50,7 @@ ProgressUpdate describe_removal(std::size_t removed, std::size_t total) {
     };
 }
 
-void remove_model(std::string_view model_id, std::ostream & out) {
+void remove_model(std::string_view model_id, std::ostream & out, const terminal_color::Palette & palette) {
     std::optional<ProgressBar> bar;
     std::size_t                entry_count = 0;
     const auto                 on_progress = [&](std::size_t removed, std::size_t total) {
@@ -65,18 +68,20 @@ void remove_model(std::string_view model_id, std::ostream & out) {
     if (bar) {
         bar->finish(describe_removal(entry_count, entry_count));
     }
-    out << "Removed cached model " << model_id << ".\n";
+    out << palette.apply(Style::Success, "Removed cached model") << ' ' << model_id << ".\n";
 }
 
 }  // namespace
 
-bool manage_models(std::span<const char * const> arguments, std::ostream & out) {
+bool manage_models(std::span<const char * const>   arguments,
+                   std::ostream &                  out,
+                   const terminal_color::Palette & palette) {
     if (arguments.size() == 1 && std::string_view{ arguments[0] } == "list") {
-        print_cached_models(out);
+        print_cached_models(out, palette);
         return true;
     }
     if (arguments.size() == 2 && std::string_view{ arguments[0] } == "remove") {
-        remove_model(arguments[1], out);
+        remove_model(arguments[1], out, palette);
         return true;
     }
     return false;

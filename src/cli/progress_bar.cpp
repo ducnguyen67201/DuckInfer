@@ -1,8 +1,11 @@
 #include "progress_bar.hpp"
 
+#include "../terminal_color.hpp"
+
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
+#include <cstdio>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
@@ -12,8 +15,6 @@
 
 #ifdef _WIN32
 #    include <io.h>
-
-#    include <cstdio>
 #else
 #    include <unistd.h>
 #endif
@@ -35,8 +36,9 @@ ProgressBar::ProgressBar(std::string label, std::string_view start_suffix) :
     label_(std::move(label)),
     started_(Clock::now()),
     last_update_(started_),
-    terminal_(stderr_is_terminal()) {
-    write_line(label_ + std::string(start_suffix), false);
+    terminal_(stderr_is_terminal()),
+    palette_(stderr) {
+    write_line(std::string(start_suffix), false);
 }
 
 ProgressBar::~ProgressBar() {
@@ -55,18 +57,17 @@ double ProgressBar::elapsed_seconds() const {
 }
 
 void ProgressBar::update(const ProgressUpdate & progress) {
-    write_line(format_line(progress, false), false);
+    write_line(format_detail(progress, false), false);
     last_update_ = Clock::now();
 }
 
 void ProgressBar::finish(const ProgressUpdate & progress) {
-    write_line(format_line(progress, true), true);
+    write_line(format_detail(progress, true), true);
     finished_ = true;
 }
 
-std::string ProgressBar::format_line(const ProgressUpdate & progress, bool complete) const {
+std::string ProgressBar::format_detail(const ProgressUpdate & progress, bool complete) {
     std::ostringstream output;
-    output << label_;
     if (progress.fraction) {
         constexpr std::size_t BAR_WIDTH = 16;
         const int  percent = complete ? 100 : static_cast<int>(std::clamp(*progress.fraction * 100.0, 0.0, 99.0));
@@ -81,19 +82,20 @@ std::string ProgressBar::format_line(const ProgressUpdate & progress, bool compl
     return output.str();
 }
 
-void ProgressBar::write_line(std::string line, bool complete) {
+void ProgressBar::write_line(std::string detail, bool complete) {
     if (terminal_) {
-        const auto width = line.size();
+        const auto width = label_.size() + detail.size();
         if (width < line_width_) {
-            line.append(line_width_ - width, ' ');
+            detail.append(line_width_ - width, ' ');
         }
         line_width_ = width;
-        line.insert(line.begin(), '\r');
     }
     if (!terminal_ || complete) {
-        line.push_back('\n');
+        detail.push_back('\n');
     }
-    std::cerr << line;
+    std::ostringstream line;
+    line << (terminal_ ? "\r" : "") << palette_.apply(terminal_color::Style::Accent, label_) << detail;
+    std::cerr << line.str();
 }
 
 }  // namespace duckinfer::cli

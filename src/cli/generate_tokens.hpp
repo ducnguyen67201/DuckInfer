@@ -6,7 +6,8 @@
 
 namespace duckinfer::cli {
 
-void generate_tokens(std::span<const char * const> arguments, std::ostream & out);
+// Returns false when the invocation needs a usage diagnostic.
+bool generate_tokens(std::span<const char * const> arguments, std::ostream & out);
 
 }  // namespace duckinfer::cli
 

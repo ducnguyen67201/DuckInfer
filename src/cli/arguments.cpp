@@ -1,6 +1,7 @@
 #include "arguments.hpp"
 
 #include "../protocol/messages.hpp"
+#include "../terminal_color.hpp"
 
 #include <algorithm>
 #include <array>
@@ -19,12 +20,21 @@
 namespace duckinfer::cli {
 namespace {
 
+using terminal_color::Palette;
+using terminal_color::Style;
+
 constexpr std::uint16_t    DEFAULT_WEBSOCKET_PORT  = 8080;
 constexpr auto             DEFAULT_GATEWAY_TIMEOUT = std::chrono::milliseconds{ 2'000 };
 constexpr std::string_view SERVE_COMMAND           = "serve";
 constexpr std::string_view PORT_OPTION             = "--port";
 constexpr std::string_view PRINT_SUBMIT_OPTION     = "--print-submit";
 constexpr std::string_view DECODE_OPTION           = "--decode";
+
+void print_generate_tokens_syntax(std::ostream & out, const Palette & palette) {
+    out << "duckinfer " << palette.apply(Style::Accent, "generate-tokens") << ' '
+        << palette.apply(Style::Accent, MODEL_OPTION)
+        << " <directory | owner/model> <max-new-tokens> <token-id> [token-id ...] [sampling options]";
+}
 
 void read_model(ServeArguments & arguments, std::string_view value) {
     arguments.model = value;
@@ -66,34 +76,50 @@ std::chrono::milliseconds parse_timeout(std::string_view argument) {
 
 }  // namespace
 
-void print_usage(std::ostream & out) {
-    out << "Usage:\n"
-        << "  duckinfer inspect-checkpoint <directory | owner/model>\n"
-        << "  " << GENERATE_TOKENS_USAGE << '\n'
-        << "  duckinfer tokenize <directory | owner/model> <text> [" << DECODE_OPTION << "]\n"
-        << "  duckinfer models list\n"
-        << "  duckinfer models remove <owner/model>\n"
-        << "  duckinfer " << SERVE_COMMAND;
+void print_usage(std::ostream & out, const Palette & palette) {
+    out << palette.apply(Style::Heading, "Usage:") << '\n'
+        << "  duckinfer " << palette.apply(Style::Accent, "inspect-checkpoint") << " <directory | owner/model>\n"
+        << "  ";
+    print_generate_tokens_syntax(out, palette);
+    out << "\n  duckinfer " << palette.apply(Style::Accent, "tokenize") << " <directory | owner/model> <text> ["
+        << palette.apply(Style::Accent, DECODE_OPTION) << "]\n"
+        << "  duckinfer " << palette.apply(Style::Accent, "models list") << '\n'
+        << "  duckinfer " << palette.apply(Style::Accent, "models remove") << " <owner/model>\n"
+        << "  duckinfer " << palette.apply(Style::Accent, SERVE_COMMAND);
     for (const auto & option : SERVE_OPTIONS) {
-        out << " [" << option.name << " <" << option.value_label << ">]";
+        out << " [" << palette.apply(Style::Accent, option.name) << " <" << option.value_label << ">]";
     }
-    out << '\n'
-        << "  duckinfer engine <ipc-endpoint> [" << PRINT_SUBMIT_OPTION << "]\n"
-        << "  duckinfer gateway <ipc-endpoint> <request-id> <prompt> [timeout-ms]\n"
-        << "\nServe options\n";
+    out << "\n  duckinfer " << palette.apply(Style::Accent, "engine") << " <ipc-endpoint> ["
+        << palette.apply(Style::Accent, PRINT_SUBMIT_OPTION) << "]\n"
+        << "  duckinfer " << palette.apply(Style::Accent, "gateway")
+        << " <ipc-endpoint> <request-id> <prompt> [timeout-ms]\n\n"
+        << palette.apply(Style::Heading, "Serve options") << '\n';
     for (const auto & option : SERVE_OPTIONS) {
-        out << "  " << option.name << " <" << option.value_label << ">  " << option.description << '\n';
+        out << "  " << palette.apply(Style::Accent, option.name) << " <" << option.value_label << ">  "
+            << option.description << '\n';
     }
     out << "\nThe default WebSocket port is " << DEFAULT_WEBSOCKET_PORT << ".\n"
         << "Place serve options before or after " << SERVE_COMMAND << ", in either order.\n"
-        << "\nFor generate-tokens, you can also pass the model as the first positional argument.\n"
-        << "\nSampling options for generate-tokens\n"
-        << "  --temperature <real>  Scale the logits. Use 0 for greedy decoding.\n"
-        << "  --top-k <uint32>      Keep the k highest-scoring tokens. Use 0 to disable it.\n"
-        << "  --min-p <real>        Filter by probability relative to the most probable token.\n"
-        << "  --top-p <real>        Keep tokens up to a cumulative probability threshold.\n"
-        << "  --repetition-penalty <real>  Adjust scores of tokens already seen. Use 1 to disable it.\n"
-        << "  --seed <uint64>       Seed random sampling for repeatable generation.\n";
+        << "\nFor generate-tokens, you can also pass the model as the first positional argument.\n\n"
+        << palette.apply(Style::Heading, "Sampling options for generate-tokens") << '\n'
+        << "  " << palette.apply(Style::Accent, "--temperature")
+        << " <real>  Scale the logits. Use 0 for greedy decoding.\n"
+        << "  " << palette.apply(Style::Accent, "--top-k")
+        << " <uint32>      Keep the k highest-scoring tokens. Use 0 to disable it.\n"
+        << "  " << palette.apply(Style::Accent, "--min-p")
+        << " <real>        Filter by probability relative to the most probable token.\n"
+        << "  " << palette.apply(Style::Accent, "--top-p")
+        << " <real>        Keep tokens up to a cumulative probability threshold.\n"
+        << "  " << palette.apply(Style::Accent, "--repetition-penalty")
+        << " <real>  Adjust scores of tokens already seen. Use 1 to disable it.\n"
+        << "  " << palette.apply(Style::Accent, "--seed")
+        << " <uint64>       Seed random sampling for repeatable generation.\n";
+}
+
+void print_generate_tokens_usage(std::ostream & out, const Palette & palette) {
+    out << palette.apply(Style::Heading, "Usage:") << ' ';
+    print_generate_tokens_syntax(out, palette);
+    out << '\n';
 }
 
 std::optional<TokenizeArguments> parse_tokenize_arguments(std::span<const char * const> arguments) {

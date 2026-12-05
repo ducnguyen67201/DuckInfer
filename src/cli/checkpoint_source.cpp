@@ -1,5 +1,6 @@
 #include "checkpoint_source.hpp"
 
+#include "../terminal_color.hpp"
 #include "checkpoint_download_progress.hpp"
 #include "model/checkpoint.hpp"
 #include "model/checkpoint_cache.hpp"
@@ -8,6 +9,7 @@
 #include "transport/https_download.hpp"
 
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <iostream>
 #include <memory>
@@ -60,7 +62,9 @@ std::unique_ptr<model::Checkpoint> load_checkpoint_source(const std::filesystem:
     auto snapshot = model::load_hugging_face_checkpoint(*model_id, model::default_checkpoint_cache(),
                                                         download_with_progress(progress), check, optional_download);
     if (progress.downloaded_files()) {
-        std::cerr << "Checkpoint cached at " << storage::path_to_utf8(snapshot.snapshot_path) << '\n';
+        const terminal_color::Palette palette(stderr);
+        std::cerr << palette.apply(terminal_color::Style::Success, "Checkpoint cached at") << ' '
+                  << storage::path_to_utf8(snapshot.snapshot_path) << '\n';
     }
     return std::move(snapshot.checkpoint);
 }
