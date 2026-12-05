@@ -18,7 +18,7 @@ HTTP chat requests use the same listener. [`ChatCompletions`](/src/gateway/chat_
 
 ## Engine process
 
-`Engine` owns the `EngineEndpoint`, which binds a ZMQ ROUTER socket. The ZMQ routing identity selects the destination connection. The request ID identifies which request the reply belongs to. `ModelRunner` owns the prepared embedding tensor when a model is selected. Scheduling and model execution are planned. [`@/src/engine/engine.hpp`](/src/engine/engine.hpp) · [`@/src/engine/model_runner.hpp`](/src/engine/model_runner.hpp)
+`Engine` owns the `EngineEndpoint`, which binds a ZMQ ROUTER socket. The ZMQ routing identity selects the destination connection. The request ID identifies which request the reply belongs to. The live engine owns the prepared embedding tensor when a model is selected. Scheduling is planned. [`@/src/engine/engine.hpp`](/src/engine/engine.hpp) · [`@/src/engine/model_runner.hpp`](/src/engine/model_runner.hpp)
 
 ## Model checkpoints
 
@@ -39,6 +39,8 @@ Host loading was verified on macOS with Qwen2.5-0.5B-Instruct in BF16 and with F
 ## CPU decoder families
 
 Qwen2 and Llama bind their checkpoint's tensors in separate model adapters. Both use one CPU decoder for standard rotary position embeddings, grouped-query attention, RMSNorm, and SwiGLU. Qwen2 provides query, key, and value biases. The supported Llama path uses bias-free projections. The decoder holds shared weights and gives each request its own position and KV cache. [`@/src/model/decoder_model.hpp`](/src/model/decoder_model.hpp) · [`@/src/model/cpu/dense_decoder.cpp`](/src/model/cpu/dense_decoder.cpp)
+
+The CPU `ModelRunner` selects a decoder from the typed checkpoint configuration. It opens a fresh request, runs prompt prefill, and appends the highest-scoring token on each step until it reaches the token budget or EOS. The macOS engine startup probe uses the existing Metal embedding upload. [`@/src/engine/model_runner.cpp`](/src/engine/model_runner.cpp)
 
 ## Tokenizer
 
