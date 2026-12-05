@@ -1,0 +1,202 @@
+#include "checkpoint_fixture.hpp"
+#include "model/checkpoint.hpp"
+#include "model/decoder_model.hpp"
+#include "model/family_config.hpp"
+#include "model/llama/llama_config.hpp"
+#include "model/llama/llama_model.hpp"
+#include "model/qwen2/qwen2_config.hpp"
+#include "model/qwen2/qwen2_model.hpp"
+
+#include <array>
+#include <bit>
+#include <cmath>
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <exception>
+#include <filesystem>
+#include <initializer_list>
+#include <iostream>
+#include <memory>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+
+namespace {
+
+using duckinfer::test::expect;
+using duckinfer::test::Json;
+
+enum class Family : std::uint8_t { Qwen2, Llama };
+
+template <std::unsigned_integral Integer> void append_le(std::string & destination, Integer value) {
+    for (std::size_t byte = 0; byte < sizeof(Integer); ++byte) {
+        destination.push_back(static_cast<char>(value & 0xffU));
+        value >>= 8U;
+    }
+}
+
+Json decoder_config(Family family) {
+    auto config            = duckinfer::test::qwen2_config();
+    config["hidden_size"]  = 2;
+    config["torch_dtype"]  = "float32";
+    config["eos_token_id"] = 1;
+    if (family == Family::Llama) {
+        config["model_type"]          = "llama";
+        config["tie_word_embeddings"] = false;
+    }
+    return config;
+}
+
+void write_checkpoint(const std::filesystem::path & directory, Family family, std::string_view omitted_tensor = {}) {
+    duckinfer::test::write_file(directory / "config.json", decoder_config(family).dump());
+
+    auto        header = Json::object();
+    std::string payload;
+    const auto  add_tensor = [&](std::string_view name, std::initializer_list<std::size_t> shape,
+                                std::initializer_list<float> data) {
+        if (name == omitted_tensor) {
+            return;
+        }
+        const auto offset = payload.size();
+        for (const auto value : data) {
+            append_le(payload, std::bit_cast<std::uint32_t>(value));
+        }
+        header[name] = {
+            { "shape", shape },
+            { "dtype", "F32" },
+            { "data_offsets", { offset, payload.size() } },
+        };
+    };
+    add_tensor("model.embed_tokens.weight", { 3, 2 }, { 1, 0, 0, 1, -1, 0 });
+    add_tensor("model.norm.weight", { 2 }, { 1, 1 });
+    add_tensor("model.layers.0.input_layernorm.weight", { 2 }, { 1, 1 });
+    add_tensor("model.layers.0.post_attention_layernorm.weight", { 2 }, { 1, 1 });
+    if (family == Family::Qwen2) {
+        for (const auto * name : { "q_proj", "k_proj", "v_proj" }) {
+            add_tensor(std::string("model.layers.0.self_attn.") + name + ".bias", { 2 }, { 0, 0 });
+        }
+    } else {
+        add_tensor("lm_head.weight", { 3, 2 }, { 1, 0, 0, 1, 2, 0 });
+    }
+    add_tensor("model.layers.0.self_attn.q_proj.weight", { 2, 2 }, { 0, 0, 0, 0 });
+    add_tensor("model.layers.0.self_attn.k_proj.weight", { 2, 2 }, { 0, 0, 0, 0 });
+    add_tensor("model.layers.0.self_attn.v_proj.weight", { 2, 2 }, { 1, 0, 0, 1 });
+    add_tensor("model.layers.0.self_attn.o_proj.weight", { 2, 2 }, { 1, 0, 0, 1 });
+    add_tensor("model.layers.0.mlp.gate_proj.weight", { 1, 2 }, { 0, 0 });
+    add_tensor("model.layers.0.mlp.up_proj.weight", { 1, 2 }, { 0, 0 });
+    add_tensor("model.layers.0.mlp.down_proj.weight", { 2, 1 }, { 0, 0 });
+
+    const auto  metadata = header.dump();
+    std::string file;
+    append_le(file, static_cast<std::uint64_t>(metadata.size()));
+    file += metadata;
+    file += payload;
+    duckinfer::test::write_file(directory / "model.safetensors", file);
+}
+
+void expect_logits(std::span<const float> actual, std::span<const float> expected) {
+    expect(actual.size() == expected.size(), "Unexpected vocabulary size");
+    for (std::size_t index = 0; index < actual.size(); ++index) {
+        expect(std::abs(actual[index] - expected[index]) < 1e-5F, "Unexpected logit");
+    }
+}
+
+std::unique_ptr<duckinfer::model::DecoderModel> load_decoder(const std::filesystem::path & directory, Family family) {
+    namespace model = duckinfer::model;
+    const model::Checkpoint checkpoint(directory);
+    if (family == Family::Qwen2) {
+        return std::make_unique<model::qwen2::Qwen2Model>(
+            std::get<model::qwen2::Qwen2Config>(checkpoint.family_config()), checkpoint.tensors());
+    }
+    return std::make_unique<model::llama::LlamaModel>(std::get<model::llama::LlamaConfig>(checkpoint.family_config()),
+                                                      checkpoint.tensors());
+}
+
+void test_prefill_and_decode(Family family) {
+    const duckinfer::test::TemporaryDirectory directory;
+    write_checkpoint(directory.path(), family);
+    const auto model  = load_decoder(directory.path(), family);
+    const auto limits = model->limits();
+    expect(limits.vocabulary_size == 3 && limits.context_length == 8 && limits.eos_token_ids.size() == 1 &&
+               limits.eos_token_ids.front() == 1,
+           "The model did not preserve the checkpoint decoding limits");
+
+    constexpr std::array<std::uint32_t, 2> PROMPT{ 0, 1 };
+    const auto                             first_token = std::span(PROMPT).first(1);
+    const auto                             next_token  = std::span(PROMPT).last(1);
+
+    // Zero queries and keys give equal attention to both visible values.
+    constexpr float  EPSILON        = 1e-6F;
+    const float      half_value     = 0.5F / std::sqrt(0.5F + EPSILON);
+    const float      second_feature = 1.0F + half_value;
+    const float      mean_square    = ((half_value * half_value) + (second_feature * second_feature)) / 2.0F;
+    const float      scale          = 1.0F / std::sqrt(mean_square + EPSILON);
+    const float      head_scale     = family == Family::Qwen2 ? -1.0F : 2.0F;
+    const std::array expected{ half_value * scale, second_feature * scale, head_scale * half_value * scale };
+
+    expect_logits(model->start_request()->forward(PROMPT), expected);
+
+    const auto request = model->start_request();
+    static_cast<void>(request->forward(first_token));
+    expect(std::abs(model->start_request()->forward(next_token).at(0)) < 1e-5F,
+           "The new request used another request's cache");
+    expect_logits(request->forward(next_token), expected);
+}
+
+void test_llama_preflight() {
+    const duckinfer::test::TemporaryDirectory directory;
+    auto                                      config = decoder_config(Family::Llama);
+    config["rope_scaling"]                           = {
+        { "type", "linear" },
+        { "factor", 2.0 },
+    };
+    duckinfer::test::write_file(directory.path() / "config.json", config.dump());
+
+    try {
+        const duckinfer::model::Checkpoint checkpoint(
+            directory.path(), [](const duckinfer::model::FamilyConfig & family) {
+                duckinfer::model::llama::require_cpu_support(std::get<duckinfer::model::llama::LlamaConfig>(family));
+            });
+    } catch (const std::invalid_argument & error) {
+        expect(std::string_view(error.what()).find("Llama CPU") != std::string_view::npos,
+               "Expected backend-specific Llama config error before opening weights");
+        return;
+    }
+    throw std::runtime_error("Scaled Llama RoPE passed CPU preflight");
+}
+
+void test_llama_missing_output_head() {
+    const duckinfer::test::TemporaryDirectory directory;
+    write_checkpoint(directory.path(), Family::Llama, "lm_head.weight");
+    try {
+        const duckinfer::model::Checkpoint checkpoint(directory.path());
+    } catch (const std::runtime_error & error) {
+        expect(std::string_view(error.what()).find("lm_head.weight") != std::string_view::npos,
+               "Expected a tensor validation error for the missing output head");
+        return;
+    }
+    throw std::runtime_error("An untied Llama checkpoint passed without an output head");
+}
+
+}  // namespace
+
+int main(int argc, char ** argv) {
+    try {
+        const std::span arguments(argv, static_cast<std::size_t>(argc));
+        if (arguments.size() == 3 && std::string_view(arguments[1]) == "--write-chat-fixture") {
+            write_checkpoint(std::filesystem::path(arguments[2]), Family::Qwen2);
+            return EXIT_SUCCESS;
+        }
+        test_prefill_and_decode(Family::Qwen2);
+        test_prefill_and_decode(Family::Llama);
+        test_llama_preflight();
+        test_llama_missing_output_head();
+    } catch (const std::exception & error) {
+        std::cerr << error.what() << '\n';
+        return EXIT_FAILURE;
+    }
+    return EXIT_SUCCESS;
+}

@@ -36,6 +36,10 @@ The checkpoint and tokenizer loaders share the cache module for revision lookup 
 
 Host loading was verified on macOS with Qwen2.5-0.5B-Instruct in BF16 and with FP16, FP32, and mixed-dtype fixtures. [Verify checkpoint loading](/CONTRIBUTING.md#verify-checkpoint-loading)
 
+## CPU decoder families
+
+Qwen2 and Llama bind their checkpoint's tensors in separate model adapters. Both use one CPU decoder for standard rotary position embeddings, grouped-query attention, RMSNorm, and SwiGLU. Qwen2 provides query, key, and value biases. The supported Llama path uses bias-free projections. The decoder holds shared weights and gives each request its own position and KV cache. [`@/src/model/decoder_model.hpp`](/src/model/decoder_model.hpp) · [`@/src/model/cpu/dense_decoder.cpp`](/src/model/cpu/dense_decoder.cpp)
+
 ## Tokenizer
 
 `Tokenizer` loads a Hugging Face `tokenizer.json` into process memory through the Hugging Face Tokenizers Rust library. The C++ interface exposes raw-text `encode` and `decode`. The library applies the vocabulary, pre-tokenization rules, and decoder defined by the file. Tokenization uses the CPU. [`@/src/tokenizer/tokenizer.hpp`](/src/tokenizer/tokenizer.hpp) · [Issue #13](https://github.com/ducnguyen67201/DuckInfer/issues/13)

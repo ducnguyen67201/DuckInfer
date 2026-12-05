@@ -1,0 +1,29 @@
+#ifndef DUCKINFER_MODEL_QWEN2_MODEL_HPP
+#define DUCKINFER_MODEL_QWEN2_MODEL_HPP
+
+#include "model/cpu/dense_decoder.hpp"
+#include "model/decoder_model.hpp"
+#include "model/qwen2/qwen2_config.hpp"
+#include "model/safetensors.hpp"
+
+#include <memory>
+#include <span>
+
+namespace duckinfer::model::qwen2 {
+
+void require_cpu_support(const Qwen2Config & config);
+
+class Qwen2Model final : public DecoderModel {
+  public:
+    Qwen2Model(const Qwen2Config & config, std::span<const TensorView> tensors);
+
+    DecoderLimits                   limits() const override;
+    std::unique_ptr<DecoderRequest> start_request() const override;
+
+  private:
+    cpu::DenseDecoder decoder_;
+};
+
+}  // namespace duckinfer::model::qwen2
+
+#endif  // DUCKINFER_MODEL_QWEN2_MODEL_HPP
