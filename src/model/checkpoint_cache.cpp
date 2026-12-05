@@ -328,6 +328,11 @@ void publish_snapshot_file(const fs::path & staged, const fs::path & destination
 void publish_checkpoint_files(const fs::path & staged, const fs::path & snapshot) {
     // Publish the weights last so a cache reader sees the matching config first.
     publish_snapshot_file(staged / CONFIG_FILENAME, snapshot / CONFIG_FILENAME);
+    for (const auto * optional_file : { GENERATION_CONFIG_FILENAME, GENERATION_CONFIG_MISSING_FILENAME }) {
+        if (fs::is_regular_file(fs::symlink_status(staged / optional_file))) {
+            publish_snapshot_file(staged / optional_file, snapshot / optional_file);
+        }
+    }
     publish_snapshot_file(staged / WEIGHTS_FILENAME, snapshot / WEIGHTS_FILENAME);
 }
 

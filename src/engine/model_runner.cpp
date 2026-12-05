@@ -9,12 +9,12 @@
 #include "model/qwen2/qwen2_config.hpp"
 #include "model/qwen2/qwen2_model.hpp"
 #include "model/safetensors.hpp"
+#include "sampling/sampling_config.hpp"
+#include "sampling/token_sampler.hpp"
 
 #include <algorithm>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <iterator>
 #include <limits>
 #include <memory>
 #include <span>
@@ -45,17 +45,15 @@ std::unique_ptr<model::DecoderModel> build_cpu_decoder(const model::llama::Llama
 }
 
 std::unique_ptr<model::DecoderModel> make_cpu_decoder(const model::Checkpoint & checkpoint) {
-    return std::visit([&checkpoint](const auto & config) { return build_cpu_decoder(config, checkpoint.tensors()); },
-                      checkpoint.family_config());
-}
+    const auto & family_config = checkpoint.family_config();
+    const auto   tensors       = checkpoint.tensors();
 
-std::uint32_t select_greedy_token(std::span<const float> logits, std::size_t vocabulary_size) {
-    if (logits.empty() || logits.size() != vocabulary_size ||
-        !std::ranges::all_of(logits, [](float score) { return std::isfinite(score); })) {
-        throw std::runtime_error("Decoder produced invalid logits");
-    }
-    const auto best = std::ranges::max_element(logits);
-    return static_cast<std::uint32_t>(std::distance(logits.begin(), best));
+    const auto build_from_config = [tensors](const auto & config) {
+        return build_cpu_decoder(config, tensors);
+    };
+
+    // The active config type determines which build_cpu_decoder overload runs.
+    return std::visit(build_from_config, family_config);
 }
 
 }  // namespace
@@ -65,7 +63,8 @@ void require_cpu_support(const model::FamilyConfig & config) {
 }
 
 ModelRunner::ModelRunner(std::unique_ptr<ExecutionBackend> backend, const model::Checkpoint & checkpoint) :
-    backend_(std::move(backend)) {
+    backend_(std::move(backend)),
+    model_sampling_defaults_(checkpoint.generation_defaults()) {
     if (!backend_) {
         throw std::invalid_argument("A model runner needs an execution backend");
     }
@@ -78,7 +77,9 @@ ModelRunner::ModelRunner(std::unique_ptr<ExecutionBackend> backend, const model:
     embedding_weights_ = backend_->prepare_tensor(*weights);
 }
 
-ModelRunner::ModelRunner(const model::Checkpoint & checkpoint) : decoder_(make_cpu_decoder(checkpoint)) {}
+ModelRunner::ModelRunner(const model::Checkpoint & checkpoint) :
+    decoder_(make_cpu_decoder(checkpoint)),
+    model_sampling_defaults_(checkpoint.generation_defaults()) {}
 
 const model::DecoderModel & ModelRunner::decoder() const {
     if (!decoder_) {
@@ -92,7 +93,8 @@ std::unique_ptr<model::DecoderRequest> ModelRunner::start_request() const {
 }
 
 std::vector<std::uint32_t> ModelRunner::generate(std::span<const std::uint32_t> prompt,
-                                                 std::size_t                    max_new_tokens) const {
+                                                 std::size_t                    max_new_tokens,
+                                                 const SamplingConfig &         sampling) const {
     const auto limits = decoder().limits();
     if (prompt.empty() || max_new_tokens == 0) {
         throw std::invalid_argument("Generation needs a nonempty prompt and a positive token budget");
@@ -104,13 +106,14 @@ std::vector<std::uint32_t> ModelRunner::generate(std::span<const std::uint32_t> 
         throw std::invalid_argument("Prompt and token budget exceed the model context limit");
     }
 
+    TokenSampler               sampler(merge_sampling_config(model_sampling_defaults_, sampling), prompt);
     const auto                 request = start_request();
     auto                       logits  = request->forward(prompt);
     std::vector<std::uint32_t> generated;
     generated.reserve(max_new_tokens);
 
     while (true) {
-        const auto token_id = select_greedy_token(logits, limits.vocabulary_size);
+        const auto token_id = sampler.select(logits, limits.vocabulary_size);
         generated.push_back(token_id);
         if (generated.size() == max_new_tokens ||
             std::ranges::find(limits.eos_token_ids, token_id) != limits.eos_token_ids.end()) {

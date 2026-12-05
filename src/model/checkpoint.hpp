@@ -3,6 +3,7 @@
 
 #include "family_config.hpp"
 #include "safetensors.hpp"
+#include "sampling/sampling_config.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -31,25 +32,32 @@ std::string_view checkpoint_field_name(CheckpointField field);
 
 using CheckpointConfigCheck = std::function<void(const FamilyConfig &)>;
 
+enum class GenerationDefaultsMode : std::uint8_t { Skip, Read };
+
 // Owns a local checkpoint's config and host weight buffer. Tensor views borrow
 // their bytes from this object.
 class Checkpoint {
   public:
-    explicit Checkpoint(const std::filesystem::path & directory, const CheckpointConfigCheck & check = {});
+    explicit Checkpoint(const std::filesystem::path & directory,
+                        const CheckpointConfigCheck & check    = {},
+                        GenerationDefaultsMode        defaults = GenerationDefaultsMode::Skip);
 
     static void validate_config(const std::filesystem::path & path, const CheckpointConfigCheck & check = {});
+    static void validate_generation_defaults(const std::filesystem::path & path);
 
     std::string_view            model_type() const;
     const FamilyConfig &        family_config() const;
+    const SamplingConfig &      generation_defaults() const;
     std::span<const TensorView> tensors() const;
 
   private:
     struct ResolvedConfig;
 
     static ResolvedConfig read_config(const std::filesystem::path & path, const CheckpointConfigCheck & check);
-    Checkpoint(const std::filesystem::path & directory, ResolvedConfig resolved);
+    Checkpoint(const std::filesystem::path & directory, ResolvedConfig resolved, GenerationDefaultsMode defaults);
 
     FamilyConfig    config_;
+    SamplingConfig  generation_defaults_;
     SafetensorsFile weights_;
 };
 

@@ -48,6 +48,15 @@ add_library(duckinfer_cpu_decoder STATIC
 )
 target_link_libraries(duckinfer_cpu_decoder PUBLIC duckinfer_checkpoint)
 
+add_library(duckinfer_sampling STATIC
+    src/sampling/sampling_json.cpp
+    src/sampling/token_sampler.cpp
+)
+target_include_directories(duckinfer_sampling PUBLIC src)
+target_link_libraries(duckinfer_sampling PRIVATE nlohmann_json::nlohmann_json)
+target_compile_features(duckinfer_sampling PUBLIC cxx_std_20)
+target_link_libraries(duckinfer_checkpoint PUBLIC duckinfer_sampling)
+
 set(DUCKINFER_TOKENIZER_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/tokenizer")
 set(DUCKINFER_TOKENIZER_BUILD "${CMAKE_CURRENT_BINARY_DIR}/tokenizer")
 set(DUCKINFER_TOKENIZER_ARCHIVE
@@ -166,6 +175,11 @@ if(BUILD_TESTING)
     target_compile_features(duckinfer_cli_arguments_test PRIVATE cxx_std_20)
     add_test(NAME cli_arguments COMMAND duckinfer_cli_arguments_test)
     set_tests_properties(cli_arguments PROPERTIES LABELS unit)
+
+    add_executable(duckinfer_token_sampler_test tests/token_sampler_test.cpp)
+    target_link_libraries(duckinfer_token_sampler_test PRIVATE duckinfer_sampling)
+    add_test(NAME token_sampler COMMAND duckinfer_token_sampler_test)
+    set_tests_properties(token_sampler PROPERTIES LABELS unit)
 
     add_executable(duckinfer_model_registry_test tests/model_registry_test.cpp)
     target_link_libraries(duckinfer_model_registry_test PRIVATE duckinfer_checkpoint)

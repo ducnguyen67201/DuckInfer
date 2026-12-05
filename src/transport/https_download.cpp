@@ -24,11 +24,15 @@ namespace {
 namespace fs     = std::filesystem;
 using CurlHandle = std::unique_ptr<CURL, decltype(&curl_easy_cleanup)>;
 
-constexpr long CONNECT_TIMEOUT_SECONDS = 15;
-constexpr long STALL_TIMEOUT_SECONDS   = 30;
-constexpr long MIN_BYTES_PER_SECOND    = 1;
-constexpr long MAX_REDIRECTS           = 10;
-constexpr long HTTP_OK                 = 200;
+constexpr long CONNECT_TIMEOUT_SECONDS  = 15;
+constexpr long STALL_TIMEOUT_SECONDS    = 30;
+constexpr long MIN_BYTES_PER_SECOND     = 1;
+constexpr long MAX_REDIRECTS            = 10;
+constexpr long HTTP_OK                  = 200;
+constexpr long HTTP_NOT_FOUND           = 404;
+constexpr long OPTIONAL_TIMEOUT_SECONDS = 3;
+
+enum class MissingResponse : std::uint8_t { Error, Allowed };
 
 void check_curl(CURLcode result, std::string_view action) {
     if (result != CURLE_OK) {
@@ -146,7 +150,10 @@ std::size_t write_body(char * data, std::size_t /*element_size*/, std::size_t by
     return byte_count;
 }
 
-void download_to_file(CURL * request, DownloadOutput & output, const std::string & filename) {
+long download_to_file(CURL *              request,
+                      DownloadOutput &    output,
+                      const std::string & filename,
+                      MissingResponse     missing_response) {
     set_option(request, CURLOPT_WRITEFUNCTION, write_body);
     set_option(request, CURLOPT_WRITEDATA, &output);
     const auto result = curl_easy_perform(request);
@@ -157,16 +164,43 @@ void download_to_file(CURL * request, DownloadOutput & output, const std::string
     if (result == CURLE_WRITE_ERROR) {
         throw std::runtime_error("Could not write HTTPS download to '" + filename + "'");
     }
+
+    long       status        = 0;
+    const auto status_result = curl_easy_getinfo(request, CURLINFO_RESPONSE_CODE, &status);
+    // Some libcurl builds report a receive error after reading the final HTTP status.
+    if (status_result == CURLE_OK && status == HTTP_NOT_FOUND && missing_response == MissingResponse::Allowed) {
+        return status;
+    }
     const bool http_error = result == CURLE_HTTP_RETURNED_ERROR;
     if (!http_error) {
         check_curl(result, "Download '" + filename + "'");
     }
 
-    long status = 0;
-    check_curl(curl_easy_getinfo(request, CURLINFO_RESPONSE_CODE, &status), "Read HTTPS response status");
+    check_curl(status_result, "Read HTTPS response status");
     if (http_error || status != HTTP_OK) {
         throw std::runtime_error("Expected HTTP 200 for '" + filename + "', received " + std::to_string(status));
     }
+    return status;
+}
+
+long download_to_path(CURL *                       request,
+                      const fs::path &             destination,
+                      std::optional<std::uint64_t> max_bytes,
+                      MissingResponse              missing_response) {
+    const auto    filename = storage::path_to_utf8(destination);
+    std::ofstream file(destination, std::ios::binary | std::ios::trunc);
+    if (!file) {
+        throw std::runtime_error("Could not open HTTPS download destination '" + filename + "'");
+    }
+
+    DownloadOutput output{ file, max_bytes };
+    const auto     status = download_to_file(request, output, filename, missing_response);
+
+    file.close();
+    if (!file) {
+        throw std::runtime_error("Could not flush HTTPS download to '" + filename + "'");
+    }
+    return status;
 }
 
 }  // namespace
@@ -183,19 +217,19 @@ void download_https(std::string_view                 url,
         set_option(request.get(), CURLOPT_NOPROGRESS, 0L);
     }
 
-    const auto filename = storage::path_to_utf8(destination);
+    static_cast<void>(download_to_path(request.get(), destination, max_bytes, MissingResponse::Error));
+}
 
-    std::ofstream file(destination, std::ios::binary | std::ios::trunc);
-    if (!file) {
-        throw std::runtime_error("Could not open HTTPS download destination '" + filename + "'");
-    }
-
-    DownloadOutput output{ file, max_bytes };
-    download_to_file(request.get(), output, filename);
-
-    file.close();
-    if (!file) {
-        throw std::runtime_error("Could not flush HTTPS download to '" + filename + "'");
+OptionalDownloadStatus download_optional_https(std::string_view url,
+                                               const fs::path & destination,
+                                               std::uint64_t    max_bytes) {
+    try {
+        const auto request = create_https_request(url);
+        set_option(request.get(), CURLOPT_TIMEOUT, OPTIONAL_TIMEOUT_SECONDS);
+        const auto status = download_to_path(request.get(), destination, max_bytes, MissingResponse::Allowed);
+        return status == HTTP_NOT_FOUND ? OptionalDownloadStatus::NotFound : OptionalDownloadStatus::Downloaded;
+    } catch (const std::runtime_error &) {
+        return OptionalDownloadStatus::Unavailable;
     }
 }
 

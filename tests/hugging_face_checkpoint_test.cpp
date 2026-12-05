@@ -133,6 +133,30 @@ void test_cold_then_warm_cache(const fs::path & cache) {
     expect_requests(offline, {});
 }
 
+void test_sampling_preset_from_pinned_revision(const fs::path & cache) {
+    FakeHub     hub;
+    const auto  original          = load_hugging_face_checkpoint(REPO_ID, cache, hub.download());
+    const auto  preset_path       = original.snapshot_path / "generation_config.json";
+    std::size_t optional_requests = 0;
+    const duckinfer::model::OptionalCheckpointDownload download_preset =
+        [&](std::string_view url, const fs::path & destination, std::uint64_t) {
+            ++optional_requests;
+            const std::string expected =
+                std::string(CONFIG_URL).substr(0, CONFIG_URL.rfind('/') + 1) + "generation_config.json";
+            expect(url == expected, "Generation defaults must come from the already pinned revision");
+            write_file(destination, R"({"do_sample":true,"temperature":0.7,"top_k":20,"repetition_penalty":1.1})");
+            return duckinfer::model::OptionalDownloadStatus::Downloaded;
+        };
+    const auto   with_preset = load_hugging_face_checkpoint(REPO_ID, cache, hub.download(), {}, download_preset);
+    const auto & defaults    = with_preset.checkpoint->generation_defaults();
+    expect(defaults.temperature == 0.7 && defaults.top_k == 20 && defaults.repetition_penalty == 1.1,
+           "Checkpoint sampling defaults differ from the pinned file");
+    expect(fs::is_regular_file(preset_path), "The optional preset was not cached");
+    const auto warm = load_hugging_face_checkpoint(REPO_ID, cache, hub.download(), {}, download_preset);
+    expect(warm.checkpoint->generation_defaults() == defaults && optional_requests == 1,
+           "Warm generation should reuse a cached preset");
+}
+
 void test_download_after_removal(const fs::path & cache) {
     FakeHub initial;
     expect_checkpoint(load_hugging_face_checkpoint(REPO_ID, cache, initial.download()));
@@ -256,6 +280,7 @@ int main() {
     try {
         const TemporaryDirectory directory;
         test_cold_then_warm_cache(directory.path() / "warm");
+        test_sampling_preset_from_pinned_revision(directory.path() / "sampling-preset");
         test_download_after_removal(directory.path() / "removed");
         test_unsupported_config(directory.path() / "unsupported");
         test_backend_config_check_precedes_weights(directory.path() / "backend-check");
