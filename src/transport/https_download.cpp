@@ -1,5 +1,6 @@
 #include "https_download.hpp"
 
+#include "http_message.hpp"
 #include "storage/filesystem.hpp"
 
 #include <curl/curl.h>
@@ -28,8 +29,6 @@ constexpr long CONNECT_TIMEOUT_SECONDS  = 15;
 constexpr long STALL_TIMEOUT_SECONDS    = 30;
 constexpr long MIN_BYTES_PER_SECOND     = 1;
 constexpr long MAX_REDIRECTS            = 10;
-constexpr long HTTP_OK                  = 200;
-constexpr long HTTP_NOT_FOUND           = 404;
 constexpr long OPTIONAL_TIMEOUT_SECONDS = 3;
 
 enum class MissingResponse : std::uint8_t { Error, Allowed };
@@ -168,7 +167,8 @@ long download_to_file(CURL *              request,
     long       status        = 0;
     const auto status_result = curl_easy_getinfo(request, CURLINFO_RESPONSE_CODE, &status);
     // Some libcurl builds report a receive error after reading the final HTTP status.
-    if (status_result == CURLE_OK && status == HTTP_NOT_FOUND && missing_response == MissingResponse::Allowed) {
+    if (status_result == CURLE_OK && status == static_cast<long>(HttpStatus::NotFound) &&
+        missing_response == MissingResponse::Allowed) {
         return status;
     }
     const bool http_error = result == CURLE_HTTP_RETURNED_ERROR;
@@ -177,7 +177,7 @@ long download_to_file(CURL *              request,
     }
 
     check_curl(status_result, "Read HTTPS response status");
-    if (http_error || status != HTTP_OK) {
+    if (http_error || status != static_cast<long>(HttpStatus::Ok)) {
         throw std::runtime_error("Expected HTTP 200 for '" + filename + "', received " + std::to_string(status));
     }
     return status;
@@ -227,7 +227,8 @@ OptionalDownloadStatus download_optional_https(std::string_view url,
         const auto request = create_https_request(url);
         set_option(request.get(), CURLOPT_TIMEOUT, OPTIONAL_TIMEOUT_SECONDS);
         const auto status = download_to_path(request.get(), destination, max_bytes, MissingResponse::Allowed);
-        return status == HTTP_NOT_FOUND ? OptionalDownloadStatus::NotFound : OptionalDownloadStatus::Downloaded;
+        return status == static_cast<long>(HttpStatus::NotFound) ? OptionalDownloadStatus::NotFound :
+                                                                   OptionalDownloadStatus::Downloaded;
     } catch (const std::runtime_error &) {
         return OptionalDownloadStatus::Unavailable;
     }
