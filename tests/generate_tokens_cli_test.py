@@ -32,6 +32,18 @@ def main():
         check_invalid(binary, ["--model", model, "0", "0"], "max-new-tokens")
         check_invalid(binary, [model, "2", "not-a-token"], "token-id")
 
+        (model / "generation_config.json").write_text(
+            json.dumps({"do_sample": True, "temperature": 100.0, "top_k": 2,
+                        "top_p": 0.99, "repetition_penalty": 1.1}),
+            encoding="utf-8",
+        )
+        args = ["--model", model, "1", "0", "--seed", "2"]
+        assert generate(binary, args) == [1]
+        assert generate(binary, [*args, "--temperature", "0"]) == [0]
+        assert generate(binary, [*args, "--top-k", "1"]) == [0]
+        check_invalid(binary, [*args, "--min-p", "1.1"], "min_p must")
+        check_invalid(binary, [*args, "--repetition-penalty", "0"], "repetition_penalty must")
+
 
 if __name__ == "__main__":
     main()

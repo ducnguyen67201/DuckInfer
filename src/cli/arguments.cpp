@@ -86,7 +86,14 @@ void print_usage(std::ostream & out) {
     }
     out << "\nThe default WebSocket port is " << DEFAULT_WEBSOCKET_PORT << ".\n"
         << "Place serve options before or after " << SERVE_COMMAND << ", in either order.\n"
-        << "\nFor generate-tokens, you can also pass the model as the first positional argument.\n";
+        << "\nFor generate-tokens, you can also pass the model as the first positional argument.\n"
+        << "\nSampling options for generate-tokens\n"
+        << "  --temperature <real>  Scale the logits. Use 0 for greedy decoding.\n"
+        << "  --top-k <uint32>      Keep the k highest-scoring tokens. Use 0 to disable it.\n"
+        << "  --min-p <real>        Filter by probability relative to the most probable token.\n"
+        << "  --top-p <real>        Keep tokens up to a cumulative probability threshold.\n"
+        << "  --repetition-penalty <real>  Adjust scores of tokens already seen. Use 1 to disable it.\n"
+        << "  --seed <uint64>       Seed random sampling for repeatable generation.\n";
 }
 
 std::optional<TokenizeArguments> parse_tokenize_arguments(std::span<const char * const> arguments) {
