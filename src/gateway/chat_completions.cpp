@@ -103,20 +103,20 @@ WebSocketEndpoint::HttpResponse ChatCompletions::reply(std::string_view body) {
         const auto completion = generate_(token_ids);
         const auto created    = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
         const Json message    = {
-            { "role",    "assistant" },
-            { "content", completion  },
+            { "role", "assistant" },
+            { "content", completion },
         };
         const Json choice = {
-            { "index",         0       },
-            { "message",       message },
-            { "finish_reason", "stop"  },
+            { "index", 0 },
+            { "message", message },
+            { "finish_reason", "stop" },
         };
         const Json response = {
-            { "id",      "chatcmpl-" + std::to_string(next_completion_id_++) },
-            { "object",  "chat.completion"                                   },
-            { "created", created.time_since_epoch().count()                  },
-            { "model",   model_id_                                           },
-            { "choices", Json::array({ choice })                             },
+            { "id", "chatcmpl-" + std::to_string(next_completion_id_++) },
+            { "object", "chat.completion" },
+            { "created", created.time_since_epoch().count() },
+            { "model", model_id_ },
+            { "choices", Json::array({ choice }) },
         };
         return { 200, response.dump() };
     } catch (const std::exception &) {

@@ -143,7 +143,7 @@ void test_tokenizer_then_checkpoint(const fs::path & cache) {
     const auto checkpoint = load_hugging_face_checkpoint(REPO_ID, cache, download);
     expect_requests(requests, { CONFIG_URL, WEIGHTS_URL });
     expect(checkpoint.snapshot_path == tokenizer.parent_path(), "The model and tokenizer revisions differ");
-    expect(checkpoint.checkpoint->config().model_type == "qwen2", "The cached model failed to load");
+    expect(checkpoint.checkpoint->model_type() == "qwen2", "The cached model failed to load");
     expect(read_file(tokenizer) == TOKENIZER_JSON, "Loading the model changed the tokenizer");
 }
 

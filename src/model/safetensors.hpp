@@ -26,6 +26,7 @@ struct TensorView {
 
 std::size_t      tensor_element_size(TensorDType dtype);
 std::string_view safetensors_dtype_name(TensorDType dtype);
+float            tensor_value(const TensorView & tensor, std::size_t index);
 
 class SafetensorsFile {
   public:

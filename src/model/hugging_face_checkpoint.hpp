@@ -22,7 +22,8 @@ struct CheckpointSnapshot {
 
 CheckpointSnapshot load_hugging_face_checkpoint(std::string_view              repo_id,
                                                 const std::filesystem::path & cache_root,
-                                                const CheckpointDownload &    download);
+                                                const CheckpointDownload &    download,
+                                                const CheckpointConfigCheck & check = {});
 
 std::filesystem::path load_hugging_face_tokenizer(std::string_view              repo_id,
                                                   const std::filesystem::path & cache_root,

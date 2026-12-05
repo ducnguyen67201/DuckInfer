@@ -30,6 +30,7 @@ add_library(duckinfer_checkpoint STATIC
     src/model/checkpoint.cpp
     src/model/checkpoint_cache.cpp
     src/model/hugging_face_checkpoint.cpp
+    src/model/llama/llama_checkpoint.cpp
     src/model/qwen2/qwen2_checkpoint.cpp
     src/model/safetensors.cpp
 )

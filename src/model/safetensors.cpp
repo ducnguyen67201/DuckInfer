@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -194,6 +196,22 @@ std::vector<TensorRange> read_ranges(const Json & header, std::size_t data_size,
     return ranges;
 }
 
+float fp16_value(std::uint32_t bits) {
+    const auto sign     = (bits & 0x8000U) << 16U;
+    const auto exponent = (bits >> 10U) & 0x1fU;
+    const auto fraction = bits & 0x3ffU;
+    if (exponent == 0) {
+        const auto value = std::ldexp(static_cast<float>(fraction), -24);
+        return sign == 0U ? value : -value;
+    }
+    if (exponent == 0x1fU) {
+        return std::bit_cast<float>(sign | 0x7f800000U | (fraction << 13U));
+    }
+
+    // The FP32 exponent bias is 127, and the FP16 bias is 15.
+    return std::bit_cast<float>(sign | ((exponent + 112U) << 23U) | (fraction << 13U));
+}
+
 }  // namespace
 
 std::size_t tensor_element_size(TensorDType dtype) {
@@ -215,6 +233,30 @@ std::string_view safetensors_dtype_name(TensorDType dtype) {
             return "F16";
         case TensorDType::FP32:
             return "F32";
+    }
+    throw std::logic_error("Unsupported tensor dtype");
+}
+
+float tensor_value(const TensorView & tensor, std::size_t index) {
+    const auto element_size = tensor_element_size(tensor.dtype);
+    if (index >= tensor.bytes.size() / element_size) {
+        throw std::out_of_range("Element index " + std::to_string(index) + " is out of range for tensor '" +
+                                tensor.name + "'");
+    }
+
+    const auto    bytes = tensor.bytes.subspan(index * element_size, element_size);
+    std::uint32_t bits  = 0;
+    for (const auto byte : std::views::reverse(bytes)) {
+        bits = (bits << 8U) | std::to_integer<std::uint32_t>(byte);
+    }
+    switch (tensor.dtype) {
+        case TensorDType::BF16:
+            // BF16 stores the upper 16 bits of the corresponding IEEE 754 float.
+            return std::bit_cast<float>(bits << 16U);
+        case TensorDType::FP16:
+            return fp16_value(bits);
+        case TensorDType::FP32:
+            return std::bit_cast<float>(bits);
     }
     throw std::logic_error("Unsupported tensor dtype");
 }

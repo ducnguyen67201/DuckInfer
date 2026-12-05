@@ -66,18 +66,10 @@ inline void write_file(const std::filesystem::path & path, std::string_view cont
 
 inline Json qwen2_config() {
     return Json{
-        { "model_type",              "qwen2"    },
-        { "torch_dtype",             "bfloat16" },
-        { "hidden_size",             1          },
-        { "intermediate_size",       1          },
-        { "num_hidden_layers",       1          },
-        { "num_attention_heads",     1          },
-        { "num_key_value_heads",     1          },
-        { "vocab_size",              3          },
-        { "max_position_embeddings", 8          },
-        { "rms_norm_eps",            1e-6       },
-        { "rope_theta",              10'000.0   },
-        { "tie_word_embeddings",     true       },
+        { "model_type", "qwen2" },    { "torch_dtype", "bfloat16" }, { "hidden_size", 1 },
+        { "intermediate_size", 1 },   { "num_hidden_layers", 1 },    { "num_attention_heads", 1 },
+        { "num_key_value_heads", 1 }, { "vocab_size", 3 },           { "max_position_embeddings", 8 },
+        { "rms_norm_eps", 1e-6 },     { "rope_theta", 10'000.0 },    { "tie_word_embeddings", true },
     };
 }
 
@@ -91,8 +83,8 @@ inline void write_qwen2_weights(const std::filesystem::path & path) {
         const auto begin = data.size();
         data += values;
         header[name] = {
-            { "shape",        shape                  },
-            { "dtype",        dtype                  },
+            { "shape", shape },
+            { "dtype", dtype },
             { "data_offsets", { begin, data.size() } },
         };
     };
