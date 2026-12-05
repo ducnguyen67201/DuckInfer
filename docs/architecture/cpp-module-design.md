@@ -34,6 +34,8 @@ The cache defaults to `~/Library/Caches/DuckInfer` on macOS, `$XDG_CACHE_HOME/du
 
 The checkpoint and tokenizer loaders share the cache module for revision lookup and snapshot publication. The same module serves `models list` and `models remove`. [`@/src/model/checkpoint_cache.hpp`](/src/model/checkpoint_cache.hpp)
 
+The model adapter passes the normalization kind and config epsilon to the CPU decoder. During construction, `build_norm()` selects the CPU kernel and prepares the scale and any bias from checkpoint tensors. The decoder calls the prepared operation wherever the architecture requires normalization. Qwen2 and Llama use RMSNorm at their attention and feed-forward inputs and before the output projection. The builder also supports LayerNorm for future model adapters. [`@/src/model/cpu/normalization.cpp`](/src/model/cpu/normalization.cpp)
+
 Host loading was verified on macOS with Qwen2.5-0.5B-Instruct in BF16 and with FP16, FP32, and mixed-dtype fixtures. [Verify checkpoint loading](/CONTRIBUTING.md#verify-checkpoint-loading)
 
 ## CPU decoder families
