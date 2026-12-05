@@ -35,7 +35,7 @@ std::optional<duckinfer::ModelRunner> prepare_model(const std::optional<std::str
     const auto checkpoint = duckinfer::cli::load_generation_checkpoint(*model, duckinfer::require_cpu_support);
 #ifdef DUCKINFER_HAS_METAL
     auto backend = std::make_unique<duckinfer::MetalBackend>();
-    return duckinfer::ModelRunner(std::move(backend), *checkpoint);
+    return duckinfer::ModelRunner::for_cpu_generation(std::move(backend), *checkpoint);
 #else
     return duckinfer::ModelRunner(*checkpoint);
 #endif
