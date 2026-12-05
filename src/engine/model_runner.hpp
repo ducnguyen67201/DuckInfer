@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string_view>
@@ -19,6 +20,9 @@ void require_cpu_support(const model::FamilyConfig & config);
 
 class ModelRunner {
   public:
+    // Called for each selected non-EOS token. Return false to end generation.
+    using TokenHandler = std::function<bool(std::uint32_t)>;
+
     ModelRunner(std::unique_ptr<ExecutionBackend> backend, const model::Checkpoint & checkpoint);
     explicit ModelRunner(const model::Checkpoint & checkpoint);
 
@@ -28,7 +32,8 @@ class ModelRunner {
     std::unique_ptr<model::DecoderRequest> start_request() const;
     std::vector<std::uint32_t>             generate(std::span<const std::uint32_t> prompt,
                                                     std::size_t                    max_new_tokens,
-                                                    const SamplingConfig &         sampling = {}) const;
+                                                    const SamplingConfig &         sampling = {},
+                                                    const TokenHandler &           on_token = {}) const;
     bool                                   is_eos_token(std::uint32_t token_id) const;
 
     bool                              has_embedding_weights() const;

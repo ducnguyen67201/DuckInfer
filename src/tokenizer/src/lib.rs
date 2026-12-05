@@ -7,7 +7,7 @@ use minijinja::syntax::SyntaxConfig;
 use minijinja::value::Serde;
 use minijinja::{Environment, ErrorKind, Value, context};
 use serde_json::Value as JsonValue;
-use tokenizers::{Result, Tokenizer};
+use tokenizers::{Result, Tokenizer, step_decode_stream};
 
 const CHAT_TEMPLATE_NAME: &str = "chat";
 const MAX_CHAT_TEMPLATE_BYTES: usize = 64 * 1024;
@@ -26,6 +26,13 @@ const SPECIAL_TOKEN_NAMES: [&str; 7] = [
 ];
 
 type ChatTemplate = Environment<'static>;
+
+#[derive(Default)]
+struct TokenizerDecodeStream {
+    ids: Vec<u32>,
+    prefix: String,
+    prefix_index: usize,
+}
 
 #[derive(Default)]
 struct ChatPrompt {
@@ -147,6 +154,58 @@ unsafe extern "C" fn duckinfer_tokenizer_decode(
         let text = tokenizer.decode(ids, false)?;
         Ok(Buffer::from_vec(text.into_bytes()))
     })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn duckinfer_tokenizer_decode_stream_open() -> *mut TokenizerDecodeStream {
+    Box::into_raw(Box::default())
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn duckinfer_tokenizer_decode_stream_push(
+    tokenizer: *const Tokenizer,
+    stream: *mut TokenizerDecodeStream,
+    id: u32,
+    error: &mut Buffer<u8>,
+) -> Buffer<u8> {
+    run(error, || {
+        let tokenizer = unsafe { tokenizer.as_ref() }.ok_or("Tokenizer is not initialized")?;
+        let stream = unsafe { stream.as_mut() }.ok_or("Tokenizer stream is closed")?;
+        let text = step_decode_stream(
+            tokenizer,
+            vec![id],
+            false,
+            &mut stream.ids,
+            &mut stream.prefix,
+            &mut stream.prefix_index,
+        )?;
+        Ok(Buffer::from_vec(text.unwrap_or_default().into_bytes()))
+    })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn duckinfer_tokenizer_decode_stream_finish(
+    tokenizer: *const Tokenizer,
+    stream: *const TokenizerDecodeStream,
+    error: &mut Buffer<u8>,
+) -> Buffer<u8> {
+    run(error, || {
+        let tokenizer = unsafe { tokenizer.as_ref() }.ok_or("Tokenizer is not initialized")?;
+        let stream = unsafe { stream.as_ref() }.ok_or("Tokenizer stream is closed")?;
+        // The tokenizer may have held back an incomplete UTF-8 sequence.
+        let decoded = tokenizer.decode(&stream.ids, false)?;
+        let remaining = decoded
+            .strip_prefix(&stream.prefix)
+            .ok_or("Tokenizer changed previously emitted text")?;
+        Ok(Buffer::from_vec(remaining.as_bytes().to_vec()))
+    })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn duckinfer_tokenizer_decode_stream_release(stream: *mut TokenizerDecodeStream) {
+    if !stream.is_null() {
+        unsafe { drop(Box::from_raw(stream)) };
+    }
 }
 
 #[unsafe(no_mangle)]

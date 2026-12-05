@@ -87,6 +87,21 @@ void test_bpe(const fs::path & fixture) {
     expect(tokenizer.encode(BYTES) == ids, "BPE encoded the NUL or UTF-8 bytes incorrectly");
     expect(tokenizer.decode(ids) == BYTES, "BPE did not reconstruct the NUL and UTF-8 bytes");
 
+    auto stream      = tokenizer.start_decode_stream();
+    auto independent = tokenizer.start_decode_stream();
+    expect(stream.push(5) == "abc", "The prefix was not emitted immediately");
+    expect(stream.push(8) == "\0"sv, "Streaming omitted the NUL byte");
+    expect(stream.push(6).empty(), "Streaming emitted an incomplete UTF-8 character");
+    expect(independent.push(1) == "b", "Decode streams shared buffered tokens");
+    expect(stream.push(7) == "\xc3\xa9", "Streaming did not join the UTF-8 bytes");
+    expect(stream.finish().empty(), "Finishing repeated bytes already emitted");
+
+    auto partial = Tokenizer(fixture).start_decode_stream();
+    expect(partial.push(0) == "a", "The stream did not retain its tokenizer");
+    expect(partial.push(6).empty(), "Streaming emitted an incomplete final byte");
+    const auto decoded = tokenizer.decode(std::array<std::uint32_t, 2>{ 0, 6 });
+    expect(partial.finish() == decoded.substr(1), "Finishing changed the incomplete UTF-8 bytes");
+
     expect(tokenizer.encode({}).empty(), "An empty prompt returned token IDs");
     expect(tokenizer.decode({}).empty(), "An empty token list returned text");
     expect_runtime_error(
@@ -106,6 +121,12 @@ void test_wordpiece(const fs::path & fixture) {
     expect(tokenizer.decode(ids) == PROMPT, "WordPiece did not reconstruct the prompt");
     expect(tokenizer.encode("missing") == std::vector<std::uint32_t>{ 0 }, "WordPiece did not use the unknown token");
     expect(tokenizer.decode(std::array<std::uint32_t, 1>{ 4 }) == "[SEP]", "The decoder skipped a special token");
+
+    auto stream = tokenizer.start_decode_stream();
+    expect(stream.push(1) == "low", "The initial WordPiece was changed");
+    expect(stream.push(2) == "er", "Streaming lost the preceding WordPiece context");
+    expect(stream.push(3) == " caf\xc3\xa9", "Streaming omitted the word boundary");
+    expect(stream.finish().empty(), "Finishing repeated the last WordPiece");
 }
 
 void test_invalid_files(const fs::path & directory) {

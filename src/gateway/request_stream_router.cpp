@@ -1,7 +1,7 @@
 #include "request_stream_router.hpp"
 
 #include "../protocol/messages.hpp"
-#include "websocket_endpoint.hpp"
+#include "gateway_endpoint.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -30,8 +30,8 @@ const std::string & ClientRequestId::value() const {
     return value_;
 }
 
-protocol::EngineRequestId RequestStreamRouter::register_request(WebSocketEndpoint::ConnectionId connection,
-                                                                const ClientRequestId &         request_id) {
+protocol::EngineRequestId RequestStreamRouter::register_request(GatewayEndpoint::ConnectionId connection,
+                                                                const ClientRequestId &       request_id) {
     const auto duplicate = std::ranges::any_of(routes_, [&](const auto & entry) {
         const auto & route = entry.second;
         return route.connection == connection && route.client_request_id == request_id;
@@ -60,7 +60,7 @@ void RequestStreamRouter::finish(const protocol::EngineRequestId & request_id) {
     routes_.erase(request_id.value());
 }
 
-std::vector<protocol::EngineRequestId> RequestStreamRouter::disconnect(WebSocketEndpoint::ConnectionId connection) {
+std::vector<protocol::EngineRequestId> RequestStreamRouter::disconnect(GatewayEndpoint::ConnectionId connection) {
     std::vector<protocol::EngineRequestId> disconnected;
     std::erase_if(routes_, [&](const auto & entry) {
         if (entry.second.connection != connection) {

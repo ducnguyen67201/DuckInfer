@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <ios>
+#include <memory>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -41,6 +42,16 @@ TokenizerBytes    duckinfer_tokenizer_decode(const TokenizerHandle * handle,
 void              duckinfer_tokenizer_release(TokenizerHandle * handle) noexcept;
 void              duckinfer_tokenizer_release_bytes(TokenizerBytes bytes) noexcept;
 void              duckinfer_tokenizer_release_ids(TokenizerIds ids) noexcept;
+
+TokenizerDecodeStreamHandle * duckinfer_tokenizer_decode_stream_open() noexcept;
+TokenizerBytes                duckinfer_tokenizer_decode_stream_push(const TokenizerHandle *       tokenizer,
+                                                                     TokenizerDecodeStreamHandle * stream,
+                                                                     std::uint32_t                 id,
+                                                                     TokenizerBytes *              error) noexcept;
+TokenizerBytes                duckinfer_tokenizer_decode_stream_finish(const TokenizerHandle *             tokenizer,
+                                                                       const TokenizerDecodeStreamHandle * stream,
+                                                                       TokenizerBytes *                    error) noexcept;
+void                          duckinfer_tokenizer_decode_stream_release(TokenizerDecodeStreamHandle * stream) noexcept;
 
 ChatTemplateHandle * duckinfer_chat_template_load(const char *     config_json,
                                                   std::size_t      size,
@@ -98,11 +109,12 @@ void check_tokenizer_error(const OwnedTokenizerBytes & error, std::string_view a
 }  // namespace
 
 Tokenizer::Tokenizer(const std::filesystem::path & tokenizer_file) {
-    const auto     filename = storage::path_to_utf8(tokenizer_file);
-    const auto     json     = read_tokenizer_file(tokenizer_file, filename);
-    TokenizerBytes error{};
-    handle_.reset(duckinfer_tokenizer_load(json.data(), json.size(), &error));
+    const auto                filename = storage::path_to_utf8(tokenizer_file);
+    const auto                json     = read_tokenizer_file(tokenizer_file, filename);
+    TokenizerBytes            error{};
+    auto *                    handle = duckinfer_tokenizer_load(json.data(), json.size(), &error);
     const OwnedTokenizerBytes load_error(error);
+    handle_.reset(handle, duckinfer_tokenizer_release);
     check_tokenizer_error(load_error, "Could not load tokenizer file '" + filename + "'");
 }
 
@@ -110,10 +122,6 @@ Tokenizer::~Tokenizer() = default;
 
 Tokenizer::Tokenizer(Tokenizer &&) noexcept             = default;
 Tokenizer & Tokenizer::operator=(Tokenizer &&) noexcept = default;
-
-void Tokenizer::ReleaseHandle::operator()(TokenizerHandle * handle) const noexcept {
-    duckinfer_tokenizer_release(handle);
-}
 
 std::vector<std::uint32_t> Tokenizer::encode(std::string_view text) const {
     TokenizerBytes          error{};
@@ -127,6 +135,41 @@ std::string Tokenizer::decode(std::span<const std::uint32_t> ids) const {
     TokenizerBytes            error{};
     const OwnedTokenizerBytes decoded(duckinfer_tokenizer_decode(handle_.get(), ids.data(), ids.size(), &error));
     check_tokenizer_error(OwnedTokenizerBytes(error), "Could not decode token IDs");
+    const auto text = decoded.view();
+    return { text.begin(), text.end() };
+}
+
+TokenizerDecodeStream Tokenizer::start_decode_stream() const {
+    return TokenizerDecodeStream(handle_);
+}
+
+TokenizerDecodeStream::TokenizerDecodeStream(std::shared_ptr<const TokenizerHandle> tokenizer) :
+    tokenizer_(std::move(tokenizer)),
+    handle_(duckinfer_tokenizer_decode_stream_open()) {}
+
+TokenizerDecodeStream::~TokenizerDecodeStream() = default;
+
+TokenizerDecodeStream::TokenizerDecodeStream(TokenizerDecodeStream &&) noexcept             = default;
+TokenizerDecodeStream & TokenizerDecodeStream::operator=(TokenizerDecodeStream &&) noexcept = default;
+
+void TokenizerDecodeStream::ReleaseHandle::operator()(TokenizerDecodeStreamHandle * handle) const noexcept {
+    duckinfer_tokenizer_decode_stream_release(handle);
+}
+
+std::string TokenizerDecodeStream::push(std::uint32_t id) {
+    TokenizerBytes            error{};
+    const OwnedTokenizerBytes decoded(
+        duckinfer_tokenizer_decode_stream_push(tokenizer_.get(), handle_.get(), id, &error));
+    check_tokenizer_error(OwnedTokenizerBytes(error), "Could not decode streamed token ID");
+    const auto text = decoded.view();
+    return { text.begin(), text.end() };
+}
+
+std::string TokenizerDecodeStream::finish() {
+    const auto                handle = std::move(handle_);
+    TokenizerBytes            error{};
+    const OwnedTokenizerBytes decoded(duckinfer_tokenizer_decode_stream_finish(tokenizer_.get(), handle.get(), &error));
+    check_tokenizer_error(OwnedTokenizerBytes(error), "Could not finish token decoding");
     const auto text = decoded.view();
     return { text.begin(), text.end() };
 }

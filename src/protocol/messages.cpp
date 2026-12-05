@@ -75,6 +75,12 @@ void check_generation_budget(std::uint32_t max_new_tokens) {
     }
 }
 
+void check_generation_sequence(std::uint32_t sequence) {
+    if (sequence == 0 || sequence > MAX_GENERATION_TOKENS) {
+        throw std::invalid_argument("Generated token IPC sequence is outside the generation token limit");
+    }
+}
+
 void check_token_count(std::size_t count, std::size_t max_count) {
     if (count == 0 || count > max_count) {
         throw std::invalid_argument("Invalid IPC token_ids count");
@@ -137,6 +143,24 @@ std::string dump_generation_message(const Json & message) {
     return payload;
 }
 
+template <typename Result> Result read_generation_result(const Json & message, std::string_view type) {
+    if (type == "generated") {
+        return Generated{
+            .request_id  = read_request_id(message),
+            .token_ids   = read_token_ids(message, MAX_GENERATION_TOKENS),
+            .reached_eos = read_bool(message, "reached_eos"),
+        };
+    }
+    if (type == "generation_failure") {
+        return GenerationFailure{
+            .request_id      = read_request_id(message),
+            .invalid_request = read_bool(message, "invalid_request"),
+            .message         = read_string(message, "message"),
+        };
+    }
+    throw std::invalid_argument("Unexpected IPC generation reply type");
+}
+
 }  // namespace
 
 EngineRequestId::EngineRequestId(std::string value) : value_(std::move(value)) {
@@ -165,6 +189,9 @@ std::string encode(const Generate & generate) {
     if (!sampling.empty()) {
         message["sampling"] = std::move(sampling);
     }
+    if (generate.stream) {
+        message["stream"] = true;
+    }
     return dump_generation_message(message);
 }
 
@@ -186,6 +213,14 @@ std::string encode(const Generated & generated) {
     auto message           = make_message("generated", generated.request_id);
     message["token_ids"]   = generated.token_ids;
     message["reached_eos"] = generated.reached_eos;
+    return dump_generation_message(message);
+}
+
+std::string encode(const GeneratedToken & token) {
+    check_generation_sequence(token.seq);
+    auto message        = make_message("generated_token", token.request_id);
+    message["seq"]      = token.seq;
+    message["token_id"] = token.token_id;
     return dump_generation_message(message);
 }
 
@@ -219,6 +254,7 @@ Request decode_request(std::string_view payload) {
             .token_ids      = read_token_ids(message, MAX_MESSAGE_BYTES),
             .max_new_tokens = max_new_tokens,
             .sampling       = sampling == message.end() ? SamplingConfig{} : sampling_json::parse(*sampling),
+            .stream         = message.contains("stream") && read_bool(message, "stream"),
         };
     }
     throw std::invalid_argument("Expected a Submit or Generate IPC message");
@@ -241,23 +277,23 @@ Event decode_event(std::string_view payload) {
 }
 
 GenerationResult decode_generation_result(std::string_view payload) {
+    const auto message = parse_message(payload);
+    return read_generation_result<GenerationResult>(message, read_string(message, "type"));
+}
+
+GenerationUpdate decode_generation_update(std::string_view payload) {
     const auto   message = parse_message(payload);
     const auto & type    = read_string(message, "type");
-    if (type == "generated") {
-        return Generated{
-            .request_id  = read_request_id(message),
-            .token_ids   = read_token_ids(message, MAX_GENERATION_TOKENS),
-            .reached_eos = read_bool(message, "reached_eos"),
+    if (type == "generated_token") {
+        const auto sequence = read_uint32(required_field(message, "seq"), "seq");
+        check_generation_sequence(sequence);
+        return GeneratedToken{
+            .request_id = read_request_id(message),
+            .seq        = sequence,
+            .token_id   = read_uint32(required_field(message, "token_id"), "token_id"),
         };
     }
-    if (type == "generation_failure") {
-        return GenerationFailure{
-            .request_id      = read_request_id(message),
-            .invalid_request = read_bool(message, "invalid_request"),
-            .message         = read_string(message, "message"),
-        };
-    }
-    throw std::invalid_argument("Expected a Generated or GenerationFailure IPC message");
+    return read_generation_result<GenerationUpdate>(message, type);
 }
 
 }  // namespace duckinfer::protocol

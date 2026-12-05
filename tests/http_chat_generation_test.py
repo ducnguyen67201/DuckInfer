@@ -1,6 +1,7 @@
 """Compare CLI and HTTP generation and verify prepared weight lifetime."""
 
 from functools import partial
+from http import HTTPStatus
 import json
 from pathlib import Path
 import subprocess
@@ -29,14 +30,14 @@ def check_parity(binary, port, model):
     for flags, options, tokens, text, reason in cases:
         assert cli_generate(binary, model, flags) == tokens
         status, reply = complete(port, model, "Hello", 1, seed=2, **options)
-        assert status == 200, reply
+        assert status == HTTPStatus.OK, reply
         choice, = reply["choices"]
         assert choice["message"]["content"] == text, reply
         assert choice["finish_reason"] == reason, reply
 
     (model / "model.safetensors").rename(model / "original-weights.safetensors")
     status, reply = complete(port, model, "Hello", 1, temperature=0)
-    assert status == 200, reply
+    assert status == HTTPStatus.OK, reply
     choice, = reply["choices"]
     assert choice["message"]["content"] == "Hello", reply
 

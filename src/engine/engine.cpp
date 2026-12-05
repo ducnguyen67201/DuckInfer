@@ -63,18 +63,22 @@ bool send_message(zmq::socket_t & socket, const zmq::message_t & routing_identit
     return zmq::send_multipart(socket, frames).has_value();
 }
 
-protocol::GenerationResult generate(const ModelRunner * runner, const protocol::Generate & request) {
+protocol::GenerationResult generate(const ModelRunner *               runner,
+                                    const protocol::Generate &        request,
+                                    const ModelRunner::TokenHandler & on_token) {
     if (runner == nullptr) {
         return protocol::GenerationFailure{ request.request_id, false, "The engine has no loaded model" };
     }
     try {
-        auto       tokens      = runner->generate(request.token_ids, request.max_new_tokens, request.sampling);
+        auto       tokens = runner->generate(request.token_ids, request.max_new_tokens, request.sampling, on_token);
         const bool reached_eos = runner->is_eos_token(tokens.back());
         return protocol::Generated{ request.request_id, std::move(tokens), reached_eos };
     } catch (const std::invalid_argument & error) {
         return protocol::GenerationFailure{ request.request_id, true, error.what() };
     } catch (const std::out_of_range & error) {
         return protocol::GenerationFailure{ request.request_id, true, error.what() };
+    } catch (const zmq::error_t &) {
+        throw;
     } catch (const std::exception & error) {
         const Palette diagnostics(stderr);
         std::cerr << diagnostics.apply(Style::Error, "Model generation failed:") << ' ' << error.what() << '\n';
@@ -86,7 +90,22 @@ void reply_to_generation(zmq::socket_t &            socket,
                          const zmq::message_t &     routing_identity,
                          const ModelRunner *        model_runner,
                          const protocol::Generate & request) {
-    const auto result  = generate(model_runner, request);
+    ModelRunner::TokenHandler on_token;
+    std::uint32_t             sequence  = 0;
+    bool                      delivered = true;
+    if (request.stream) {
+        on_token = [&](std::uint32_t token_id) {
+            const protocol::GeneratedToken token{ request.request_id, ++sequence, token_id };
+            delivered = send_message(socket, routing_identity, protocol::encode(token));
+            return delivered;
+        };
+    }
+    const auto result = generate(model_runner, request, on_token);
+    if (!delivered) {
+        const Palette diagnostics(stderr);
+        std::cerr << diagnostics.apply(Style::Warning, "Timed out streaming a generated token") << '\n';
+        return;
+    }
     const auto payload = std::visit(
         [](const auto & response) {
             return protocol::encode(response);

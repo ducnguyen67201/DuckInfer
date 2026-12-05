@@ -39,8 +39,8 @@
     {
       "id": "ws",
       "type": "frontend",
-      "label": "WebSocketEndpoint",
-      "sublabel": "Validate and encode JSON",
+      "label": "GatewayEndpoint",
+      "sublabel": "HTTP and WebSocket",
       "pos": [
         305,
         369
@@ -390,7 +390,7 @@
       "title": "Startup and connection ownership",
       "items": [
         "serve resolves a local or pinned model revision. It opens /generate after the engine warms up and reports its usable KV capacity.",
-        "WebSocketEndpoint parses and validates client JSON, then encodes responses with one bounded writer per connection."
+        "GatewayEndpoint accepts client HTTP and WebSocket connections. The gateway validates request JSON, and the endpoint queues writes per connection."
       ]
     },
     {

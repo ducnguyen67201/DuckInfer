@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <deque>
 #include <exception>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -26,15 +27,21 @@ constexpr std::size_t MAX_QUEUED_REQUESTS = 64;
 constexpr auto        REQUEST_TIMEOUT     = std::chrono::seconds{ 2 };
 constexpr auto        GENERATION_TIMEOUT  = std::chrono::seconds{ 120 };
 
-protocol::GenerationResult generate_result(EngineClient &             client,
-                                           const protocol::Generate & request,
-                                           std::chrono::milliseconds  remaining,
-                                           const std::atomic_bool &   stopping) {
+bool is_cancelled(const std::shared_ptr<const std::atomic_bool> & cancelled) {
+    return cancelled && cancelled->load();
+}
+
+protocol::GenerationResult generate_result(EngineClient &                     client,
+                                           const protocol::Generate &         request,
+                                           std::chrono::milliseconds          remaining,
+                                           const std::atomic_bool &           stopping,
+                                           const EngineWorker::TokenHandler & on_token,
+                                           const std::atomic_bool *           cancelled) {
     try {
         if (remaining.count() <= 0) {
             throw std::runtime_error("Timed out waiting for the engine");
         }
-        return client.generate(request, remaining, &stopping);
+        return client.generate(request, remaining, &stopping, on_token, cancelled);
     } catch (const std::exception & error) {
         return protocol::GenerationFailure{ request.request_id, false, error.what() };
     }
@@ -62,15 +69,22 @@ bool EngineWorker::enqueue_request(protocol::Submit request) {
     return enqueue(PendingRequest{ std::move(request), Clock::now() + REQUEST_TIMEOUT });
 }
 
-bool EngineWorker::enqueue_generation(protocol::Generate request, GenerationHandler deliver) {
+bool EngineWorker::enqueue_generation(protocol::Generate                      request,
+                                      GenerationHandler                       deliver,
+                                      TokenHandler                            on_token,
+                                      std::shared_ptr<const std::atomic_bool> cancelled) {
     return enqueue(PendingRequest{
-        PendingGeneration{ std::move(request), std::move(deliver) },
+        PendingGeneration{ std::move(request), std::move(deliver), std::move(on_token), std::move(cancelled) },
         Clock::now() + GENERATION_TIMEOUT,
     });
 }
 
 bool EngineWorker::enqueue(PendingRequest request) {
     const std::lock_guard lock(mutex_);
+    std::erase_if(requests_, [](const PendingRequest & pending) {
+        const auto * generation = std::get_if<PendingGeneration>(&pending.request);
+        return generation != nullptr && is_cancelled(generation->cancelled);
+    });
     if (stopping_.load() || requests_.size() >= MAX_QUEUED_REQUESTS) {
         return false;
     }
@@ -109,8 +123,12 @@ void EngineWorker::process_requests(std::string endpoint) {
     while (auto pending = wait_for_next_request()) {
         const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(pending->deadline - Clock::now());
         if (const auto * generation = std::get_if<PendingGeneration>(&pending->request)) {
-            auto result = generate_result(client, generation->request, remaining, stopping_);
-            if (!stopping_.load()) {
+            if (is_cancelled(generation->cancelled)) {
+                continue;
+            }
+            auto result = generate_result(client, generation->request, remaining, stopping_, generation->on_token,
+                                          generation->cancelled.get());
+            if (!stopping_.load() && !is_cancelled(generation->cancelled)) {
                 generation->deliver(std::move(result));
             }
             continue;
