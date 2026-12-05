@@ -75,13 +75,34 @@ The first run fetches the config and single SafeTensors weights file from Huggin
 
 ### Generate tokens on CPU
 
-Pass a checkpoint and a list of token IDs to the native generator.
-
 ```sh
-./build/duckinfer generate-tokens --model Qwen/Qwen2.5-0.5B-Instruct 3 9707
+./build/duckinfer generate-tokens --model Qwen/Qwen2.5-0.5B-Instruct 3 9707 --temperature 0 --repetition-penalty 1
 ```
 
-The optional `--model` prefix also accepts a local checkpoint directory.
+Pass a model ID or local checkpoint directory with `--model`, followed by the maximum number of new tokens and the prompt token IDs. The positional form `generate-tokens <model> <max-new-tokens> <token-id> ...` is also supported.
+
+The example prints `{"token_ids":[271,40,1079]}` for the pinned Qwen2.5-0.5B-Instruct checkpoint.
+
+### Token sampling
+
+DuckInfer starts with greedy decoding, applies the checkpoint’s optional `generation_config.json` sampling settings, then applies the flags or HTTP fields you supply. Local checkpoints read the file beside `config.json`. Hugging Face checkpoints use the same pinned revision for the settings and weights. A missing preset leaves the engine defaults in place.
+
+A positive `temperature` enables random sampling, and `temperature: 0` selects the highest-scoring token. An active filter without a temperature uses `1.0`. DuckInfer inherits a model’s temperature and filters when its preset sets `do_sample` to `true`, and applies the model’s repetition penalty in either mode.
+
+| HTTP field | CLI option | Effect |
+| --- | --- | --- |
+| `temperature` | `--temperature` | Scale the scores before sampling. Higher values flatten the distribution. |
+| `top_k` | `--top-k` | Keep at most this many highest-scoring tokens. Zero disables the filter. |
+| `min_p` | `--min-p` | Keep tokens whose probability is at least this fraction of the leading token’s probability. Zero disables the filter. |
+| `top_p` | `--top-p` | Keep the smallest high-probability set that reaches this cumulative probability. One disables the filter. |
+| `repetition_penalty` | `--repetition-penalty` | Adjust the scores of tokens already present in the prompt or output. Values above one penalize repetition. One disables it. |
+| `seed` | `--seed` | Repeat the random draw sequence for the same prompt and settings on the same build. |
+
+The sampler applies repetition penalty before greedy selection or temperature, top-k, min-p, and top-p. Each request owns its token history and random state. Use `--temperature 0 --repetition-penalty 1` for the unpenalized greedy baseline. [Sampling design](/docs/architecture/cpp-module-design.md#token-selection)
+
+```sh
+./build/duckinfer generate-tokens --model Qwen/Qwen2.5-0.5B-Instruct 8 9707 --seed 42
+```
 
 ### Inspect tokenization
 
