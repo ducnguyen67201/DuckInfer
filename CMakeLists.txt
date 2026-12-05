@@ -127,6 +127,7 @@ add_executable(duckinfer
     src/cli/arguments.cpp
     src/cli/checkpoint_download_progress.cpp
     src/cli/checkpoint_source.cpp
+    src/cli/generate_tokens.cpp
     src/cli/inspect_checkpoint.cpp
     src/cli/models.cpp
     src/cli/progress_bar.cpp
@@ -165,6 +166,15 @@ target_compile_features(duckinfer PRIVATE cxx_std_20)
 
 include(CTest)
 if(BUILD_TESTING)
+    find_package(Python3 QUIET COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME generate_tokens_cli
+            COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/generate_tokens_cli_test.py"
+                "$<TARGET_FILE:duckinfer>" "$<TARGET_FILE:duckinfer_native_cpu_decoder_test>"
+        )
+        set_tests_properties(generate_tokens_cli PROPERTIES LABELS integration)
+    endif()
+
     add_executable(duckinfer_cli_arguments_test
         tests/cli_arguments_test.cpp
         src/cli/arguments.cpp

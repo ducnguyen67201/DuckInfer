@@ -1,5 +1,6 @@
 #include "cli/arguments.hpp"
 #include "cli/checkpoint_source.hpp"
+#include "cli/generate_tokens.hpp"
 #include "cli/inspect_checkpoint.hpp"
 #include "cli/models.hpp"
 #include "cli/tokenize.hpp"
@@ -89,6 +90,10 @@ int main(int argc, char ** argv) {
         }
         if (first_argument == "inspect-checkpoint" && args.size() == 3) {
             duckinfer::cli::inspect_checkpoint(args[2], std::cout);
+            return EXIT_SUCCESS;
+        }
+        if (first_argument == "generate-tokens") {
+            duckinfer::cli::generate_tokens(args.subspan(2), std::cout);
             return EXIT_SUCCESS;
         }
         if (first_argument == "tokenize") {

@@ -13,6 +13,15 @@
 
 namespace duckinfer::cli {
 
+inline constexpr std::string_view MODEL_OPTION = "--model";
+inline constexpr auto             GENERATE_TOKENS_USAGE =
+    "duckinfer generate-tokens --model <directory | owner/model> <max-new-tokens> <token-id> "
+    "[token-id ...]";
+
+constexpr bool is_option_value(std::string_view value) {
+    return !value.empty() && !value.starts_with("--");
+}
+
 struct ServeArguments {
     std::uint16_t              port;
     std::optional<std::string> model;

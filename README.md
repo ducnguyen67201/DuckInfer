@@ -73,6 +73,16 @@ With `serve --model`, send the model name and text messages to `POST /v1/chat/co
 
 The first run fetches the config and single SafeTensors weights file from Hugging Face. Download progress and the final cache path go to stderr. The inspection JSON goes to stdout. Later runs reuse the cached revision offline. You can also pass a local checkpoint directory. [Cache location and supported checkpoints](/docs/architecture/cpp-module-design.md#model-checkpoints)
 
+### Generate tokens on CPU
+
+Pass a checkpoint and a list of token IDs to the native generator.
+
+```sh
+./build/duckinfer generate-tokens --model Qwen/Qwen2.5-0.5B-Instruct 3 9707
+```
+
+The optional `--model` prefix also accepts a local checkpoint directory.
+
 ### Inspect tokenization
 
 ```sh
