@@ -7,6 +7,7 @@
 #include "engine_worker.hpp"
 #include "log_color.hpp"
 #include "request_stream_router.hpp"
+#include "sampling/sampling_config.hpp"
 #include "websocket_endpoint.hpp"
 
 #include <boost/asio/io_context.hpp>
@@ -26,6 +27,7 @@
 #include <string_view>
 #include <utility>
 #include <variant>
+#include <vector>
 
 namespace duckinfer {
 namespace {
@@ -87,11 +89,18 @@ class GatewayServer {
             port,
             [this](ConnectionId connection, std::string_view payload) { accept_request(connection, payload); },
             [this](ConnectionId connection) { engine_worker_.discard(routes_.disconnect(connection)); },
-            [&chat_completions](std::string_view body) {
-                if (chat_completions.has_value()) {
-                    return chat_completions->reply(body);
+            [this, &chat_completions](std::string_view body, WebSocketEndpoint::HttpReply respond) {
+                if (!chat_completions.has_value()) {
+                    respond(ChatCompletions::unavailable());
+                    return;
                 }
-                return ChatCompletions::unavailable();
+                chat_completions->reply(
+                    body,
+                    [this](std::vector<std::uint32_t> token_ids, std::uint32_t max_new_tokens, SamplingConfig sampling,
+                           EngineWorker::GenerationHandler deliver) {
+                        return enqueue_chat(std::move(token_ids), max_new_tokens, sampling, std::move(deliver));
+                    },
+                    std::move(respond));
             }),
         signals_(io_, SIGINT, SIGTERM),
         engine_worker_(
@@ -125,6 +134,24 @@ class GatewayServer {
     }
 
   private:
+    bool enqueue_chat(std::vector<std::uint32_t>      token_ids,
+                      std::uint32_t                   max_new_tokens,
+                      const SamplingConfig &          sampling,
+                      EngineWorker::GenerationHandler deliver) {
+        auto request = protocol::Generate{
+            protocol::EngineRequestId{ "chat-" + std::to_string(next_chat_id_++) },
+            std::move(token_ids),
+            max_new_tokens,
+            sampling,
+        };
+        return engine_worker_.enqueue_generation(
+            std::move(request), [this, deliver = std::move(deliver)](protocol::GenerationResult result) mutable {
+                boost::asio::post(io_, [deliver = std::move(deliver), result = std::move(result)]() mutable {
+                    deliver(std::move(result));
+                });
+            });
+    }
+
     void accept_request(ConnectionId connection, std::string_view payload) {
         try {
             auto       request   = decode_request(payload);
@@ -176,6 +203,7 @@ class GatewayServer {
     RequestStreamRouter     routes_;
     WebSocketEndpoint       websocket_;
     boost::asio::signal_set signals_;
+    std::uint64_t           next_chat_id_ = 1;
     EngineWorker            engine_worker_;
 };
 

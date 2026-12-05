@@ -81,6 +81,13 @@ ModelRunner::ModelRunner(const model::Checkpoint & checkpoint) :
     decoder_(make_cpu_decoder(checkpoint)),
     model_sampling_defaults_(checkpoint.generation_defaults()) {}
 
+ModelRunner ModelRunner::for_cpu_generation(std::unique_ptr<ExecutionBackend> embedding_backend,
+                                            const model::Checkpoint &         checkpoint) {
+    ModelRunner runner(std::move(embedding_backend), checkpoint);
+    runner.decoder_ = make_cpu_decoder(checkpoint);
+    return runner;
+}
+
 const model::DecoderModel & ModelRunner::decoder() const {
     if (!decoder_) {
         throw std::logic_error("This model runner has no CPU decoder");

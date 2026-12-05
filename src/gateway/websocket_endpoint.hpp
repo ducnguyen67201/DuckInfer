@@ -23,7 +23,9 @@ class WebSocketEndpoint {
     using ConnectionId      = std::uint64_t;
     using MessageHandler    = std::function<void(ConnectionId, std::string_view)>;
     using DisconnectHandler = std::function<void(ConnectionId)>;
-    using ChatHandler       = std::function<HttpResponse(std::string_view)>;
+    using HttpReply         = std::function<void(HttpResponse)>;
+    // Invoke the reply on the endpoint's I/O thread.
+    using ChatHandler       = std::function<void(std::string_view, HttpReply)>;
 
     WebSocketEndpoint(boost::asio::io_context & io,
                       std::uint16_t             port,

@@ -1,0 +1,138 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "DuckInfer HTTP chat generation",
+    "subtitle": "Single-response native CPU generation across the existing gateway and engine processes",
+    "output": "http-chat-generation.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/ducnguyen67201/DuckInfer.git",
+      "revision": "fe0e3775fea371d4df845879204d992965de06ae",
+      "provider": "github"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "client",
+      "type": "external",
+      "label": "HTTP client",
+      "sublabel": "POST /v1/chat/completions",
+      "sources": [
+        {
+          "path": "src/gateway/websocket_endpoint.cpp",
+          "line": 67,
+          "end_line": 80,
+          "label": "Path dispatch"
+        }
+      ]
+    },
+    {
+      "id": "encode",
+      "type": "backend",
+      "label": "Chat request",
+      "sublabel": "Gateway · template and tokenize",
+      "tag": "Existing",
+      "sources": [
+        {
+          "path": "src/gateway/chat_completions.cpp",
+          "line": 89,
+          "end_line": 103,
+          "label": "Existing prompt encoding"
+        }
+      ]
+    },
+    {
+      "id": "runner",
+      "type": "backend",
+      "label": "ModelRunner",
+      "sublabel": "Engine child · native CPU generation",
+      "tag": "CPU implemented",
+      "explanation": "Use the same token-generation function as the CLI. Keep one prepared decoder per engine and start a fresh request with its own KV cache.",
+      "sources": [
+        {
+          "path": "src/engine/engine.cpp",
+          "line": 116,
+          "end_line": 124,
+          "label": "Existing supervised engine"
+        },
+        {
+          "path": "src/engine/model_runner.cpp",
+          "line": 14,
+          "end_line": 26,
+          "label": "Existing engine runner"
+        }
+      ]
+    },
+    {
+      "id": "snapshot",
+      "type": "database",
+      "label": "Pinned checkpoint",
+      "sublabel": "Prepared once at startup",
+      "sources": [
+        {
+          "path": "src/main.cpp",
+          "line": 33,
+          "end_line": 51,
+          "label": "Existing model startup"
+        }
+      ]
+    },
+    {
+      "id": "decode",
+      "type": "backend",
+      "label": "Chat response",
+      "sublabel": "Gateway · decode IDs and reply",
+      "tag": "HTTP implemented",
+      "sources": [
+        {
+          "path": "src/gateway/chat_completions.cpp",
+          "line": 104,
+          "end_line": 121,
+          "label": "Existing HTTP response envelope"
+        }
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "request",
+      "from": "client",
+      "to": "encode",
+      "label": "Messages"
+    },
+    {
+      "id": "prompt",
+      "from": "encode",
+      "to": "runner",
+      "label": "Prompt IDs · loopback ZMQ",
+      "variant": "emphasis"
+    },
+    {
+      "id": "load",
+      "from": "snapshot",
+      "to": "runner",
+      "label": "Model weights"
+    },
+    {
+      "id": "reply",
+      "from": "runner",
+      "to": "decode",
+      "label": "Generated IDs · loopback ZMQ",
+      "variant": "emphasis"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Request execution",
+      "items": [
+        "The gateway worker waits for engine generation. The gateway I/O thread handles other connections.",
+        "The HTTP response includes the decoded assistant text and finish reason."
+      ]
+    }
+  ]
+}

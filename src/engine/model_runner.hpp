@@ -22,6 +22,9 @@ class ModelRunner {
     ModelRunner(std::unique_ptr<ExecutionBackend> backend, const model::Checkpoint & checkpoint);
     explicit ModelRunner(const model::Checkpoint & checkpoint);
 
+    static ModelRunner for_cpu_generation(std::unique_ptr<ExecutionBackend> embedding_backend,
+                                          const model::Checkpoint &         checkpoint);
+
     std::unique_ptr<model::DecoderRequest> start_request() const;
     std::vector<std::uint32_t>             generate(std::span<const std::uint32_t> prompt,
                                                     std::size_t                    max_new_tokens,

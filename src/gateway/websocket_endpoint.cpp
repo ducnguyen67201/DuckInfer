@@ -226,14 +226,15 @@ class WebSocketEndpoint::Impl::Session : public std::enable_shared_from_this<Ses
             return;
         }
 
-        HttpResponse response{};
         try {
-            response = endpoint->on_chat_(request_.get().body());
+            endpoint->on_chat_(request_.get().body(), [session = weak_from_this()](HttpResponse response) {
+                if (const auto self = session.lock()) {
+                    self->write_http_response(response.status, std::move(response.body));
+                }
+            });
         } catch (const std::exception &) {
             reject_request(http::status::internal_server_error, "Could not process chat completion");
-            return;
         }
-        write_http_response(response.status, std::move(response.body));
     }
 
     bool check_http_read(error_code error) {
@@ -301,6 +302,10 @@ class WebSocketEndpoint::Impl::Session : public std::enable_shared_from_this<Ses
     }
 
     void write_http_response(unsigned int status, std::string body) {
+        if (stopped_ || http_response_started_) {
+            return;
+        }
+        http_response_started_ = true;
         response_.result(status);
         response_.version(request_.get().version());
         response_.keep_alive(false);
@@ -313,7 +318,9 @@ class WebSocketEndpoint::Impl::Session : public std::enable_shared_from_this<Ses
         if (request_.get().method() == http::verb::head) {
             response_.body().clear();
         }
-        http::async_write(stream_.next_layer(), response_, [self = shared_from_this()](error_code error, std::size_t) {
+        auto & transport = stream_.next_layer();
+        transport.expires_after(HTTP_REQUEST_TIMEOUT);
+        http::async_write(transport, response_, [self = shared_from_this()](error_code error, std::size_t) {
             if (!error) {
                 self->log_http_response();
             }
@@ -406,9 +413,10 @@ class WebSocketEndpoint::Impl::Session : public std::enable_shared_from_this<Ses
     std::size_t                                 outbound_bytes_ = 0;
     ConnectionId                                connection_;
     std::weak_ptr<Impl>                         endpoint_;
-    bool                                        websocket_upgraded_ = false;
-    bool                                        ready_              = false;
-    bool                                        stopped_            = false;
+    bool                                        http_response_started_ = false;
+    bool                                        websocket_upgraded_    = false;
+    bool                                        ready_                 = false;
+    bool                                        stopped_               = false;
 };
 
 WebSocketEndpoint::Impl::Impl(net::io_context & io,
