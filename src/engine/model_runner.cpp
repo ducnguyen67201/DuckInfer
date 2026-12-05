@@ -63,8 +63,8 @@ void require_cpu_support(const model::FamilyConfig & config) {
 }
 
 ModelRunner::ModelRunner(std::unique_ptr<ExecutionBackend> backend, const model::Checkpoint & checkpoint) :
-    ModelRunner(checkpoint) {
-    backend_ = std::move(backend);
+    backend_(std::move(backend)),
+    model_sampling_defaults_(checkpoint.generation_defaults()) {
     if (!backend_) {
         throw std::invalid_argument("A model runner needs an execution backend");
     }

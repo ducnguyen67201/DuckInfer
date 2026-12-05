@@ -1,3 +1,4 @@
+#include "backend/execution_backend.hpp"
 #include "checkpoint_fixture.hpp"
 #include "engine/model_runner.hpp"
 #include "model/checkpoint.hpp"
@@ -7,7 +8,9 @@
 #include "model/llama/llama_model.hpp"
 #include "model/qwen2/qwen2_config.hpp"
 #include "model/qwen2/qwen2_model.hpp"
+#include "model/safetensors.hpp"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
@@ -148,14 +151,18 @@ void test_prefill_and_decode(Family family) {
     expect_logits(request->forward(next_token), expected);
 }
 
-void test_llama_preflight() {
-    const duckinfer::test::TemporaryDirectory directory;
-    auto                                      config = decoder_config(Family::Llama);
-    config["rope_scaling"]                           = {
+Json scaled_llama_config() {
+    auto config            = decoder_config(Family::Llama);
+    config["rope_scaling"] = {
         { "type", "linear" },
         { "factor", 2.0 },
     };
-    duckinfer::test::write_file(directory.path() / "config.json", config.dump());
+    return config;
+}
+
+void test_llama_preflight() {
+    const duckinfer::test::TemporaryDirectory directory;
+    duckinfer::test::write_file(directory.path() / "config.json", scaled_llama_config().dump());
 
     try {
         const duckinfer::model::Checkpoint checkpoint(
@@ -168,6 +175,58 @@ void test_llama_preflight() {
         return;
     }
     throw std::runtime_error("Scaled Llama RoPE passed CPU preflight");
+}
+
+class PreparedEmbedding final : public duckinfer::BackendTensor {
+  public:
+    explicit PreparedEmbedding(const duckinfer::model::TensorView & source) : BackendTensor(source) {}
+};
+
+class EmbeddingBackend final : public duckinfer::ExecutionBackend {
+  public:
+    std::unique_ptr<duckinfer::BackendTensor> prepare_tensor(
+        const duckinfer::model::TensorView & tensor) const override {
+        expect(!prepared_, "Backend tried to prepare more than one tensor");
+        expect(tensor.name == duckinfer::ModelRunner::EMBEDDING_WEIGHT_NAME, "Backend prepared a non-embedding tensor");
+        prepared_ = true;
+        return std::make_unique<PreparedEmbedding>(tensor);
+    }
+
+    std::vector<std::byte> read_back(const duckinfer::BackendTensor &) const override {
+        throw std::logic_error("Backend startup should not read back the embedding");
+    }
+
+  private:
+    mutable bool prepared_ = false;
+};
+
+void expect_embedding_only_runner(const std::filesystem::path & directory) {
+    const duckinfer::ModelRunner runner(std::make_unique<EmbeddingBackend>(), duckinfer::model::Checkpoint(directory));
+    expect(runner.has_embedding_weights(), "Backend did not prepare the embedding");
+    const auto &                         embedding = runner.embedding_weights();
+    constexpr std::array<std::size_t, 2> SHAPE{ 3, 2 };
+    expect(std::ranges::equal(embedding.shape(), SHAPE) && embedding.dtype() == duckinfer::model::TensorDType::FP32 &&
+               embedding.byte_size() == 24,
+           "Backend prepared an unexpected embedding tensor");
+
+    try {
+        static_cast<void>(runner.start_request());
+    } catch (const std::logic_error & error) {
+        expect(std::string_view(error.what()) == "This model runner has no CPU decoder",
+               "Unexpected backend-only runner error");
+        return;
+    }
+    throw std::runtime_error("Backend startup created a CPU decoder");
+}
+
+void test_backend_embedding_without_cpu_decoder() {
+    const duckinfer::test::TemporaryDirectory directory;
+    write_checkpoint(directory.path(), Family::Llama);
+    // The CPU decoder rejects the scaled variant. The regular variant also needs only embedding preparation.
+    for (const auto & config : { scaled_llama_config(), decoder_config(Family::Llama) }) {
+        duckinfer::test::write_file(directory.path() / "config.json", config.dump());
+        expect_embedding_only_runner(directory.path());
+    }
 }
 
 void test_runner_generation(Family family) {
@@ -218,6 +277,7 @@ int main(int argc, char ** argv) {
         test_runner_generation(Family::Qwen2);
         test_runner_generation(Family::Llama);
         test_llama_preflight();
+        test_backend_embedding_without_cpu_decoder();
         test_llama_missing_output_head();
     } catch (const std::exception & error) {
         std::cerr << error.what() << '\n';
