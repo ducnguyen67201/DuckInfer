@@ -18,6 +18,6 @@ The [CSS tokens](/ui/design-tokens.css) are the source of truth. Keep the [JSON 
 
 Start the [browser chat server](/README.md#browser-chat) to preview the [chat page](/ui/browser_chat.html) with model output. Starter prompts fill the draft so it can be edited before sending.
 
-After submission, the status reads **Waiting for reply**. The first text delta switches it to **Receiving reply**, and the stream appends text to the assistant message as it arrives. Send is available again when generation finishes. Failed requests show an error near the composer and restore the draft for retry. The live status region announces state changes without announcing every text delta.
+After submission, the status reads **Waiting for reply**. The first text delta switches it to **Receiving reply**, and the stream appends text to the assistant message as it arrives. The browser requests up to 128 tokens per reply and shows **Token limit reached** when the API stops at that budget. Send is available again when generation finishes. Failed requests show an error near the composer and restore the draft for retry. The live status region announces state changes without announcing every text delta.
 
 The [UI server](/ui/serve.py) serves the page and its local stylesheets. The [mascot artwork](/ui/duck-mascot.css) is a WebP cutout derived from the [repository banner](/docs/assets/duckinfer-banner.png). The page uses system fonts and loads no external assets.

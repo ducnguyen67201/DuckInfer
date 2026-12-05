@@ -215,7 +215,9 @@ button.new-chat {
   background: currentColor;
 }
 
-.status[data-state="waiting"], .status[data-state="streaming"] { color: var(--color-streaming); }
+.status[data-state="waiting"],
+.status[data-state="streaming"],
+.status[data-state="limited"] { color: var(--color-streaming); }
 .status[data-state="complete"] { color: var(--color-success); }
 .status[data-state="error"] { color: var(--color-error); }
 
