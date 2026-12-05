@@ -3,6 +3,7 @@
 
 #include "transport/http_message.hpp"
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -18,12 +19,19 @@ namespace duckinfer {
 // Serves WebSocket /generate and HTTP /v1/chat/completions on one listener.
 class GatewayEndpoint {
   public:
+    struct HttpStream {
+        std::function<bool(std::string)>           write;
+        std::function<void()>                      finish;
+        std::shared_ptr<std::atomic_bool>          cancelled;
+        std::function<void(std::function<void()>)> watch_disconnect;
+    };
+
     using ConnectionId               = std::uint64_t;
     using WebSocketMessageHandler    = std::function<void(ConnectionId, std::string_view)>;
     using WebSocketDisconnectHandler = std::function<void(ConnectionId)>;
     using HttpReply                  = std::function<void(HttpResponse)>;
-    // Invoke the reply operation on the endpoint's I/O thread.
-    using ChatHandler                = std::function<void(std::string_view, HttpReply)>;
+    // Invoke the reply and stream operations on the endpoint's I/O thread.
+    using ChatHandler                = std::function<void(std::string_view, HttpReply, HttpStream)>;
 
     GatewayEndpoint(boost::asio::io_context &  io,
                     std::uint16_t              port,

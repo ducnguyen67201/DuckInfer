@@ -1,11 +1,13 @@
 #include "checkpoint_fixture.hpp"
 #include "gateway/chat_completions_handler.hpp"
+#include "gateway/gateway_endpoint.hpp"
 #include "protocol/messages.hpp"
 #include "sampling/sampling_config.hpp"
 #include "transport/http_message.hpp"
 
 #include <algorithm>
 #include <array>
+#include <boost/asio/io_context.hpp>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -23,6 +25,7 @@
 namespace {
 
 using duckinfer::ChatCompletionsHandler;
+using duckinfer::GatewayEndpoint;
 using duckinfer::HttpResponse;
 using duckinfer::HttpStatus;
 using duckinfer::SamplingConfig;
@@ -65,14 +68,17 @@ HttpResponse reply_now(ChatCompletionsHandler &                 chat,
     return std::move(*response);
 }
 
-void test_chat_completions(const std::filesystem::path & fixture) {
+void write_tiny_chat_tokenizer(const std::filesystem::path & fixture) {
     write_file(fixture / "tokenizer.json", TINY_TOKENIZER);
     write_file(fixture / "tokenizer_config.json",
                Json{
                    { "chat_template", TINY_TEMPLATE },
                }
                    .dump());
+}
 
+void test_chat_completions(const std::filesystem::path & fixture) {
+    write_tiny_chat_tokenizer(fixture);
     unsigned int                           calls = 0;
     ChatCompletionsHandler                 chat("test-model", fixture);
     const ChatCompletionsHandler::Generate generate =
@@ -104,7 +110,7 @@ void test_chat_completions(const std::filesystem::path & fixture) {
         R"({"model":"wrong-model","messages":[{"role":"user","content":"Hello"}]})",
         R"({"model":"test-model","messages":[{"role":"user","content":[]}]})",
         R"({"model":"test-model","messages":[{"role":"tool","content":"Hello"}]})",
-        R"({"model":"test-model","messages":[{"role":"user","content":"Hello"}],"stream":true})",
+        R"({"model":"test-model","messages":[{"role":"user","content":"Hello"}],"stream":"true"})",
         R"({"model":"test-model","messages":[{"role":"user","content":"Hello"}],"tools":[]})",
     };
     for (const auto request : INVALID_REQUESTS) {
@@ -113,6 +119,62 @@ void test_chat_completions(const std::filesystem::path & fixture) {
         expect(Json::parse(invalid.body).at("error").at("message").is_string(), "Missing JSON error message");
     }
     expect(calls == 2, "Invalid chat input reached generation");
+
+    auto streaming_request      = Json::parse(TINY_REQUEST);
+    streaming_request["stream"] = true;
+    const auto unavailable      = reply_now(chat, streaming_request.dump(), generate);
+    expect(unavailable.status == HttpStatus::ServiceUnavailable && calls == 2,
+           "Unavailable streaming reached generation or returned the wrong status");
+    const auto error = Json::parse(unavailable.body).at("error");
+    expect(error.at("type") == "server_error" && error.at("message") == "Streaming chat is unavailable",
+           "Unavailable streaming returned the wrong error");
+}
+
+void serve_gated_chat_stream(const std::filesystem::path & fixture) {
+    write_tiny_chat_tokenizer(fixture);
+    boost::asio::io_context                                io;
+    ChatCompletionsHandler                                 chat("test-model", fixture);
+    std::optional<ChatCompletionsHandler::StreamCallbacks> pending;
+    const ChatCompletionsHandler::StreamGenerate           generate =
+        [&pending](const std::vector<std::uint32_t> &, std::uint32_t budget, const SamplingConfig &,
+                   ChatCompletionsHandler::StreamCallbacks callbacks) {
+            expect(!pending || pending->cancelled->load(), "Previous fixture request is still active");
+            pending = std::move(callbacks);
+            if (budget == 2) {
+                pending->token(4);
+            }
+            return true;
+        };
+
+    GatewayEndpoint endpoint(
+        io, 0,
+        [](auto, auto) {
+        },
+        [](auto) {
+        },
+        [&](std::string_view body, GatewayEndpoint::HttpReply respond, GatewayEndpoint::HttpStream stream) {
+            const auto request = Json::parse(body);
+            const auto action  = request.value("fixture_action", std::string{});
+            if (action == "status") {
+                const char * status = "idle";
+                if (pending) {
+                    status = pending->cancelled->load() ? "cancelled" : "waiting";
+                }
+                respond({ HttpStatus::Ok, Json{ { "status", status } }.dump() });
+                return;
+            }
+            if (action == "finish") {
+                expect(pending && !pending->cancelled->load(), "Expected a live gated generation request");
+                pending->finish(Generated{ EngineRequestId("gated"), { 4 }, false });
+                pending.reset();
+                respond({ HttpStatus::Ok, "{}" });
+                return;
+            }
+            chat.reply(body, {}, std::move(respond), generate, std::move(stream));
+        });
+    endpoint.start();
+    std::cout << "Stream fixture listening on " << endpoint.port() << '\n' << std::flush;
+    io.run();
 }
 
 void test_mistral_boundary_tokens(const std::filesystem::path & fixture) {
@@ -209,11 +271,15 @@ void test_qwen_reference(const std::filesystem::path & fixture) {
 
 int main(int argc, char ** argv) {
     try {
+        const std::span args(argv, static_cast<std::size_t>(argc));
+        if (args.size() == 3 && std::string_view(args[1]) == "--serve-stream-fixture") {
+            serve_gated_chat_stream(args[2]);
+            return EXIT_SUCCESS;
+        }
         const TemporaryDirectory directory;
         test_chat_completions(directory.path());
         test_mistral_boundary_tokens(directory.path() / "mistral");
-        if (argc == 2) {
-            const std::span args(argv, static_cast<std::size_t>(argc));
+        if (args.size() == 2) {
             test_qwen_reference(args[1]);
         }
         return EXIT_SUCCESS;

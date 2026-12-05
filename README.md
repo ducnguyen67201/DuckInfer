@@ -75,6 +75,16 @@ curl -sS http://127.0.0.1:8081/v1/chat/completions \
 
 The gateway applies the model’s chat template, encodes the prompt, and sends token IDs to the engine. The response contains generated text in `choices[0].message.content`. Omit `stream` or set it to `false` for a single response. The optional `max_tokens` field defaults to 16 and accepts 1 through 128. [HTTP request flow](/docs/architecture/cpp-module-design.md#http-chat-generation)
 
+Set `stream` to `true` to receive text as the engine generates it. The gateway sends OpenAI-style server-sent events on the HTTP connection. Use `curl -N` to print events as they arrive.
+
+```sh
+curl -N -sS http://127.0.0.1:8081/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"Qwen/Qwen2.5-0.5B-Instruct","messages":[{"role":"user","content":"What is 2 + 2?"}],"max_tokens":8,"stream":true}'
+```
+
+The `data:` events contain `chat.completion.chunk` JSON. Text arrives in `choices[0].delta.content`. The final chunk carries a finish reason of `stop` or `length`, followed by `data: [DONE]`.
+
 Add `temperature`, `top_k`, `min_p`, `top_p`, `repetition_penalty`, or `seed` to the JSON request to configure [token sampling](#token-sampling).
 
 ### Inspect a checkpoint

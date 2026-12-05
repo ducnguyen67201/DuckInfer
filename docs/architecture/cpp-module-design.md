@@ -2,7 +2,7 @@
 
 [Back to the system overview](/docs/architecture/README.md#system-overview) · [Editable diagram source](/docs/architecture/cpp-module-design.json)
 
-**Status** · CPU generation for nonstreaming HTTP chat · Fixed replies on WebSocket `/generate`. `duckinfer serve` starts the engine in a separate process and opens the loopback gateway. [Run the server](/README.md#run-the-server) · [HTTP chat completions](/README.md#http-chat-completions)
+**Status** · CPU generation for HTTP chat with JSON and SSE responses · Fixed replies on WebSocket `/generate`. `duckinfer serve` starts the engine in a separate process and opens the loopback gateway. [Run the server](/README.md#run-the-server) · [HTTP chat completions](/README.md#http-chat-completions)
 
 ![Proposed C++ class structure. Gateway handles the client side and uses a RequestStreamRouter to deliver replies. Engine coordinates inference using a Scheduler to choose work and a ModelRunner to execute it.](/docs/architecture/cpp-module-design.svg)
 
@@ -16,9 +16,11 @@ The arrows show the intended dependencies within each process. Scheduling and mo
 
 ### HTTP chat generation
 
-![The gateway validates and tokenizes a chat request, sends prompt IDs over loopback ZMQ, and decodes the generated IDs from the engine.](/docs/architecture/http-chat-generation.svg)
+![The gateway tokenizes an HTTP chat request, sends prompt IDs to the engine over ZeroMQ, and returns decoded text as one JSON reply or as server-sent events.](/docs/architecture/http-chat-generation.svg)
 
-[`ChatCompletionsHandler`](/src/gateway/chat_completions_handler.hpp) validates `messages`, renders the model’s `chat_template`, and encodes the prompt. The gateway worker submits token IDs and a token budget over loopback ZMQ. The engine calls the same `ModelRunner::generate()` used by the CLI. The handler decodes the completed IDs and formats one JSON reply for `GatewayEndpoint` to write. The diagram’s source links point to the implementation before the handler files were renamed. [Editable request flow](/docs/architecture/http-chat-generation.json) · [HTTP entry point #34](https://github.com/ducnguyen67201/DuckInfer/issues/34)
+[`ChatCompletionsHandler`](/src/gateway/chat_completions_handler.hpp) validates `messages`, renders the served model’s `chat_template`, and encodes the prompt. The gateway worker submits token IDs and a token budget over loopback ZMQ. The engine calls the same `ModelRunner::generate()` used by the CLI. The worker posts results to the gateway I/O thread. The handler formats the JSON reply or SSE events for `GatewayEndpoint` to write to the client. The diagram’s source links point to the implementation before the handler files were renamed. [Editable request flow](/docs/architecture/http-chat-generation.json) · [HTTP entry point #34](https://github.com/ducnguyen67201/DuckInfer/issues/34)
+
+For `stream: true`, the gateway detokenizes each update with the request’s decoder state, which buffers partial UTF-8 characters. It sends `text/event-stream` on the original HTTP connection. Each completion chunk uses the same completion ID and creation time. A connection close releases the HTTP stream state and stops the worker from waiting for further updates. The engine can detect the lost peer at its next send. [HTTP streaming issue #65](https://github.com/ducnguyen67201/DuckInfer/issues/65)
 
 The engine owns the prepared decoder for the server’s lifetime. Each HTTP request gets its own token position and KV cache. The gateway loads the model’s tokenizer and template once at startup. Verified with the pinned Qwen2 checkpoint on Apple silicon.
 
@@ -112,9 +114,7 @@ Malformed wire payloads are logged and discarded during decoding. These examples
 {"version":1,"type":"generation_failure","request_id":"req-42","invalid_request":false,"message":"The engine has no loaded model"}
 ```
 
-HTTP `POST /v1/chat/completions` sends `Generate` through the gateway worker. The gateway decodes the completed token batch into `choices[0].message.content` in a single `chat.completion` JSON response. It reports `finish_reason` as `stop` when the engine reaches EOS and `length` when it reaches the token budget. HTTP accepts `stream` omitted or set to `false`. WebSocket `/generate` still uses `Submit` for fixed replies.
-
-The gateway worker can request incremental IDs over IPC and receive a final result. [`TokenizerDecodeStream`](/src/tokenizer/tokenizer.hpp) converts those IDs into UTF-8 text with per-request decoder state. HTTP chat still returns one JSON response. [HTTP SSE wiring #65](https://github.com/ducnguyen67201/DuckInfer/issues/65)
+HTTP `POST /v1/chat/completions` sends `Generate` through the gateway worker. A nonstreaming request returns a `chat.completion` JSON object with the complete text in `choices[0].message.content`. A streaming request returns `data:` events with `chat.completion.chunk` objects and text in `choices[0].delta.content`. Both paths report `finish_reason` as `stop` at EOS and `length` at the token limit. A successful stream ends with `data: [DONE]`. The gateway returns a JSON error if generation fails before the stream starts, or an SSE data frame with an `error` object if it fails after the headers. WebSocket `/generate` still uses `Submit` for fixed replies. [OpenAI Chat Completions streaming events](https://developers.openai.com/api/reference/resources/chat/subresources/completions/streaming-events/)
 
 The WebSocket API uses a distinct type for the ID supplied by the client. The planned cancellation path will use the same ID mapping.
 
@@ -132,7 +132,7 @@ struct Cancel {
 };
 ```
 
-1. `GatewayEndpoint` validates the incoming cancel message and reads its `ClientRequestId`.
+1. The gateway validates the incoming WebSocket cancel message and reads its `ClientRequestId`.
 2. `RequestStreamRouter` looks up the request using the current connection and that client ID. If it finds an active request, it builds a `Cancel` with the corresponding `EngineRequestId` for `EngineClient` to send.
 3. `EngineEndpoint` decodes and validates the wire message before passing the typed command to `Scheduler`.
 
