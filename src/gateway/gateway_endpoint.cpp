@@ -5,12 +5,14 @@
 #include "transport/http_message.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <boost/asio/buffer.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/address_v4.hpp>
 #include <boost/asio/ip/basic_endpoint.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/post.hpp>
+#include <boost/asio/write.hpp>
 #include <boost/beast/core/buffers_to_string.hpp>
 #include <boost/beast/core/error.hpp>
 #include <boost/beast/core/flat_buffer.hpp>
@@ -19,11 +21,14 @@
 #include <boost/beast/core/string.hpp>
 #include <boost/beast/core/string_type.hpp>
 #include <boost/beast/core/tcp_stream.hpp>
+#include <boost/beast/http/chunk_encode.hpp>
+#include <boost/beast/http/empty_body.hpp>
 #include <boost/beast/http/error.hpp>
 #include <boost/beast/http/field.hpp>
 #include <boost/beast/http/message.hpp>
 #include <boost/beast/http/parser.hpp>
 #include <boost/beast/http/read.hpp>
+#include <boost/beast/http/serializer.hpp>
 #include <boost/beast/http/status.hpp>
 #include <boost/beast/http/string_body.hpp>
 #include <boost/beast/http/verb.hpp>
@@ -38,8 +43,10 @@
 #include <cstdio>
 #include <deque>
 #include <exception>
+#include <functional>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -58,10 +65,11 @@ namespace websocket = beast::websocket;
 using beast::error_code;
 using net::ip::tcp;
 
-constexpr std::size_t          MAX_CONNECTIONS       = 64;
-constexpr std::size_t          MAX_OUTBOUND_MESSAGES = 64;
-constexpr std::size_t          MAX_OUTBOUND_BYTES    = 262'144;
-constexpr std::uint32_t        MAX_HEADER_BYTES      = 8'192;
+constexpr std::size_t          MAX_CONNECTIONS        = 64;
+constexpr std::size_t          MAX_OUTBOUND_MESSAGES  = 64;
+constexpr std::size_t          MAX_HTTP_STREAM_CHUNKS = 256;
+constexpr std::size_t          MAX_OUTBOUND_BYTES     = 262'144;
+constexpr std::uint32_t        MAX_HEADER_BYTES       = 8'192;
 constexpr std::chrono::seconds HTTP_REQUEST_TIMEOUT{ 10 };
 
 enum class HttpRoute : std::uint8_t { Generate, ChatCompletions, Unknown };
@@ -181,10 +189,36 @@ class GatewayEndpoint::Impl::Session : public std::enable_shared_from_this<Sessi
     void stop() noexcept {
         stopped_ = true;
         ready_   = false;
+        if (http_cancelled_) {
+            http_cancelled_->store(true);
+        }
+        if (const auto on_disconnect = std::exchange(http_stream_disconnected_, {})) {
+            try {
+                on_disconnect();
+            } catch (...) {
+                std::fputs("HTTP stream disconnect callback failed\n", stderr);
+            }
+        }
         beast::get_lowest_layer(stream_).close();
     }
 
   private:
+    struct StreamingResponse {
+        explicit StreamingResponse(unsigned int version) :
+            header(static_cast<http::status>(HttpStatus::Ok), version),
+            serializer(header) {
+            header.keep_alive(false);
+            header.set(http::field::content_type, "text/event-stream");
+            header.set(http::field::cache_control, "no-cache");
+            header.chunked(version >= 11);
+        }
+
+        http::response<http::empty_body>            header;
+        http::response_serializer<http::empty_body> serializer;
+        bool                                        writing  = true;
+        bool                                        finished = false;
+    };
+
     void on_http_header(error_code error) {
         if (!check_http_read(error)) {
             return;
@@ -231,14 +265,152 @@ class GatewayEndpoint::Impl::Session : public std::enable_shared_from_this<Sessi
         }
 
         try {
-            endpoint->on_chat_(request_.get().body(), [session = weak_from_this()](HttpResponse response) {
+            http_cancelled_    = std::make_shared<std::atomic_bool>(false);
+            const auto session = weak_from_this();
+            auto       reply   = [session](HttpResponse response) {
                 if (const auto self = session.lock()) {
                     self->write_http_response(std::move(response));
                 }
-            });
+            };
+            HttpStream stream{
+                .write =
+                    [session](std::string data) {
+                        if (const auto self = session.lock()) {
+                            return self->write_http_stream(std::move(data));
+                        }
+                        return false;
+                    },
+                .finish =
+                    [session] {
+                        if (const auto self = session.lock()) {
+                            self->finish_http_stream();
+                        }
+                    },
+                .cancelled = http_cancelled_,
+                .watch_disconnect =
+                    [session](std::function<void()> on_disconnect) {
+                        if (const auto self = session.lock()) {
+                            self->watch_http_disconnect(std::move(on_disconnect));
+                        } else if (on_disconnect) {
+                            on_disconnect();
+                        }
+                    },
+            };
+            endpoint->on_chat_(request_.get().body(), std::move(reply), std::move(stream));
         } catch (const std::exception &) {
-            reject_request(HttpStatus::InternalServerError, "Could not process chat completion");
+            if (streaming_response_) {
+                disconnect();
+            } else {
+                reject_request(HttpStatus::InternalServerError, "Could not process chat completion");
+            }
         }
+    }
+
+    void watch_http_disconnect(std::function<void()> on_disconnect) {
+        if (stopped_) {
+            if (on_disconnect) {
+                on_disconnect();
+            }
+            return;
+        }
+        http_stream_disconnected_ = std::move(on_disconnect);
+        if (watching_http_disconnect_) {
+            return;
+        }
+        watching_http_disconnect_ = true;
+        // The client has sent its whole request. Further input and EOF both end this one-request connection.
+        stream_.next_layer().socket().async_wait(tcp::socket::wait_read, [self = shared_from_this()](error_code) {
+            self->disconnect();
+        });
+    }
+
+    bool write_http_stream(std::string data) {
+        if (stopped_ || (http_response_started_ && !streaming_response_) ||
+            (streaming_response_ && streaming_response_->finished)) {
+            return false;
+        }
+        if (data.empty()) {
+            return true;
+        }
+        if (outbound_.size() >= MAX_HTTP_STREAM_CHUNKS || data.size() > MAX_OUTBOUND_BYTES - outbound_bytes_) {
+            disconnect();
+            return false;
+        }
+
+        outbound_.push_back(std::move(data));
+        outbound_bytes_ += outbound_.back().size();
+        if (!streaming_response_) {
+            streaming_response_.emplace(request_.get().version());
+            http_response_started_ = true;
+            auto & transport       = stream_.next_layer();
+            transport.expires_after(HTTP_REQUEST_TIMEOUT);
+            http::async_write_header(transport, streaming_response_->serializer,
+                                     [self = shared_from_this()](error_code error, std::size_t) {
+                                         if (error || self->stopped_) {
+                                             self->disconnect();
+                                             return;
+                                         }
+                                         self->write_http_stream_next();
+                                     });
+        } else if (!streaming_response_->writing) {
+            write_http_stream_next();
+        }
+        return true;
+    }
+
+    void finish_http_stream() {
+        if (stopped_ || !streaming_response_ || streaming_response_->finished) {
+            return;
+        }
+        streaming_response_->finished = true;
+        if (!streaming_response_->writing) {
+            write_http_stream_next();
+        }
+    }
+
+    void write_http_stream_next() {
+        auto & response  = streaming_response_.value();
+        response.writing = true;
+        auto & transport = stream_.next_layer();
+        transport.expires_after(HTTP_REQUEST_TIMEOUT);
+        if (!outbound_.empty()) {
+            const auto body     = net::buffer(outbound_.front());
+            auto       complete = [self = shared_from_this()](error_code error, std::size_t) {
+                if (error || self->stopped_) {
+                    self->disconnect();
+                    return;
+                }
+                self->outbound_bytes_ -= self->outbound_.front().size();
+                self->outbound_.pop_front();
+                self->write_http_stream_next();
+            };
+            if (response.header.chunked()) {
+                net::async_write(transport, http::make_chunk(body), std::move(complete));
+            } else {
+                net::async_write(transport, body, std::move(complete));
+            }
+            return;
+        }
+        if (!response.finished) {
+            response.writing = false;
+            return;
+        }
+        if (!response.header.chunked()) {
+            close_http_stream({});
+            return;
+        }
+        net::async_write(transport, http::make_chunk_last(),
+                         [self = shared_from_this()](error_code error, std::size_t) {
+                             self->close_http_stream(error);
+                         });
+    }
+
+    void close_http_stream(error_code error) {
+        if (!error && !stopped_) {
+            const auto & header = streaming_response_.value().header;
+            log_http_response(header.result_int(), header.reason());
+        }
+        disconnect();
     }
 
     bool check_http_read(error_code error) {
@@ -409,14 +581,18 @@ class GatewayEndpoint::Impl::Session : public std::enable_shared_from_this<Sessi
     beast::flat_buffer                          incoming_{ protocol::MAX_MESSAGE_BYTES };
     http::request_parser<http::string_body>     request_;
     http::response<http::string_body>           response_;
+    std::optional<StreamingResponse>            streaming_response_;
+    std::shared_ptr<std::atomic_bool>           http_cancelled_;
+    std::function<void()>                       http_stream_disconnected_;
     std::deque<std::string>                     outbound_;
     std::size_t                                 outbound_bytes_ = 0;
     ConnectionId                                connection_;
     std::weak_ptr<Impl>                         endpoint_;
-    bool                                        http_response_started_ = false;
-    bool                                        websocket_upgraded_    = false;
-    bool                                        ready_                 = false;
-    bool                                        stopped_               = false;
+    bool                                        http_response_started_    = false;
+    bool                                        watching_http_disconnect_ = false;
+    bool                                        websocket_upgraded_       = false;
+    bool                                        ready_                    = false;
+    bool                                        stopped_                  = false;
 };
 
 GatewayEndpoint::Impl::Impl(net::io_context &          io,

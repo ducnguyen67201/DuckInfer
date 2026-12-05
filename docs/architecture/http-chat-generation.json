@@ -3,12 +3,11 @@
   "diagram_type": "architecture",
   "meta": {
     "title": "DuckInfer HTTP chat generation",
-    "subtitle": "Single-response native CPU generation across the existing gateway and engine processes",
     "output": "http-chat-generation.html",
     "quality_profile": "showcase",
     "repository": {
       "url": "https://github.com/ducnguyen67201/DuckInfer.git",
-      "revision": "fe0e3775fea371d4df845879204d992965de06ae",
+      "revision": "c6e2124210134ce10abfedea8091bbc732ce1952",
       "provider": "github"
     }
   },
@@ -23,10 +22,10 @@
       "sublabel": "POST /v1/chat/completions",
       "sources": [
         {
-          "path": "src/gateway/websocket_endpoint.cpp",
-          "line": 67,
-          "end_line": 80,
-          "label": "Path dispatch"
+          "path": "src/gateway/gateway.cpp",
+          "line": 140,
+          "end_line": 147,
+          "label": "Open the HTTP chat endpoint"
         }
       ]
     },
@@ -35,13 +34,18 @@
       "type": "backend",
       "label": "Chat request",
       "sublabel": "Gateway · template and tokenize",
-      "tag": "Existing",
       "sources": [
         {
           "path": "src/gateway/chat_completions.cpp",
-          "line": 89,
-          "end_line": 103,
-          "label": "Existing prompt encoding"
+          "line": 293,
+          "end_line": 311,
+          "label": "Tokenize and select streaming"
+        },
+        {
+          "path": "src/gateway/gateway.cpp",
+          "line": 152,
+          "end_line": 181,
+          "label": "Queue generation request"
         }
       ]
     },
@@ -49,35 +53,13 @@
       "id": "runner",
       "type": "backend",
       "label": "ModelRunner",
-      "sublabel": "Engine child · native CPU generation",
-      "tag": "CPU implemented",
-      "explanation": "Use the same token-generation function as the CLI. Keep one prepared decoder per engine and start a fresh request with its own KV cache.",
+      "sublabel": "Engine process · CPU generation",
       "sources": [
         {
           "path": "src/engine/engine.cpp",
-          "line": 116,
-          "end_line": 124,
-          "label": "Existing supervised engine"
-        },
-        {
-          "path": "src/engine/model_runner.cpp",
-          "line": 14,
-          "end_line": 26,
-          "label": "Existing engine runner"
-        }
-      ]
-    },
-    {
-      "id": "snapshot",
-      "type": "database",
-      "label": "Pinned checkpoint",
-      "sublabel": "Prepared once at startup",
-      "sources": [
-        {
-          "path": "src/main.cpp",
-          "line": 33,
-          "end_line": 51,
-          "label": "Existing model startup"
+          "line": 89,
+          "end_line": 117,
+          "label": "Emit ordered token and terminal replies"
         }
       ]
     },
@@ -85,14 +67,60 @@
       "id": "decode",
       "type": "backend",
       "label": "Chat response",
-      "sublabel": "Gateway · decode IDs and reply",
-      "tag": "HTTP implemented",
+      "sublabel": "Gateway · decode stable text",
+      "explanation": "The decoder retains context across token boundaries and holds back incomplete UTF-8. The terminal reply flushes any buffered text.",
+      "sources": [
+        {
+          "path": "src/gateway/engine_client.cpp",
+          "line": 126,
+          "end_line": 162,
+          "label": "Check ordered updates and request identity"
+        },
+        {
+          "path": "src/tokenizer/src/lib.rs",
+          "line": 165,
+          "end_line": 201,
+          "label": "Decode stable text and flush final bytes"
+        }
+      ]
+    },
+    {
+      "id": "sse",
+      "type": "frontend",
+      "label": "Server-Sent Events",
+      "sublabel": "Text deltas · finish reason · [DONE]",
       "sources": [
         {
           "path": "src/gateway/chat_completions.cpp",
-          "line": 104,
-          "end_line": 121,
-          "label": "Existing HTTP response envelope"
+          "line": 197,
+          "end_line": 210,
+          "label": "Send the terminal chunk and [DONE]"
+        },
+        {
+          "path": "src/gateway/chat_completions.cpp",
+          "line": 235,
+          "end_line": 256,
+          "label": "Format chat.completion.chunk"
+        },
+        {
+          "path": "src/gateway/gateway.cpp",
+          "line": 98,
+          "end_line": 118,
+          "label": "Pass through the HTTP stream callbacks"
+        }
+      ]
+    },
+    {
+      "id": "json",
+      "type": "frontend",
+      "label": "Single JSON response",
+      "sublabel": "chat.completion with full text",
+      "sources": [
+        {
+          "path": "src/gateway/chat_completions.cpp",
+          "line": 129,
+          "end_line": 161,
+          "label": "Format the nonstreaming completion"
         }
       ]
     }
@@ -102,37 +130,33 @@
       "id": "request",
       "from": "client",
       "to": "encode",
-      "label": "Messages"
+      "label": "Messages and stream flag"
     },
     {
       "id": "prompt",
       "from": "encode",
       "to": "runner",
-      "label": "Prompt IDs · loopback ZMQ",
+      "label": "Prompt IDs · loopback ZeroMQ",
       "variant": "emphasis"
-    },
-    {
-      "id": "load",
-      "from": "snapshot",
-      "to": "runner",
-      "label": "Model weights"
     },
     {
       "id": "reply",
       "from": "runner",
       "to": "decode",
-      "label": "Generated IDs · loopback ZMQ",
+      "label": "Ordered tokens if streaming · final result · ZMQ",
       "variant": "emphasis"
-    }
-  ],
-  "cards": [
+    },
     {
-      "dot": "cyan",
-      "title": "Request execution",
-      "items": [
-        "The gateway worker waits for engine generation. The gateway I/O thread handles other connections.",
-        "The HTTP response includes the decoded assistant text and finish reason."
-      ]
+      "id": "streaming",
+      "from": "decode",
+      "to": "sse",
+      "label": "stream: true · same HTTP connection"
+    },
+    {
+      "id": "nonstreaming",
+      "from": "decode",
+      "to": "json",
+      "label": "stream: false or omitted"
     }
   ]
 }

@@ -10,6 +10,7 @@
 #include "request_stream_router.hpp"
 #include "sampling/sampling_config.hpp"
 
+#include <atomic>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/post.hpp>
 #include <boost/asio/signal_set.hpp>
@@ -19,6 +20,7 @@
 #include <cstdio>
 #include <exception>
 #include <iostream>
+#include <memory>
 #include <nlohmann/json.hpp>
 #include <nlohmann/json_fwd.hpp>
 #include <optional>
@@ -93,7 +95,9 @@ class GatewayServer {
             [this](ConnectionId connection) {
                 engine_worker_.discard(routes_.disconnect(connection));
             },
-            [this, &chat_handler](std::string_view body, GatewayEndpoint::HttpReply respond) {
+            [this, &chat_handler](std::string_view            body,
+                                  GatewayEndpoint::HttpReply  respond,
+                                  GatewayEndpoint::HttpStream stream) {
                 if (!chat_handler.has_value()) {
                     respond(ChatCompletionsHandler::unavailable());
                     return;
@@ -104,7 +108,14 @@ class GatewayServer {
                            EngineWorker::GenerationHandler deliver) {
                         return enqueue_chat(std::move(token_ids), max_new_tokens, sampling, std::move(deliver));
                     },
-                    std::move(respond));
+                    std::move(respond),
+                    [this](std::vector<std::uint32_t> token_ids, std::uint32_t max_new_tokens, SamplingConfig sampling,
+                           ChatCompletionsHandler::StreamCallbacks stream_callbacks) {
+                        return enqueue_chat(std::move(token_ids), max_new_tokens, sampling,
+                                            std::move(stream_callbacks.finish), std::move(stream_callbacks.token),
+                                            std::move(stream_callbacks.cancelled));
+                    },
+                    std::move(stream));
             }),
         signals_(io_, SIGINT, SIGTERM),
         engine_worker_(
@@ -138,22 +149,36 @@ class GatewayServer {
     }
 
   private:
-    bool enqueue_chat(std::vector<std::uint32_t>      token_ids,
-                      std::uint32_t                   max_new_tokens,
-                      const SamplingConfig &          sampling,
-                      EngineWorker::GenerationHandler deliver) {
+    bool enqueue_chat(std::vector<std::uint32_t>              token_ids,
+                      std::uint32_t                           max_new_tokens,
+                      const SamplingConfig &                  sampling,
+                      EngineWorker::GenerationHandler         deliver,
+                      EngineWorker::TokenHandler              on_token  = {},
+                      std::shared_ptr<const std::atomic_bool> cancelled = {}) {
         auto request = protocol::Generate{
             protocol::EngineRequestId{ "chat-" + std::to_string(next_chat_id_++) },
             std::move(token_ids),
             max_new_tokens,
             sampling,
+            static_cast<bool>(on_token),
         };
+        EngineWorker::TokenHandler post_token;
+        if (on_token) {
+            const auto handler = std::make_shared<const EngineWorker::TokenHandler>(std::move(on_token));
+            post_token         = [this, handler](std::uint32_t token_id) {
+                boost::asio::post(io_, [handler, token_id] {
+                    (*handler)(token_id);
+                });
+            };
+        }
         return engine_worker_.enqueue_generation(
-            std::move(request), [this, deliver = std::move(deliver)](protocol::GenerationResult result) mutable {
+            std::move(request),
+            [this, deliver = std::move(deliver)](protocol::GenerationResult result) mutable {
                 boost::asio::post(io_, [deliver = std::move(deliver), result = std::move(result)]() mutable {
                     deliver(std::move(result));
                 });
-            });
+            },
+            std::move(post_token), std::move(cancelled));
     }
 
     void accept_request(ConnectionId connection, std::string_view payload) {

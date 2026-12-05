@@ -244,14 +244,21 @@ if(BUILD_TESTING)
     add_executable(duckinfer_chat_completions_test
         tests/chat_completions_test.cpp
         src/gateway/chat_completions_handler.cpp
+        src/gateway/gateway_endpoint.cpp
         src/protocol/messages.cpp
         src/transport/http_message.cpp
     )
     target_link_libraries(duckinfer_chat_completions_test PRIVATE
+        Boost::headers
+        Threads::Threads
         duckinfer_sampling
+        duckinfer_terminal_color
         duckinfer_tokenizer
         nlohmann_json::nlohmann_json
     )
+    if(WIN32)
+        target_link_libraries(duckinfer_chat_completions_test PRIVATE ws2_32 mswsock)
+    endif()
     add_test(NAME chat_completions COMMAND duckinfer_chat_completions_test)
     set_tests_properties(chat_completions PROPERTIES LABELS integration)
 
@@ -290,6 +297,7 @@ if(BUILD_TESTING)
             add_test(NAME chat_cpu_roundtrip
                 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/chat_cpu_roundtrip_test.py"
                     "$<TARGET_FILE:duckinfer>" "$<TARGET_FILE:duckinfer_native_cpu_decoder_test>"
+                    "$<TARGET_FILE:duckinfer_chat_completions_test>"
             )
             set_tests_properties(chat_cpu_roundtrip PROPERTIES LABELS integration TIMEOUT 40)
         endif()
