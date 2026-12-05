@@ -22,7 +22,6 @@ namespace {
 constexpr std::uint16_t    DEFAULT_WEBSOCKET_PORT  = 8080;
 constexpr auto             DEFAULT_GATEWAY_TIMEOUT = std::chrono::milliseconds{ 2'000 };
 constexpr std::string_view SERVE_COMMAND           = "serve";
-constexpr std::string_view MODEL_OPTION            = "--model";
 constexpr std::string_view PORT_OPTION             = "--port";
 constexpr std::string_view PRINT_SUBMIT_OPTION     = "--print-submit";
 constexpr std::string_view DECODE_OPTION           = "--decode";
@@ -54,10 +53,6 @@ constexpr std::array SERVE_OPTIONS{
     ServeOption{ PORT_OPTION, "port", "Set the WebSocket port. Use 0 to let the OS choose.", read_port },
 };
 
-bool is_option_value(std::string_view value) {
-    return !value.empty() && !value.starts_with("--");
-}
-
 std::chrono::milliseconds parse_timeout(std::string_view argument) {
     int          milliseconds = 0;
     const auto * begin        = argument.data();
@@ -74,6 +69,7 @@ std::chrono::milliseconds parse_timeout(std::string_view argument) {
 void print_usage(std::ostream & out) {
     out << "Usage:\n"
         << "  duckinfer inspect-checkpoint <directory | owner/model>\n"
+        << "  " << GENERATE_TOKENS_USAGE << '\n'
         << "  duckinfer tokenize <directory | owner/model> <text> [" << DECODE_OPTION << "]\n"
         << "  duckinfer models list\n"
         << "  duckinfer models remove <owner/model>\n"
@@ -89,7 +85,8 @@ void print_usage(std::ostream & out) {
         out << "  " << option.name << " <" << option.value_label << ">  " << option.description << '\n';
     }
     out << "\nThe default WebSocket port is " << DEFAULT_WEBSOCKET_PORT << ".\n"
-        << "Place serve options before or after " << SERVE_COMMAND << ", in either order.\n";
+        << "Place serve options before or after " << SERVE_COMMAND << ", in either order.\n"
+        << "\nFor generate-tokens, you can also pass the model as the first positional argument.\n";
 }
 
 std::optional<TokenizeArguments> parse_tokenize_arguments(std::span<const char * const> arguments) {
