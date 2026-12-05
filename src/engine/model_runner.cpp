@@ -2,14 +2,67 @@
 
 #include "backend/execution_backend.hpp"
 #include "model/checkpoint.hpp"
+#include "model/decoder_model.hpp"
+#include "model/family_config.hpp"
+#include "model/llama/llama_config.hpp"
+#include "model/llama/llama_model.hpp"
+#include "model/qwen2/qwen2_config.hpp"
+#include "model/qwen2/qwen2_model.hpp"
 #include "model/safetensors.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <iterator>
+#include <limits>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <utility>
+#include <variant>
+#include <vector>
 
 namespace duckinfer {
+namespace {
+
+void check_cpu_config(const model::qwen2::Qwen2Config & config) {
+    model::qwen2::require_cpu_support(config);
+}
+
+void check_cpu_config(const model::llama::LlamaConfig & config) {
+    model::llama::require_cpu_support(config);
+}
+
+std::unique_ptr<model::DecoderModel> build_cpu_decoder(const model::qwen2::Qwen2Config &  config,
+                                                       std::span<const model::TensorView> tensors) {
+    return std::make_unique<model::qwen2::Qwen2Model>(config, tensors);
+}
+
+std::unique_ptr<model::DecoderModel> build_cpu_decoder(const model::llama::LlamaConfig &  config,
+                                                       std::span<const model::TensorView> tensors) {
+    return std::make_unique<model::llama::LlamaModel>(config, tensors);
+}
+
+std::unique_ptr<model::DecoderModel> make_cpu_decoder(const model::Checkpoint & checkpoint) {
+    return std::visit([&checkpoint](const auto & config) { return build_cpu_decoder(config, checkpoint.tensors()); },
+                      checkpoint.family_config());
+}
+
+std::uint32_t select_greedy_token(std::span<const float> logits, std::size_t vocabulary_size) {
+    if (logits.empty() || logits.size() != vocabulary_size ||
+        !std::ranges::all_of(logits, [](float score) { return std::isfinite(score); })) {
+        throw std::runtime_error("Decoder produced invalid logits");
+    }
+    const auto best = std::ranges::max_element(logits);
+    return static_cast<std::uint32_t>(std::distance(logits.begin(), best));
+}
+
+}  // namespace
+
+void require_cpu_support(const model::FamilyConfig & config) {
+    std::visit([](const auto & settings) { check_cpu_config(settings); }, config);
+}
 
 ModelRunner::ModelRunner(std::unique_ptr<ExecutionBackend> backend, const model::Checkpoint & checkpoint) :
     backend_(std::move(backend)) {
@@ -25,7 +78,61 @@ ModelRunner::ModelRunner(std::unique_ptr<ExecutionBackend> backend, const model:
     embedding_weights_ = backend_->prepare_tensor(*weights);
 }
 
+ModelRunner::ModelRunner(const model::Checkpoint & checkpoint) : decoder_(make_cpu_decoder(checkpoint)) {}
+
+const model::DecoderModel & ModelRunner::decoder() const {
+    if (!decoder_) {
+        throw std::logic_error("This model runner has no CPU decoder");
+    }
+    return *decoder_;
+}
+
+std::unique_ptr<model::DecoderRequest> ModelRunner::start_request() const {
+    return decoder().start_request();
+}
+
+std::vector<std::uint32_t> ModelRunner::generate(std::span<const std::uint32_t> prompt,
+                                                 std::size_t                    max_new_tokens) const {
+    const auto limits = decoder().limits();
+    if (prompt.empty() || max_new_tokens == 0) {
+        throw std::invalid_argument("Generation needs a nonempty prompt and a positive token budget");
+    }
+    if (limits.vocabulary_size == 0 || limits.vocabulary_size - 1 > std::numeric_limits<std::uint32_t>::max()) {
+        throw std::logic_error("Decoder vocabulary does not fit in token IDs");
+    }
+    if (prompt.size() > limits.context_length || max_new_tokens > limits.context_length - prompt.size()) {
+        throw std::invalid_argument("Prompt and token budget exceed the model context limit");
+    }
+
+    const auto                 request = start_request();
+    auto                       logits  = request->forward(prompt);
+    std::vector<std::uint32_t> generated;
+    generated.reserve(max_new_tokens);
+
+    while (true) {
+        const auto token_id = select_greedy_token(logits, limits.vocabulary_size);
+        generated.push_back(token_id);
+        if (generated.size() == max_new_tokens ||
+            std::ranges::find(limits.eos_token_ids, token_id) != limits.eos_token_ids.end()) {
+            return generated;
+        }
+        logits = request->forward(std::span{ &token_id, std::size_t{ 1 } });
+    }
+}
+
+bool ModelRunner::is_eos_token(std::uint32_t token_id) const {
+    const auto eos_token_ids = decoder().limits().eos_token_ids;
+    return std::ranges::find(eos_token_ids, token_id) != eos_token_ids.end();
+}
+
+bool ModelRunner::has_embedding_weights() const {
+    return static_cast<bool>(embedding_weights_);
+}
+
 const BackendTensor & ModelRunner::embedding_weights() const {
+    if (!embedding_weights_) {
+        throw std::logic_error("This model runner has no prepared embedding tensor");
+    }
     return *embedding_weights_;
 }
 

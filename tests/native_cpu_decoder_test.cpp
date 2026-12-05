@@ -1,4 +1,5 @@
 #include "checkpoint_fixture.hpp"
+#include "engine/model_runner.hpp"
 #include "model/checkpoint.hpp"
 #include "model/decoder_model.hpp"
 #include "model/family_config.hpp"
@@ -23,6 +24,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace {
 
@@ -168,6 +170,27 @@ void test_llama_preflight() {
     throw std::runtime_error("Scaled Llama RoPE passed CPU preflight");
 }
 
+void test_runner_generation(Family family) {
+    const duckinfer::test::TemporaryDirectory directory;
+    write_checkpoint(directory.path(), family);
+    const duckinfer::ModelRunner           runner{ duckinfer::model::Checkpoint(directory.path(),
+                                                                                duckinfer::require_cpu_support) };
+    constexpr std::array<std::uint32_t, 2> PROMPT{ 0, 1 };
+    expect(runner.generate(PROMPT, 2) == std::vector<std::uint32_t>{ 1 }, "Generation did not stop on EOS");
+    expect(runner.is_eos_token(1) && !runner.is_eos_token(0), "Runner did not expose the checkpoint EOS token");
+
+    constexpr std::array<std::uint32_t, 1> FIRST_TOKEN{ 0 };
+    expect(runner.generate(FIRST_TOKEN, 1).size() == 1, "Generation did not observe the token budget");
+
+    bool rejected = false;
+    try {
+        static_cast<void>(runner.generate(PROMPT, 7));
+    } catch (const std::invalid_argument &) {
+        rejected = true;
+    }
+    expect(rejected, "Generation accepted a prompt and budget beyond the context length");
+}
+
 void test_llama_missing_output_head() {
     const duckinfer::test::TemporaryDirectory directory;
     write_checkpoint(directory.path(), Family::Llama, "lm_head.weight");
@@ -192,6 +215,8 @@ int main(int argc, char ** argv) {
         }
         test_prefill_and_decode(Family::Qwen2);
         test_prefill_and_decode(Family::Llama);
+        test_runner_generation(Family::Qwen2);
+        test_runner_generation(Family::Llama);
         test_llama_preflight();
         test_llama_missing_output_head();
     } catch (const std::exception & error) {

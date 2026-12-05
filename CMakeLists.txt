@@ -139,7 +139,7 @@ target_link_libraries(duckinfer PRIVATE
     Boost::headers
     Threads::Threads
     cppzmq
-    duckinfer_checkpoint
+    duckinfer_cpu_decoder
     duckinfer_https
     duckinfer_tokenizer
     nlohmann_json::nlohmann_json
@@ -172,7 +172,10 @@ if(BUILD_TESTING)
     add_test(NAME model_registry COMMAND duckinfer_model_registry_test)
     set_tests_properties(model_registry PROPERTIES LABELS unit)
 
-    add_executable(duckinfer_native_cpu_decoder_test tests/native_cpu_decoder_test.cpp)
+    add_executable(duckinfer_native_cpu_decoder_test
+        tests/native_cpu_decoder_test.cpp
+        src/engine/model_runner.cpp
+    )
     target_link_libraries(duckinfer_native_cpu_decoder_test PRIVATE duckinfer_cpu_decoder)
     add_test(NAME native_cpu_decoder COMMAND duckinfer_native_cpu_decoder_test)
     set_tests_properties(native_cpu_decoder PROPERTIES LABELS integration)
