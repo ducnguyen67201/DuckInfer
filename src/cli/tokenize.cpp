@@ -21,7 +21,7 @@ void tokenize_text(const TokenizeArguments & arguments, std::ostream & out) {
     }
 
     const auto result = nlohmann::json::object({
-        { "token_ids",    token_ids    },
+        { "token_ids", token_ids },
         { "decoded_text", decoded_text },
     });
     out << result.dump() << '\n';

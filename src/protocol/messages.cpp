@@ -59,8 +59,8 @@ Json parse_message(std::string_view payload) {
 
 Json make_message(const char * type, const EngineRequestId & request_id) {
     return Json{
-        { "version",    PROTOCOL_VERSION   },
-        { "type",       type               },
+        { "version", PROTOCOL_VERSION },
+        { "type", type },
         { "request_id", request_id.value() },
     };
 }

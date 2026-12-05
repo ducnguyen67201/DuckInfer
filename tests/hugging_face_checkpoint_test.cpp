@@ -3,6 +3,8 @@
 #include "checkpoint_fixture.hpp"
 #include "model/checkpoint.hpp"
 #include "model/checkpoint_cache.hpp"
+#include "model/family_config.hpp"
+#include "model/qwen2/qwen2_config.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -22,10 +24,13 @@
 namespace {
 
 namespace fs = std::filesystem;
+using duckinfer::model::CheckpointConfigCheck;
 using duckinfer::model::CheckpointDownload;
 using duckinfer::model::CheckpointSnapshot;
+using duckinfer::model::FamilyConfig;
 using duckinfer::model::load_hugging_face_checkpoint;
 using duckinfer::model::remove_cached_model;
+using duckinfer::model::qwen2::Qwen2Config;
 using duckinfer::test::expect;
 using duckinfer::test::Json;
 using duckinfer::test::qwen2_config;
@@ -86,14 +91,17 @@ void expect_requests(const FakeHub & hub, std::initializer_list<std::string_view
 
 void expect_checkpoint(const CheckpointSnapshot & snapshot) {
     const auto & checkpoint = snapshot.checkpoint;
-    expect(checkpoint && checkpoint->config().model_type == "qwen2" && checkpoint->config().vocab_size == 3 &&
-               checkpoint->tensors().size() == 14,
+    expect(checkpoint && checkpoint->model_type() == "qwen2" &&
+               std::get<Qwen2Config>(checkpoint->family_config()).vocab_size == 3 && checkpoint->tensors().size() == 14,
            "The cached checkpoint differs from the fixture");
 }
 
-void expect_load_failure(const fs::path & cache, FakeHub & hub, std::string_view diagnostic) {
+void expect_load_failure(const fs::path &              cache,
+                         FakeHub &                     hub,
+                         std::string_view              diagnostic,
+                         const CheckpointConfigCheck & check = {}) {
     try {
-        static_cast<void>(load_hugging_face_checkpoint(REPO_ID, cache, hub.download()));
+        static_cast<void>(load_hugging_face_checkpoint(REPO_ID, cache, hub.download(), check));
     } catch (const std::exception & error) {
         expect(std::string_view(error.what()).find(diagnostic) != std::string_view::npos,
                "Unexpected diagnostic: " + std::string(error.what()));
@@ -161,6 +169,29 @@ void test_unsupported_config(const fs::path & cache) {
     expect_requests(hub, { REVISION_URL, CONFIG_URL });
 }
 
+void test_backend_config_check_precedes_weights(const fs::path & cache) {
+    constexpr std::string_view  DIAGNOSTIC = "Fixture backend does not support this context length";
+    const CheckpointConfigCheck check      = [DIAGNOSTIC](const FamilyConfig & config) {
+        if (std::get<Qwen2Config>(config).max_position_embeddings == 8) {
+            throw std::runtime_error(std::string(DIAGNOSTIC));
+        }
+    };
+
+    FakeHub cold;
+    expect_load_failure(cache, cold, DIAGNOSTIC, check);
+    expect_requests(cold, { REVISION_URL, CONFIG_URL });
+    expect(!fs::exists(cache / MODEL_KEY / "main"), "Backend rejection published a new revision");
+
+    FakeHub    initial;
+    const auto snapshot = load_hugging_face_checkpoint(REPO_ID, cache, initial.download());
+    expect_checkpoint(snapshot);
+    write_file(snapshot.snapshot_path / "model.safetensors", "invalid SafeTensors data");
+
+    FakeHub warm;
+    expect_load_failure(cache, warm, DIAGNOSTIC, check);
+    expect_requests(warm, {});
+}
+
 void test_interrupted_download(const fs::path & cache) {
     FakeHub hub(Response::InterruptedWeights);
     expect_load_failure(cache, hub, "Interrupted fixture download");
@@ -198,10 +229,16 @@ void test_first_published_revision_wins(const fs::path & cache) {
         }
     };
 
-    const auto checkpoint = load_hugging_face_checkpoint(REPO_ID, cache, delayed_download);
+    std::vector<std::size_t> checked_context_lengths;
+    const auto               checkpoint =
+        load_hugging_face_checkpoint(REPO_ID, cache, delayed_download, [&](const FamilyConfig & config) {
+            checked_context_lengths.push_back(std::get<Qwen2Config>(config).max_position_embeddings);
+        });
     expect_checkpoint(checkpoint);
-    expect(checkpoint.checkpoint->config().max_position_embeddings == 8,
+    expect(std::get<Qwen2Config>(checkpoint.checkpoint->family_config()).max_position_embeddings == 8,
            "The delayed load did not return the published checkpoint");
+    expect(checked_context_lengths == std::vector<std::size_t>{ 16, 8 },
+           "The check did not run for both the staged and winning config");
     expect_requests(first_publisher, { REVISION_URL, CONFIG_URL, WEIGHTS_URL });
 
     const auto directory = cache / MODEL_KEY;
@@ -221,6 +258,7 @@ int main() {
         test_cold_then_warm_cache(directory.path() / "warm");
         test_download_after_removal(directory.path() / "removed");
         test_unsupported_config(directory.path() / "unsupported");
+        test_backend_config_check_precedes_weights(directory.path() / "backend-check");
         test_interrupted_download(directory.path() / "interrupted");
         test_first_published_revision_wins(directory.path() / "race");
         return EXIT_SUCCESS;

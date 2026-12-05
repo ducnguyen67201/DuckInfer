@@ -1,20 +1,29 @@
 #include "model_registry.hpp"
 
-#include "model/qwen2/qwen2_checkpoint.hpp"
+#include "checkpoint_fixture.hpp"
+#include "model/qwen2/qwen2_config.hpp"
 
 #include <cstdlib>
 #include <exception>
 #include <iostream>
 #include <stdexcept>
 #include <string_view>
+#include <variant>
 
 int main() {
     using duckinfer::model::resolve_checkpoint_handler;
     namespace qwen2 = duckinfer::model::qwen2;
 
-    const auto & handler = resolve_checkpoint_handler("qwen2");
-    if (handler.read_config != qwen2::read_config || handler.validate_weights != qwen2::validate_weights) {
-        std::cerr << "qwen2 resolved to the wrong checkpoint handler\n";
+    try {
+        const auto & handler = resolve_checkpoint_handler("qwen2");
+        const auto   config  = handler.read_config(duckinfer::test::qwen2_config());
+        const auto * family  = std::get_if<qwen2::Qwen2Config>(&config);
+        if (family == nullptr || family->vocab_size != 3 || family->num_hidden_layers != 1) {
+            std::cerr << "qwen2 resolved to the wrong checkpoint handler\n";
+            return EXIT_FAILURE;
+        }
+    } catch (const std::exception & error) {
+        std::cerr << "qwen2 config resolution failed: " << error.what() << '\n';
         return EXIT_FAILURE;
     }
 

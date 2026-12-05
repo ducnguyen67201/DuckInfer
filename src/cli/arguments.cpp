@@ -50,8 +50,8 @@ struct ServeOption {
 };
 
 constexpr std::array SERVE_OPTIONS{
-    ServeOption{ MODEL_OPTION, "directory | owner/model", "Load a checkpoint from disk or Hugging Face.",        read_model },
-    ServeOption{ PORT_OPTION,  "port",                    "Set the WebSocket port. Use 0 to let the OS choose.", read_port  },
+    ServeOption{ MODEL_OPTION, "directory | owner/model", "Load a checkpoint from disk or Hugging Face.", read_model },
+    ServeOption{ PORT_OPTION, "port", "Set the WebSocket port. Use 0 to let the OS choose.", read_port },
 };
 
 bool is_option_value(std::string_view value) {

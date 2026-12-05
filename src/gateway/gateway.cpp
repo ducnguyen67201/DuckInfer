@@ -61,18 +61,18 @@ GenerateRequest decode_request(std::string_view payload) {
 std::string encode_event(const ClientRequestId & request_id, const protocol::Event & event) {
     if (const auto * delta = std::get_if<protocol::Delta>(&event)) {
         return Json{
-            { "type",       "delta"            },
+            { "type", "delta" },
             { "request_id", request_id.value() },
-            { "seq",        delta->seq         },
-            { "text",       delta->text        },
+            { "seq", delta->seq },
+            { "text", delta->text },
         }
             .dump();
     }
     const auto & finished = std::get<protocol::Finished>(event);
     return Json{
-        { "type",       "finished"         },
+        { "type", "finished" },
         { "request_id", request_id.value() },
-        { "last_seq",   finished.last_seq  },
+        { "last_seq", finished.last_seq },
     }
         .dump();
 }
@@ -138,9 +138,9 @@ class GatewayServer {
         } catch (const std::exception & error) {
             websocket_.send(connection,
                             Json{
-                                { "type",    "error"      },
+                                { "type", "error" },
                                 { "message", error.what() },
-            }
+                            }
                                 .dump());
         }
     }
@@ -163,10 +163,10 @@ class GatewayServer {
         if (const auto route = routes_.find(engine_id)) {
             websocket_.send(route->connection,
                             Json{
-                                { "type",       "error"                          },
+                                { "type", "error" },
                                 { "request_id", route->client_request_id.value() },
-                                { "message",    error                            },
-            }
+                                { "message", error },
+                            }
                                 .dump());
             routes_.finish(engine_id);
         }

@@ -22,9 +22,9 @@ HTTP chat requests use the same listener. [`ChatCompletions`](/src/gateway/chat_
 
 ## Model checkpoints
 
-`Checkpoint` reads `model_type` from a local `config.json`. The model catalog lists supported types and their handlers in `MODEL_REGISTRY`. The registry is compiled into DuckInfer and rejects unsupported types before opening the weight file. [`@/model-catalog/model_registry.cpp`](/model-catalog/model_registry.cpp)
+`Checkpoint` reads `model_type` from a local `config.json`. The compiled `MODEL_REGISTRY` selects a family-specific config and tensor validator. The checkpoint library supports inspection of Qwen2 and Llama checkpoints and rejects unsupported types before opening the weight file. [`@/model-catalog/model_registry.cpp`](/model-catalog/model_registry.cpp)
 
-To support another model type, implement its `read_config` and `validate_weights` callbacks in a model-specific folder under `src/model/`. Add the handler source to the `duckinfer_checkpoint` target and register the callbacks under its `model_type` in `MODEL_REGISTRY`. The Qwen2 handler validates its config and checks tensor names and shapes after `SafetensorsFile` reads the weights. [`@/CMakeLists.txt`](/CMakeLists.txt) · [`@/src/model/qwen2/qwen2_checkpoint.cpp`](/src/model/qwen2/qwen2_checkpoint.cpp)
+To support another model type, implement its `read_config` and `validate_weights` callbacks in a model-specific folder under `src/model/`. Add the handler source to the `duckinfer_checkpoint` target and register the callbacks under its `model_type` in `MODEL_REGISTRY`. Each handler validates the config and binds named tensors and shapes. A caller can also supply a config check that runs before weights open or download. [`@/CMakeLists.txt`](/CMakeLists.txt) · [`@/src/model/qwen2/qwen2_checkpoint.cpp`](/src/model/qwen2/qwen2_checkpoint.cpp) · [`@/src/model/llama/llama_checkpoint.cpp`](/src/model/llama/llama_checkpoint.cpp)
 
 `Checkpoint` owns the host buffer for one `model.safetensors` file. Tensor views expose names, shapes, and bytes in their stored BF16, FP16, or FP32 type. [Checkpoint loading issue](https://github.com/ducnguyen67201/DuckInfer/issues/11)
 

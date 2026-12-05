@@ -46,7 +46,7 @@ void test_chat_completions(const std::filesystem::path & fixture) {
     write_file(fixture / "tokenizer_config.json",
                Json{
                    { "chat_template", TINY_TEMPLATE },
-    }
+               }
                    .dump());
 
     unsigned int    calls = 0;
@@ -104,9 +104,9 @@ void test_mistral_boundary_tokens(const std::filesystem::path & fixture) {
         "{% elif message.role == 'assistant' %}{{ message.content + eos_token + ' ' }}"
         "{% endif %}{% endfor %}";
     const Json config = {
-        { "chat_template", TEMPLATE                                              },
-        { "bos_token",     "<s>"                                                 },
-        { "eos_token",     { { "__type", "AddedToken" }, { "content", "</s>" } } },
+        { "chat_template", TEMPLATE },
+        { "bos_token", "<s>" },
+        { "eos_token", { { "__type", "AddedToken" }, { "content", "</s>" } } },
     };
     std::filesystem::create_directory(fixture);
     write_file(fixture / "tokenizer.json", TOKENIZER);

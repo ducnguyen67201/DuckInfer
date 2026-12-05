@@ -25,8 +25,8 @@ struct ProgressLabel {
 };
 
 constexpr std::array DOWNLOAD_LABELS{
-    ProgressLabel{ cache::CONFIG_FILENAME,    "[1/2] config.json"       },
-    ProgressLabel{ cache::WEIGHTS_FILENAME,   "[2/2] model.safetensors" },
+    ProgressLabel{ cache::CONFIG_FILENAME, "[1/2] config.json" },
+    ProgressLabel{ cache::WEIGHTS_FILENAME, "[2/2] model.safetensors" },
     ProgressLabel{ cache::TOKENIZER_FILENAME, cache::TOKENIZER_FILENAME },
 };
 

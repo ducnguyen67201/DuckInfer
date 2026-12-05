@@ -52,12 +52,13 @@ std::string snapshot_url(std::string_view repo_id, const fs::path & snapshot) {
     return std::string(HUB_URL) + '/' + std::string(repo_id) + "/resolve/" + snapshot.filename().string() + '/';
 }
 
-std::unique_ptr<Checkpoint> download_checkpoint_files(const std::string &        base_url,
-                                                      const fs::path &           staging,
-                                                      const CheckpointDownload & download) {
+std::unique_ptr<Checkpoint> download_checkpoint_files(const std::string &           base_url,
+                                                      const fs::path &              staging,
+                                                      const CheckpointDownload &    download,
+                                                      const CheckpointConfigCheck & check) {
     const auto config = staging / cache::CONFIG_FILENAME;
     download(base_url + cache::CONFIG_FILENAME, config, MAX_METADATA_BYTES);
-    Checkpoint::validate_config(config);
+    Checkpoint::validate_config(config, check);
     download(base_url + cache::WEIGHTS_FILENAME, staging / cache::WEIGHTS_FILENAME, std::nullopt);
     return std::make_unique<Checkpoint>(staging);
 }
@@ -72,17 +73,18 @@ void download_tokenizer_file(const std::string & base_url, const fs::path & file
     }
 }
 
-CheckpointSnapshot load_checkpoint_from_snapshot(std::string_view           repo_id,
-                                                 const fs::path &           cache_root,
-                                                 const CheckpointDownload & download,
-                                                 const fs::path &           snapshot) {
+CheckpointSnapshot load_checkpoint_from_snapshot(std::string_view              repo_id,
+                                                 const fs::path &              cache_root,
+                                                 const CheckpointDownload &    download,
+                                                 const fs::path &              snapshot,
+                                                 const CheckpointConfigCheck & check) {
     if (cache::has_checkpoint(snapshot)) {
-        auto checkpoint = std::make_unique<Checkpoint>(snapshot);
+        auto checkpoint = std::make_unique<Checkpoint>(snapshot, check);
         return { std::move(checkpoint), snapshot };
     }
 
     const storage::StagingDirectory staging(cache_root, DOWNLOAD_PREFIX);
-    auto checkpoint = download_checkpoint_files(snapshot_url(repo_id, snapshot), staging.path(), download);
+    auto checkpoint = download_checkpoint_files(snapshot_url(repo_id, snapshot), staging.path(), download, check);
     cache::publish_checkpoint_files(staging.path(), snapshot);
     return { std::move(checkpoint), snapshot };
 }
@@ -105,19 +107,21 @@ fs::path ensure_tokenizer_file(std::string_view           repo_id,
 
 }  // namespace
 
-CheckpointSnapshot load_hugging_face_checkpoint(std::string_view           repo_id,
-                                                const fs::path &           cache_root,
-                                                const CheckpointDownload & download) {
+CheckpointSnapshot load_hugging_face_checkpoint(std::string_view              repo_id,
+                                                const fs::path &              cache_root,
+                                                const CheckpointDownload &    download,
+                                                const CheckpointConfigCheck & check) {
     const auto model_cache_directory = cache::model_directory(cache_root, repo_id);
     const auto cached_path           = cache::cached_snapshot_path(model_cache_directory);
     if (cached_path.has_value()) {
-        return load_checkpoint_from_snapshot(repo_id, cache_root, download, cached_path.value());
+        return load_checkpoint_from_snapshot(repo_id, cache_root, download, cached_path.value(), check);
     }
 
     fs::create_directories(cache_root);
     storage::StagingDirectory staging(cache_root, DOWNLOAD_PREFIX);
     const auto                staged_snapshot = prepare_download_snapshot(repo_id, staging.path(), download);
-    auto checkpoint = download_checkpoint_files(snapshot_url(repo_id, staged_snapshot), staged_snapshot, download);
+    auto                      checkpoint =
+        download_checkpoint_files(snapshot_url(repo_id, staged_snapshot), staged_snapshot, download, check);
 
     const auto published = cache::publish_snapshot(model_cache_directory, staging, staged_snapshot);
     if (published.published_from_staging) {
@@ -130,7 +134,7 @@ CheckpointSnapshot load_hugging_face_checkpoint(std::string_view           repo_
     }
 
     checkpoint.reset();
-    return load_checkpoint_from_snapshot(repo_id, cache_root, download, published.path);
+    return load_checkpoint_from_snapshot(repo_id, cache_root, download, published.path, check);
 }
 
 fs::path load_hugging_face_tokenizer(std::string_view           repo_id,

@@ -1,5 +1,6 @@
 #include "checkpoint.hpp"
 
+#include "family_config.hpp"
 #include "model_registry.hpp"
 #include "safetensors.hpp"
 #include "storage/filesystem.hpp"
@@ -13,6 +14,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 
 namespace duckinfer::model {
 namespace {
@@ -34,29 +36,32 @@ const std::string & read_model_type(const Json & config) {
 
 struct Checkpoint::ResolvedConfig {
     const CheckpointHandler & handler;
-    CheckpointConfig          config;
+    FamilyConfig              config;
 };
 
-Checkpoint::ResolvedConfig Checkpoint::read_config(const std::filesystem::path & path) {
+Checkpoint::ResolvedConfig Checkpoint::read_config(const std::filesystem::path & path,
+                                                   const CheckpointConfigCheck & check) {
     const auto    filename = storage::path_to_utf8(path);
     std::ifstream file(path);
     if (!file) {
         throw std::runtime_error("Could not open checkpoint config '" + filename + "'");
     }
 
-    try {
-        const auto   config_json        = Json::parse(file);
-        const auto & model_type         = read_model_type(config_json);
-        const auto & checkpoint_handler = resolve_checkpoint_handler(model_type);
-        return ResolvedConfig{
-            .handler = checkpoint_handler,
-            .config  = checkpoint_handler.read_config(config_json),
-        };
-    } catch (const Json::exception & error) {
-        throw std::runtime_error("Invalid checkpoint config '" + filename + "': " + error.what());
-    } catch (const std::invalid_argument & error) {
-        throw std::runtime_error("Invalid checkpoint config '" + filename + "': " + error.what());
+    auto resolved = [&]() -> ResolvedConfig {
+        try {
+            const auto   config_json = Json::parse(file);
+            const auto & handler     = resolve_checkpoint_handler(read_model_type(config_json));
+            return { handler, handler.read_config(config_json) };
+        } catch (const Json::exception & error) {
+            throw std::runtime_error("Invalid checkpoint config '" + filename + "': " + error.what());
+        } catch (const std::invalid_argument & error) {
+            throw std::runtime_error("Invalid checkpoint config '" + filename + "': " + error.what());
+        }
+    }();
+    if (check) {
+        check(resolved.config);
     }
+    return resolved;
 }
 
 std::string_view checkpoint_field_name(CheckpointField field) {
@@ -89,11 +94,11 @@ std::string_view checkpoint_field_name(CheckpointField field) {
     throw std::logic_error("Unknown checkpoint field");
 }
 
-Checkpoint::Checkpoint(const std::filesystem::path & directory) :
-    Checkpoint(directory, read_config(directory / "config.json")) {}
+Checkpoint::Checkpoint(const std::filesystem::path & directory, const CheckpointConfigCheck & check) :
+    Checkpoint(directory, read_config(directory / "config.json", check)) {}
 
-void Checkpoint::validate_config(const std::filesystem::path & path) {
-    static_cast<void>(read_config(path));
+void Checkpoint::validate_config(const std::filesystem::path & path, const CheckpointConfigCheck & check) {
+    static_cast<void>(read_config(path, check));
 }
 
 Checkpoint::Checkpoint(const std::filesystem::path & directory, ResolvedConfig resolved) :
@@ -102,7 +107,11 @@ Checkpoint::Checkpoint(const std::filesystem::path & directory, ResolvedConfig r
     resolved.handler.validate_weights(config_, weights_.tensors());
 }
 
-const CheckpointConfig & Checkpoint::config() const {
+std::string_view Checkpoint::model_type() const {
+    return std::visit([]<typename Config>(const Config &) { return Config::MODEL_TYPE; }, config_);
+}
+
+const FamilyConfig & Checkpoint::family_config() const {
     return config_;
 }
 

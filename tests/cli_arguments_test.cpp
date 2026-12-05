@@ -46,12 +46,12 @@ void verify_serve_arguments() {
     expect(ephemeral && ephemeral->port == 0, "Serve rejected the ephemeral port");
 
     constexpr std::array ORDERINGS{
-        std::array{ "serve",   "--model",    MODEL_SOURCE, "--port",     "65535"      },
-        std::array{ "serve",   "--port",     "65535",      "--model",    MODEL_SOURCE },
-        std::array{ "--model", MODEL_SOURCE, "serve",      "--port",     "65535"      },
-        std::array{ "--port",  "65535",      "serve",      "--model",    MODEL_SOURCE },
-        std::array{ "--model", MODEL_SOURCE, "--port",     "65535",      "serve"      },
-        std::array{ "--port",  "65535",      "--model",    MODEL_SOURCE, "serve"      },
+        std::array{ "serve", "--model", MODEL_SOURCE, "--port", "65535" },
+        std::array{ "serve", "--port", "65535", "--model", MODEL_SOURCE },
+        std::array{ "--model", MODEL_SOURCE, "serve", "--port", "65535" },
+        std::array{ "--port", "65535", "serve", "--model", MODEL_SOURCE },
+        std::array{ "--model", MODEL_SOURCE, "--port", "65535", "serve" },
+        std::array{ "--port", "65535", "--model", MODEL_SOURCE, "serve" },
     };
     for (const auto & arguments : ORDERINGS) {
         const auto parsed = parse_serve_arguments(arguments);

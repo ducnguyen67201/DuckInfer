@@ -35,15 +35,16 @@ model::CheckpointDownload download_with_progress(CheckpointDownloadProgress & pr
 
 }  // namespace
 
-std::unique_ptr<model::Checkpoint> load_checkpoint(const std::filesystem::path & source) {
+std::unique_ptr<model::Checkpoint> load_checkpoint(const std::filesystem::path &        source,
+                                                   const model::CheckpointConfigCheck & check) {
     const auto model_id = hugging_face_model_id(source);
     if (!model_id) {
-        return std::make_unique<model::Checkpoint>(source);
+        return std::make_unique<model::Checkpoint>(source, check);
     }
 
     CheckpointDownloadProgress progress;
     auto snapshot = model::load_hugging_face_checkpoint(*model_id, model::default_checkpoint_cache(),
-                                                        download_with_progress(progress));
+                                                        download_with_progress(progress), check);
     if (progress.downloaded_files()) {
         std::cerr << "Checkpoint cached at " << storage::path_to_utf8(snapshot.snapshot_path) << '\n';
     }
