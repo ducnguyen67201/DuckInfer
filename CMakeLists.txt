@@ -38,6 +38,16 @@ target_include_directories(duckinfer_checkpoint PUBLIC src model-catalog)
 target_link_libraries(duckinfer_checkpoint PUBLIC nlohmann_json::nlohmann_json PRIVATE duckinfer_storage)
 target_compile_features(duckinfer_checkpoint PUBLIC cxx_std_20)
 
+add_library(duckinfer_cpu_decoder STATIC
+    src/model/cpu/cpu_ops.cpp
+    src/model/cpu/dense_layer.cpp
+    src/model/cpu/dense_decoder.cpp
+    src/model/cpu/normalization.cpp
+    src/model/llama/llama_model.cpp
+    src/model/qwen2/qwen2_model.cpp
+)
+target_link_libraries(duckinfer_cpu_decoder PUBLIC duckinfer_checkpoint)
+
 set(DUCKINFER_TOKENIZER_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/tokenizer")
 set(DUCKINFER_TOKENIZER_BUILD "${CMAKE_CURRENT_BINARY_DIR}/tokenizer")
 set(DUCKINFER_TOKENIZER_ARCHIVE
@@ -161,6 +171,16 @@ if(BUILD_TESTING)
     target_link_libraries(duckinfer_model_registry_test PRIVATE duckinfer_checkpoint)
     add_test(NAME model_registry COMMAND duckinfer_model_registry_test)
     set_tests_properties(model_registry PROPERTIES LABELS unit)
+
+    add_executable(duckinfer_native_cpu_decoder_test tests/native_cpu_decoder_test.cpp)
+    target_link_libraries(duckinfer_native_cpu_decoder_test PRIVATE duckinfer_cpu_decoder)
+    add_test(NAME native_cpu_decoder COMMAND duckinfer_native_cpu_decoder_test)
+    set_tests_properties(native_cpu_decoder PROPERTIES LABELS integration)
+
+    add_executable(duckinfer_cpu_normalization_test tests/cpu_normalization_test.cpp)
+    target_link_libraries(duckinfer_cpu_normalization_test PRIVATE duckinfer_cpu_decoder)
+    add_test(NAME cpu_normalization COMMAND duckinfer_cpu_normalization_test)
+    set_tests_properties(cpu_normalization PROPERTIES LABELS unit)
 
     add_executable(duckinfer_inspect_checkpoint_test
         tests/inspect_checkpoint_test.cpp
