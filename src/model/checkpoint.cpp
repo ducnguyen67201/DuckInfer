@@ -152,7 +152,11 @@ Checkpoint::Checkpoint(const std::filesystem::path & directory,
 }
 
 std::string_view Checkpoint::model_type() const {
-    return std::visit([]<typename Config>(const Config &) { return Config::MODEL_TYPE; }, config_);
+    return std::visit(
+        []<typename Config>(const Config &) {
+            return Config::MODEL_TYPE;
+        },
+        config_);
 }
 
 const FamilyConfig & Checkpoint::family_config() const {

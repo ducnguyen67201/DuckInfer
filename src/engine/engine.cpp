@@ -81,7 +81,11 @@ void reply_to_generation(zmq::socket_t &            socket,
                          const ModelRunner *        model_runner,
                          const protocol::Generate & request) {
     const auto result  = generate(model_runner, request);
-    const auto payload = std::visit([](const auto & response) { return protocol::encode(response); }, result);
+    const auto payload = std::visit(
+        [](const auto & response) {
+            return protocol::encode(response);
+        },
+        result);
     if (!send_message(socket, routing_identity, payload)) {
         std::cerr << "Timed out sending the generation result\n";
     }

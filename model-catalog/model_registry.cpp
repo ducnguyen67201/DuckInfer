@@ -24,7 +24,9 @@ using ModelRegistry = std::map<std::string_view, CheckpointHandler>;
 template <auto ReadConfig, auto ValidateWeights> constexpr CheckpointHandler checkpoint_handler() {
     using Config = std::invoke_result_t<decltype(ReadConfig), const nlohmann::json &>;
     return {
-        .read_config = [](const nlohmann::json & config) -> FamilyConfig { return ReadConfig(config); },
+        .read_config = [](const nlohmann::json & config) -> FamilyConfig {
+            return ReadConfig(config);
+        },
         .validate_weights =
             [](const FamilyConfig & config, std::span<const TensorView> weights) {
                 ValidateWeights(std::get<Config>(config), weights);

@@ -113,7 +113,9 @@ class EngineProcess::Impl {
         uv_close(reinterpret_cast<uv_handle_t *>(&startup_timer_), nullptr);
         uv_close(reinterpret_cast<uv_handle_t *>(&interrupt_), nullptr);
         uv_close(reinterpret_cast<uv_handle_t *>(&terminate_), nullptr);
-        loop_thread_ = std::thread([this] { uv_run(&loop_, UV_RUN_DEFAULT); });
+        loop_thread_ = std::thread([this] {
+            uv_run(&loop_, UV_RUN_DEFAULT);
+        });
     }
 
     const std::string & endpoint() const { return endpoint_; }

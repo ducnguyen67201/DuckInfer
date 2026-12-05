@@ -45,7 +45,9 @@ protocol::GenerationResult generate_result(EngineClient &             client,
 EngineWorker::EngineWorker(std::string endpoint, EventHandler on_event, ErrorHandler on_error) :
     on_event_(std::move(on_event)),
     on_error_(std::move(on_error)),
-    thread_([this, endpoint = std::move(endpoint)]() mutable { process_requests(std::move(endpoint)); }) {}
+    thread_([this, endpoint = std::move(endpoint)]() mutable {
+        process_requests(std::move(endpoint));
+    }) {}
 
 EngineWorker::~EngineWorker() {
     {
@@ -90,7 +92,9 @@ void EngineWorker::discard(std::span<const protocol::EngineRequestId> request_id
 // Shutdown wakes the worker and returns an empty result to end the loop.
 std::optional<EngineWorker::PendingRequest> EngineWorker::wait_for_next_request() {
     std::unique_lock lock(mutex_);
-    request_available_.wait(lock, [this] { return stopping_.load() || !requests_.empty(); });
+    request_available_.wait(lock, [this] {
+        return stopping_.load() || !requests_.empty();
+    });
     if (stopping_.load()) {
         return std::nullopt;
     }

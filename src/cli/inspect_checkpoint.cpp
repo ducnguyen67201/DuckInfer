@@ -60,8 +60,11 @@ void inspect_checkpoint(const std::filesystem::path & source, std::ostream & out
     for (const auto & tensor : checkpoint->tensors()) {
         tensors.push_back(describe_tensor(tensor));
     }
-    const auto config =
-        std::visit([](const auto & family) { return describe_config(family); }, checkpoint->family_config());
+    const auto config = std::visit(
+        [](const auto & family) {
+            return describe_config(family);
+        },
+        checkpoint->family_config());
     out << Json{ { "config", config }, { "tensors", std::move(tensors) } }.dump() << '\n';
 }
 

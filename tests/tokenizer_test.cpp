@@ -89,7 +89,11 @@ void test_bpe(const fs::path & fixture) {
 
     expect(tokenizer.encode({}).empty(), "An empty prompt returned token IDs");
     expect(tokenizer.decode({}).empty(), "An empty token list returned text");
-    expect_runtime_error([&tokenizer] { static_cast<void>(tokenizer.encode("\xff"sv)); }, "Could not encode text");
+    expect_runtime_error(
+        [&tokenizer] {
+            static_cast<void>(tokenizer.encode("\xff"sv));
+        },
+        "Could not encode text");
 }
 
 void test_wordpiece(const fs::path & fixture) {
@@ -105,12 +109,19 @@ void test_wordpiece(const fs::path & fixture) {
 }
 
 void test_invalid_files(const fs::path & directory) {
-    expect_runtime_error([&directory] { static_cast<void>(Tokenizer(directory / "missing.json")); },
-                         "Could not open tokenizer file");
+    expect_runtime_error(
+        [&directory] {
+            static_cast<void>(Tokenizer(directory / "missing.json"));
+        },
+        "Could not open tokenizer file");
 
     const auto malformed = directory / "malformed.json";
     write_file(malformed, R"({"model":)");
-    expect_runtime_error([&malformed] { static_cast<void>(Tokenizer(malformed)); }, "Could not load tokenizer file");
+    expect_runtime_error(
+        [&malformed] {
+            static_cast<void>(Tokenizer(malformed));
+        },
+        "Could not load tokenizer file");
 }
 
 }  // namespace

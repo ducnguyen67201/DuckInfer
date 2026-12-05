@@ -59,7 +59,11 @@ std::unique_ptr<model::DecoderModel> make_cpu_decoder(const model::Checkpoint & 
 }  // namespace
 
 void require_cpu_support(const model::FamilyConfig & config) {
-    std::visit([](const auto & settings) { check_cpu_config(settings); }, config);
+    std::visit(
+        [](const auto & settings) {
+            check_cpu_config(settings);
+        },
+        config);
 }
 
 ModelRunner::ModelRunner(std::unique_ptr<ExecutionBackend> backend, const model::Checkpoint & checkpoint) :

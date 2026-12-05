@@ -1,0 +1,178 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "DuckInfer model architecture support",
+    "subtitle": "Native CPU generation with Qwen2 and TinyLlama",
+    "output": "model-architecture-support.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/ducnguyen67201/DuckInfer.git",
+      "revision": "fe0e3775fea371d4df845879204d992965de06ae",
+      "provider": "github"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "snapshot",
+      "type": "external",
+      "label": "Model snapshot",
+      "sublabel": "Config and SafeTensors",
+      "tag": "External data",
+      "explanation": "Use a pinned Hugging Face revision or an explicit local directory. The loader reads checkpoint data and uses its compiled catalog.",
+      "sources": [
+        {
+          "path": "src/model/hugging_face_checkpoint.cpp",
+          "line": 51,
+          "end_line": 62,
+          "label": "Pinned asset and download order"
+        }
+      ]
+    },
+    {
+      "id": "checkpoint",
+      "type": "backend",
+      "label": "Checkpoint library",
+      "sublabel": "Parse model_type and validate tensors",
+      "tag": "Implemented",
+      "explanation": "The catalog selects a family parser and validator. Execution callers can check CPU compatibility before the loader opens or requests weights. Inspection uses checkpoint checks.",
+      "sources": [
+        {
+          "path": "src/model/checkpoint.cpp",
+          "line": 40,
+          "end_line": 54,
+          "label": "Existing config dispatch"
+        },
+        {
+          "path": "model-catalog/model_registry.cpp",
+          "line": 29,
+          "end_line": 40,
+          "label": "Existing family catalog"
+        },
+        {
+          "path": "src/model/hugging_face_checkpoint.cpp",
+          "line": 75,
+          "end_line": 87,
+          "label": "Pinned snapshot reuse"
+        }
+      ]
+    },
+    {
+      "id": "reject",
+      "type": "security",
+      "label": "Explicit load error",
+      "sublabel": "Family, options, or weight format",
+      "tag": "Implemented",
+      "sources": [
+        {
+          "path": "model-catalog/model_registry.cpp",
+          "line": 29,
+          "end_line": 39,
+          "label": "Existing unsupported-family error"
+        }
+      ],
+      "explanation": "Unknown families and unsupported CPU config options fail during preflight. File and tensor validation failures report the incompatible format or tensor when that data is available."
+    },
+    {
+      "id": "cpu",
+      "type": "backend",
+      "label": "CPU decoder factory",
+      "sublabel": "Build by typed family config",
+      "tag": "Two families implemented",
+      "explanation": "The execution target dispatches once at startup. Qwen2 and Llama each define tensor bindings, and share the dense CPU forward pass where their math agrees.",
+      "sources": [
+        {
+          "path": "src/model/qwen2/qwen2_checkpoint.cpp",
+          "line": 104,
+          "end_line": 126,
+          "label": "Existing Qwen2 tensor contract"
+        },
+        {
+          "path": "src/engine/model_runner.cpp",
+          "line": 14,
+          "end_line": 26,
+          "label": "Existing model preparation seam"
+        }
+      ]
+    },
+    {
+      "id": "runner",
+      "type": "backend",
+      "label": "ModelRunner",
+      "sublabel": "Prefill and cached decode",
+      "tag": "CLI implemented",
+      "explanation": "One prepared decoder shares immutable weights. Every request owns its token position and per-layer KV cache. Real-token HTTP and WebSocket delivery belong to the serving work.",
+      "sources": [
+        {
+          "path": "src/engine/model_runner.hpp",
+          "line": 15,
+          "end_line": 25,
+          "label": "Existing ModelRunner class"
+        },
+        {
+          "path": "src/engine/engine.cpp",
+          "line": 116,
+          "end_line": 124,
+          "label": "Current fixed-response serve path"
+        }
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "read",
+      "from": "snapshot",
+      "to": "checkpoint",
+      "label": "Pinned assets"
+    },
+    {
+      "id": "reject",
+      "from": "checkpoint",
+      "to": "reject",
+      "label": "Validation fails",
+      "variant": "dashed"
+    },
+    {
+      "id": "build",
+      "from": "checkpoint",
+      "to": "cpu",
+      "label": "Typed config + tensors",
+      "variant": "emphasis"
+    },
+    {
+      "id": "run",
+      "from": "cpu",
+      "to": "runner",
+      "label": "Prepared DecoderModel",
+      "variant": "emphasis"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Config drives construction",
+      "items": [
+        "The family parser supplies layer count, dimensions, and supported options.",
+        "Family code binds the tensors and defines the normalization, attention, and MLP order."
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "First architecture extension",
+      "items": [
+        "TinyLlama exercises the Llama CPU decoder.",
+        "DeepSeek-R1-Distill-Qwen exercises the same Qwen2 decoder with a separate output head."
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "Later native DeepSeek work",
+      "items": [
+        "V2-Lite requires indexed weight shards, a measured memory plan, latent attention, and expert routing."
+      ]
+    }
+  ]
+}

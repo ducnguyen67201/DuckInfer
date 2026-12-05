@@ -87,8 +87,12 @@ class GatewayServer {
         websocket_(
             io_,
             port,
-            [this](ConnectionId connection, std::string_view payload) { accept_request(connection, payload); },
-            [this](ConnectionId connection) { engine_worker_.discard(routes_.disconnect(connection)); },
+            [this](ConnectionId connection, std::string_view payload) {
+                accept_request(connection, payload);
+            },
+            [this](ConnectionId connection) {
+                engine_worker_.discard(routes_.disconnect(connection));
+            },
             [this, &chat_completions](std::string_view body, WebSocketEndpoint::HttpReply respond) {
                 if (!chat_completions.has_value()) {
                     respond(ChatCompletions::unavailable());
@@ -106,7 +110,9 @@ class GatewayServer {
         engine_worker_(
             engine_endpoint,
             [this](protocol::Event event) {
-                boost::asio::post(io_, [this, event = std::move(event)] { deliver_event(event); });
+                boost::asio::post(io_, [this, event = std::move(event)] {
+                    deliver_event(event);
+                });
             },
             [this](protocol::EngineRequestId request_id, std::string error) {
                 boost::asio::post(io_, [this, request_id = std::move(request_id), error = std::move(error)] {
@@ -173,8 +179,11 @@ class GatewayServer {
     }
 
     void deliver_event(const protocol::Event & event) {
-        const auto & engine_id =
-            std::visit([](const auto & reply) -> const protocol::EngineRequestId & { return reply.request_id; }, event);
+        const auto & engine_id = std::visit(
+            [](const auto & reply) -> const protocol::EngineRequestId & {
+                return reply.request_id;
+            },
+            event);
         const auto route = routes_.find(engine_id);
         if (!route) {
             return;
