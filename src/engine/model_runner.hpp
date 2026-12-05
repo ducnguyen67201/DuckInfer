@@ -4,6 +4,7 @@
 #include "backend/execution_backend.hpp"
 #include "model/checkpoint.hpp"
 #include "model/decoder_model.hpp"
+#include "sampling/sampling_config.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -22,8 +23,10 @@ class ModelRunner {
     explicit ModelRunner(const model::Checkpoint & checkpoint);
 
     std::unique_ptr<model::DecoderRequest> start_request() const;
-    std::vector<std::uint32_t> generate(std::span<const std::uint32_t> prompt, std::size_t max_new_tokens) const;
-    bool                       is_eos_token(std::uint32_t token_id) const;
+    std::vector<std::uint32_t>             generate(std::span<const std::uint32_t> prompt,
+                                                    std::size_t                    max_new_tokens,
+                                                    const SamplingConfig &         sampling = {}) const;
+    bool                                   is_eos_token(std::uint32_t token_id) const;
 
     bool                              has_embedding_weights() const;
     const BackendTensor &             embedding_weights() const;
@@ -35,6 +38,7 @@ class ModelRunner {
     std::unique_ptr<ExecutionBackend>    backend_;
     std::unique_ptr<BackendTensor>       embedding_weights_;
     std::unique_ptr<model::DecoderModel> decoder_;
+    SamplingConfig                       model_sampling_defaults_;
 };
 
 }  // namespace duckinfer

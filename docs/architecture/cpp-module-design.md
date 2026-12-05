@@ -20,6 +20,14 @@ HTTP chat requests use the same listener. [`ChatCompletions`](/src/gateway/chat_
 
 `Engine` owns the `EngineEndpoint`, which binds a ZMQ ROUTER socket. The ZMQ routing identity selects the destination connection. The request ID identifies which request the reply belongs to. The live engine owns the prepared embedding tensor when a model is selected. Scheduling is planned. [`@/src/engine/engine.hpp`](/src/engine/engine.hpp) · [`@/src/engine/model_runner.hpp`](/src/engine/model_runner.hpp)
 
+### Token selection
+
+![DuckInfer applies checkpoint sampling defaults and request overrides to the engine defaults. ModelRunner passes the resolved settings and prompt to a request-local sampler, which selects IDs from decoder logits and tracks token history.](/docs/architecture/token-sampling.svg)
+
+At model startup, `Checkpoint` reads supported sampling fields from the optional `generation_config.json` beside `config.json`. Hugging Face metadata comes from the same pinned revision as the weights. `ModelRunner` retains the model defaults after checkpoint release. At generation time it applies caller overrides field by field. The CLI and HTTP request wiring is in later slices of the stack.
+
+The runner creates one `TokenSampler` per request. The decoder produces logits. The sampler applies repetition penalty to distinct token IDs seen in the prompt and output, selects the next token, and tracks its own random state. [Editable sampling diagram](/docs/architecture/token-sampling.json)
+
 ## Model checkpoints
 
 `Checkpoint` reads `model_type` from a local `config.json`. The compiled `MODEL_REGISTRY` selects a family-specific config and tensor validator. The checkpoint library supports inspection of Qwen2 and Llama checkpoints and rejects unsupported types before opening the weight file. [`@/model-catalog/model_registry.cpp`](/model-catalog/model_registry.cpp)

@@ -1,0 +1,237 @@
+{
+  "schema_version": 1,
+  "diagram_type": "class",
+  "meta": {
+    "title": "DuckInfer token sampling",
+    "subtitle": "Checkpoint presets and request overrides",
+    "output": "token-sampling.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/ducnguyen67201/DuckInfer.git",
+      "revision": "fe0e3775fea371d4df845879204d992965de06ae",
+      "provider": "github"
+    }
+  },
+  "layout": {
+    "mode": "grid",
+    "typeW": 225,
+    "typeMaxW": 270,
+    "gapX": 135,
+    "gapY": 80
+  },
+  "types": [
+    {
+      "id": "defaults",
+      "kind": "record",
+      "label": "1. DuckInfer defaults",
+      "row": 0,
+      "col": 0,
+      "sublabel": "Base values"
+    },
+    {
+      "id": "preset",
+      "kind": "record",
+      "label": "2. Model preset",
+      "row": 0,
+      "col": 1,
+      "sublabel": "Optional generation_config.json",
+      "sources": [
+        {
+          "path": "src/cli/checkpoint_source.cpp",
+          "line": 38,
+          "end_line": 50,
+          "label": "Committed checkpoint loading baseline"
+        }
+      ],
+      "attributes": [
+        {
+          "name": "generation_config.json",
+          "type": "optional",
+          "visibility": "public"
+        }
+      ]
+    },
+    {
+      "id": "overrides",
+      "kind": "record",
+      "label": "3. CLI or HTTP overrides",
+      "row": 0,
+      "col": 2,
+      "sublabel": "Only fields supplied by the request"
+    },
+    {
+      "id": "runner",
+      "kind": "class",
+      "label": "ModelRunner",
+      "row": 2,
+      "col": 1,
+      "methods": [
+        {
+          "name": "generate",
+          "parameters": "prompt, budget, options",
+          "returns": "token IDs",
+          "visibility": "public"
+        }
+      ],
+      "sources": [
+        {
+          "path": "src/engine/model_runner.hpp",
+          "line": 15,
+          "end_line": 25,
+          "label": "Committed runner baseline"
+        }
+      ],
+      "sublabel": "Runs one generation request"
+    },
+    {
+      "id": "decoder",
+      "kind": "interface",
+      "label": "DecoderRequest",
+      "row": 3,
+      "col": 0,
+      "methods": [
+        {
+          "name": "forward",
+          "parameters": "token IDs",
+          "returns": "logits",
+          "visibility": "public"
+        }
+      ],
+      "sublabel": "Computes next-token logits on CPU"
+    },
+    {
+      "id": "sampler",
+      "kind": "class",
+      "label": "TokenSampler",
+      "row": 3,
+      "col": 2,
+      "methods": [
+        {
+          "name": "TokenSampler",
+          "parameters": "effective config, prompt IDs",
+          "visibility": "public"
+        },
+        {
+          "name": "select",
+          "parameters": "logits, vocabulary_size",
+          "returns": "token ID",
+          "visibility": "public"
+        }
+      ],
+      "sublabel": "Owns seen-token history and RNG",
+      "attributes": [
+        {
+          "name": "seen_tokens_",
+          "type": "seen token IDs",
+          "visibility": "private"
+        }
+      ]
+    },
+    {
+      "id": "config",
+      "kind": "record",
+      "label": "SamplingConfig",
+      "row": 1,
+      "col": 1,
+      "attributes": [
+        {
+          "name": "temperature",
+          "visibility": "public"
+        },
+        {
+          "name": "top_k",
+          "visibility": "public"
+        },
+        {
+          "name": "min_p",
+          "visibility": "public"
+        },
+        {
+          "name": "top_p",
+          "visibility": "public"
+        },
+        {
+          "name": "repetition_penalty",
+          "visibility": "public"
+        },
+        {
+          "name": "seed",
+          "visibility": "public"
+        }
+      ],
+      "sublabel": "Resolved once per request"
+    }
+  ],
+  "relationships": [
+    {
+      "id": "base-settings",
+      "from": "config",
+      "to": "defaults",
+      "kind": "dependency",
+      "label": "Start from"
+    },
+    {
+      "id": "model-settings",
+      "from": "config",
+      "to": "preset",
+      "kind": "dependency",
+      "label": "Load at startup"
+    },
+    {
+      "id": "request-settings",
+      "from": "config",
+      "to": "overrides",
+      "kind": "dependency",
+      "label": "Apply last"
+    },
+    {
+      "id": "resolved-settings",
+      "from": "runner",
+      "to": "config",
+      "kind": "dependency",
+      "label": "Resolves"
+    },
+    {
+      "id": "scores",
+      "from": "runner",
+      "to": "decoder",
+      "kind": "dependency",
+      "label": "Gets logits"
+    },
+    {
+      "id": "select",
+      "from": "runner",
+      "to": "sampler",
+      "kind": "dependency",
+      "label": "Creates per request"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Configuration precedence",
+      "items": [
+        "Start from DuckInfer defaults, apply any model preset loaded at checkpoint startup, then overlay the explicit CLI or HTTP fields.",
+        "A checkpoint without generation_config.json uses DuckInfer defaults. A request can override any supported field from the model."
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "One selection per decode step",
+      "items": [
+        "The CPU decoder yields logits. When repetition penalty is active, TokenSampler seeds its seen-token set from the prompt and records each selected token. It uses the set to adjust logits before selection.",
+        "After penalty, choose greedily or apply temperature, top-k, min-p and top-p before drawing. The request owns its sampler and random generator."
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Sources in this checkout",
+      "items": [
+        "Optional preset loading · src/model/checkpoint.cpp:59–66",
+        "Request merge and sampler calls · src/engine/model_runner.cpp:99–127",
+        "Sampler API and internal state · src/sampling/token_sampler.hpp:16–29",
+        "See the linked repository baseline for the pre-existing checkpoint and runner types."
+      ]
+    }
+  ]
+}

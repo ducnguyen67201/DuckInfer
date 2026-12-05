@@ -35,11 +35,14 @@ bool                     remove_cached_model(std::string_view              model
 
 namespace checkpoint_cache {
 
-inline constexpr char MAIN_REVISION_FILENAME[]    = "main";
-inline constexpr char CONFIG_FILENAME[]           = "config.json";
-inline constexpr char WEIGHTS_FILENAME[]          = "model.safetensors";
-inline constexpr char TOKENIZER_FILENAME[]        = "tokenizer.json";
-inline constexpr char TOKENIZER_CONFIG_FILENAME[] = "tokenizer_config.json";
+inline constexpr char          MAIN_REVISION_FILENAME[]             = "main";
+inline constexpr char          CONFIG_FILENAME[]                    = "config.json";
+inline constexpr char          GENERATION_CONFIG_FILENAME[]         = "generation_config.json";
+inline constexpr char          GENERATION_CONFIG_MISSING_FILENAME[] = ".generation_config_missing";
+inline constexpr char          WEIGHTS_FILENAME[]                   = "model.safetensors";
+inline constexpr char          TOKENIZER_FILENAME[]                 = "tokenizer.json";
+inline constexpr char          TOKENIZER_CONFIG_FILENAME[]          = "tokenizer_config.json";
+inline constexpr std::uint64_t MAX_GENERATION_CONFIG_BYTES          = 1U << 20U;
 
 struct SnapshotPublication {
     std::filesystem::path path;

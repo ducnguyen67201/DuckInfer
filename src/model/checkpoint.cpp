@@ -1,12 +1,16 @@
 #include "checkpoint.hpp"
 
+#include "checkpoint_cache.hpp"
 #include "family_config.hpp"
 #include "model_registry.hpp"
 #include "safetensors.hpp"
+#include "sampling/sampling_config.hpp"
+#include "sampling/sampling_json.hpp"
 #include "storage/filesystem.hpp"
 
 #include <filesystem>
 #include <fstream>
+#include <ios>
 #include <nlohmann/json.hpp>
 #include <nlohmann/json_fwd.hpp>
 #include <span>
@@ -30,6 +34,37 @@ const std::string & read_model_type(const Json & config) {
         }
     }
     throw std::invalid_argument("model_type must be a nonempty string");
+}
+
+SamplingConfig parse_generation_defaults(const std::filesystem::path & path) {
+    const auto filename = storage::path_to_utf8(path);
+    if (!std::filesystem::is_regular_file(path)) {
+        throw std::runtime_error("Expected a regular generation config file '" + filename + "'");
+    }
+    if (std::filesystem::file_size(path) > checkpoint_cache::MAX_GENERATION_CONFIG_BYTES) {
+        throw std::runtime_error("Generation config exceeds the size limit for '" + filename + "'");
+    }
+    std::ifstream file(path, std::ios::binary);
+    if (!file) {
+        throw std::runtime_error("Could not open generation config '" + filename + "'");
+    }
+    try {
+        return sampling_json::parse_model_defaults(Json::parse(file));
+    } catch (const Json::exception & error) {
+        throw std::runtime_error("Invalid generation config '" + filename + "': " + error.what());
+    } catch (const std::invalid_argument & error) {
+        throw std::runtime_error("Invalid generation config '" + filename + "': " + error.what());
+    }
+}
+
+SamplingConfig load_generation_defaults(const std::filesystem::path & directory, GenerationDefaultsMode defaults) {
+    if (defaults == GenerationDefaultsMode::Read) {
+        const auto path = directory / checkpoint_cache::GENERATION_CONFIG_FILENAME;
+        if (std::filesystem::exists(path)) {
+            return parse_generation_defaults(path);
+        }
+    }
+    return {};
 }
 
 }  // namespace
@@ -94,16 +129,25 @@ std::string_view checkpoint_field_name(CheckpointField field) {
     throw std::logic_error("Unknown checkpoint field");
 }
 
-Checkpoint::Checkpoint(const std::filesystem::path & directory, const CheckpointConfigCheck & check) :
-    Checkpoint(directory, read_config(directory / "config.json", check)) {}
+Checkpoint::Checkpoint(const std::filesystem::path & directory,
+                       const CheckpointConfigCheck & check,
+                       GenerationDefaultsMode        defaults) :
+    Checkpoint(directory, read_config(directory / checkpoint_cache::CONFIG_FILENAME, check), defaults) {}
 
 void Checkpoint::validate_config(const std::filesystem::path & path, const CheckpointConfigCheck & check) {
     static_cast<void>(read_config(path, check));
 }
 
-Checkpoint::Checkpoint(const std::filesystem::path & directory, ResolvedConfig resolved) :
+void Checkpoint::validate_generation_defaults(const std::filesystem::path & path) {
+    static_cast<void>(parse_generation_defaults(path));
+}
+
+Checkpoint::Checkpoint(const std::filesystem::path & directory,
+                       ResolvedConfig                resolved,
+                       GenerationDefaultsMode        defaults) :
     config_(std::move(resolved.config)),
-    weights_(directory / "model.safetensors") {
+    generation_defaults_(load_generation_defaults(directory, defaults)),
+    weights_(directory / checkpoint_cache::WEIGHTS_FILENAME) {
     resolved.handler.validate_weights(config_, weights_.tensors());
 }
 
@@ -113,6 +157,10 @@ std::string_view Checkpoint::model_type() const {
 
 const FamilyConfig & Checkpoint::family_config() const {
     return config_;
+}
+
+const SamplingConfig & Checkpoint::generation_defaults() const {
+    return generation_defaults_;
 }
 
 std::span<const TensorView> Checkpoint::tensors() const {
