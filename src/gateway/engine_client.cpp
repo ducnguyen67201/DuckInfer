@@ -5,7 +5,9 @@
 
 #include <zmq.h>
 
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -21,27 +23,53 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-void wait_for_socket(zmq::socket_t & socket, short event, Clock::time_point deadline) {
-    const auto                     remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now());
+constexpr auto STOP_POLL_INTERVAL = std::chrono::milliseconds{ 100 };
+
+void wait_for_socket(zmq::socket_t &          socket,
+                     short                    event,
+                     Clock::time_point        deadline,
+                     const std::atomic_bool * stopping) {
     std::array<zmq::pollitem_t, 1> items{ { { socket.handle(), 0, event, 0 } } };
-    if (remaining.count() <= 0 || zmq::poll(items, remaining) == 0 || items.front().revents != event) {
-        throw std::runtime_error("Timed out waiting for the engine");
+    for (;;) {
+        if (stopping != nullptr && stopping->load()) {
+            throw std::runtime_error("Stopped waiting for the engine");
+        }
+        const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now());
+        if (remaining.count() <= 0) {
+            break;
+        }
+        const auto wait = stopping != nullptr ? std::min(remaining, STOP_POLL_INTERVAL) : remaining;
+        if (zmq::poll(items, wait) != 0) {
+            if (items.front().revents == event) {
+                return;
+            }
+            break;
+        }
+        if (stopping == nullptr) {
+            break;
+        }
     }
+    throw std::runtime_error("Timed out waiting for the engine");
 }
 
-void send_request(zmq::socket_t & socket, const std::string & payload, Clock::time_point deadline) {
+void send_request(zmq::socket_t &          socket,
+                  const std::string &      payload,
+                  Clock::time_point        deadline,
+                  const std::atomic_bool * stopping = nullptr) {
     for (;;) {
-        wait_for_socket(socket, ZMQ_POLLOUT, deadline);
+        wait_for_socket(socket, ZMQ_POLLOUT, deadline, stopping);
         if (socket.send(zmq::buffer(payload), zmq::send_flags::dontwait)) {
             return;
         }
     }
 }
 
-protocol::Event receive_event(zmq::socket_t & socket, Clock::time_point deadline) {
+zmq::message_t receive_message(zmq::socket_t &          socket,
+                               Clock::time_point        deadline,
+                               const std::atomic_bool * stopping = nullptr) {
     zmq::message_t message;
     for (;;) {
-        wait_for_socket(socket, ZMQ_POLLIN, deadline);
+        wait_for_socket(socket, ZMQ_POLLIN, deadline, stopping);
         if (socket.recv(message, zmq::recv_flags::dontwait)) {
             break;
         }
@@ -49,7 +77,11 @@ protocol::Event receive_event(zmq::socket_t & socket, Clock::time_point deadline
     if (message.more()) {
         throw std::runtime_error("Expected a single frame from the engine");
     }
-    return protocol::decode_event(message.to_string_view());
+    return message;
+}
+
+protocol::Event receive_event(zmq::socket_t & socket, Clock::time_point deadline) {
+    return protocol::decode_event(receive_message(socket, deadline).to_string_view());
 }
 
 void receive_reply(zmq::socket_t &                              socket,
@@ -137,6 +169,43 @@ void EngineClient::stream(const protocol::Submit &                     request,
         }
         send_request(connection_->socket(), payload, deadline);
         receive_reply(connection_->socket(), request.request_id, deadline, deliver);
+    } catch (...) {
+        connection_.reset();
+        throw;
+    }
+}
+
+protocol::GenerationResult EngineClient::generate(const protocol::Generate & request,
+                                                  std::chrono::milliseconds  timeout,
+                                                  const std::atomic_bool *   stopping) {
+    std::string payload;
+    try {
+        payload = protocol::encode(request);
+    } catch (const std::invalid_argument & error) {
+        return protocol::GenerationFailure{ request.request_id, true, error.what() };
+    }
+    if (payload.size() > protocol::MAX_MESSAGE_BYTES) {
+        return protocol::GenerationFailure{ request.request_id, true, "IPC request exceeds the message size limit" };
+    }
+
+    const auto deadline = Clock::now() + timeout;
+    try {
+        if (!connection_) {
+            connection_ = std::make_unique<Connection>(endpoint_);
+        }
+        auto & socket = connection_->socket();
+        send_request(socket, payload, deadline, stopping);
+        auto result = protocol::decode_generation_result(receive_message(socket, deadline, stopping).to_string_view());
+        const auto & reply_id = std::visit(
+            [](const auto & reply) -> const protocol::EngineRequestId & { return reply.request_id; }, result);
+        if (reply_id != request.request_id) {
+            throw std::runtime_error("Expected the matching reply for this IPC generation request");
+        }
+        if (const auto * generated = std::get_if<protocol::Generated>(&result);
+            generated != nullptr && generated->token_ids.size() > request.max_new_tokens) {
+            throw std::runtime_error("Engine reply exceeded the generation token budget");
+        }
+        return result;
     } catch (...) {
         connection_.reset();
         throw;

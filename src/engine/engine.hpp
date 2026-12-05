@@ -19,7 +19,7 @@ class EngineEndpoint {
 
     std::string bound_address() const;
 
-    void serve(std::string_view response_text, bool print_submit = false);
+    void serve(std::string_view response_text, const ModelRunner * model_runner, bool print_submit = false);
 
   private:
     void bind(std::string_view endpoint);
