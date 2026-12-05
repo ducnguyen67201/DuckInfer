@@ -1,6 +1,7 @@
 #include "model/cpu/dense_layer.hpp"
 
 #include "model/cpu/cpu_ops.hpp"
+#include "model/cpu/normalization.hpp"
 #include "model/safetensors.hpp"
 
 #include <algorithm>
@@ -124,13 +125,13 @@ void add_residual(std::span<float> values, std::span<const float> residual) {
 
 DenseLayer::DenseLayer(const DenseLayerConfig & config, const DenseLayerTensors & tensors) :
     config_(config),
-    weights_(load_weights(tensors)),
+    weights_(load_weights(config.normalization, tensors)),
     rotary_frequencies_(rotary_frequencies(config_)) {}
 
-DenseLayer::Weights DenseLayer::load_weights(const DenseLayerTensors & views) {
+DenseLayer::Weights DenseLayer::load_weights(NormConfig normalization, const DenseLayerTensors & views) {
     return {
-        .input_norm          = read_floats(views.input_norm),
-        .post_attention_norm = read_floats(views.post_attention_norm),
+        .input_norm          = build_norm(normalization, views.input_norm),
+        .post_attention_norm = build_norm(normalization, views.post_attention_norm),
         .query               = read_floats(views.query_weight),
         .query_bias          = read_optional_floats(views.query_bias),
         .key                 = read_floats(views.key_weight),
@@ -183,12 +184,11 @@ std::vector<float> DenseLayer::forward(std::span<const float> input,
         throw std::invalid_argument("CPU decoder layer cache does not match the start position");
     }
 
-    const auto epsilon         = static_cast<float>(config_.rms_norm_eps);
-    const auto attention_input = rms_norm(input, weights_.input_norm, epsilon);
+    const auto attention_input = weights_.input_norm.apply(input);
     auto       hidden          = attention(attention_input, start_position, cache);
     add_residual(hidden, input);
 
-    const auto mlp_input = rms_norm(hidden, weights_.post_attention_norm, epsilon);
+    const auto mlp_input = weights_.post_attention_norm.apply(hidden);
     auto       output    = feed_forward(mlp_input);
     add_residual(output, hidden);
     return output;

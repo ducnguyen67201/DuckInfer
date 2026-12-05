@@ -42,6 +42,7 @@ add_library(duckinfer_cpu_decoder STATIC
     src/model/cpu/cpu_ops.cpp
     src/model/cpu/dense_layer.cpp
     src/model/cpu/dense_decoder.cpp
+    src/model/cpu/normalization.cpp
     src/model/llama/llama_model.cpp
     src/model/qwen2/qwen2_model.cpp
 )
@@ -192,6 +193,11 @@ if(BUILD_TESTING)
     target_link_libraries(duckinfer_native_cpu_decoder_test PRIVATE duckinfer_cpu_decoder)
     add_test(NAME native_cpu_decoder COMMAND duckinfer_native_cpu_decoder_test)
     set_tests_properties(native_cpu_decoder PROPERTIES LABELS integration)
+
+    add_executable(duckinfer_cpu_normalization_test tests/cpu_normalization_test.cpp)
+    target_link_libraries(duckinfer_cpu_normalization_test PRIVATE duckinfer_cpu_decoder)
+    add_test(NAME cpu_normalization COMMAND duckinfer_cpu_normalization_test)
+    set_tests_properties(cpu_normalization PROPERTIES LABELS unit)
 
     add_executable(duckinfer_inspect_checkpoint_test
         tests/inspect_checkpoint_test.cpp

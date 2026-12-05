@@ -2,6 +2,7 @@
 
 #include "model/cpu/dense_decoder.hpp"
 #include "model/cpu/dense_layer.hpp"
+#include "model/cpu/normalization.hpp"
 #include "model/decoder_model.hpp"
 #include "model/qwen2/qwen2_checkpoint.hpp"
 #include "model/qwen2/qwen2_config.hpp"
@@ -40,7 +41,7 @@ cpu::DenseDecoder build_decoder(const Qwen2Config & config, std::span<const Tens
             .value_bias          = &layer.value_bias,
         });
     }
-    return { cpu::dense_decoder_config(config), bound };
+    return { cpu::dense_decoder_config(config, { cpu::NormKind::RmsNorm, config.rms_norm_eps }), bound };
 }
 
 }  // namespace
@@ -50,7 +51,8 @@ void require_cpu_support(const Qwen2Config & config) {
         config.hidden_act != "silu") {
         throw std::invalid_argument("Qwen2 CPU requires full attention, standard RoPE, default head width, and SiLU");
     }
-    cpu::require_dense_cpu_support(cpu::dense_decoder_config(config), "Qwen2");
+    const auto dense_config = cpu::dense_decoder_config(config, { cpu::NormKind::RmsNorm, config.rms_norm_eps });
+    cpu::require_dense_cpu_support(dense_config, "Qwen2");
 }
 
 Qwen2Model::Qwen2Model(const Qwen2Config & config, std::span<const TensorView> tensors) :

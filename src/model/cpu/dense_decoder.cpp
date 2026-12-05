@@ -2,12 +2,12 @@
 
 #include "model/cpu/cpu_ops.hpp"
 #include "model/cpu/dense_layer.hpp"
+#include "model/cpu/normalization.hpp"
 #include "model/decoder_model.hpp"
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <limits>
 #include <memory>
 #include <span>
 #include <stdexcept>
@@ -17,13 +17,6 @@
 #include <vector>
 
 namespace duckinfer::model::cpu {
-namespace {
-
-bool is_positive_float(double value) {
-    return value >= std::numeric_limits<float>::denorm_min() && value <= std::numeric_limits<float>::max();
-}
-
-}  // namespace
 
 void require_dense_cpu_support(const DenseDecoderConfig & config, std::string_view family) {
     if (config.layer.hidden_size == 0 || config.layer.intermediate_size == 0 || config.num_hidden_layers == 0 ||
@@ -40,7 +33,7 @@ void require_dense_cpu_support(const DenseDecoderConfig & config, std::string_vi
         throw std::invalid_argument(std::string(family) +
                                     " CPU attention requires valid head groups and an even head width");
     }
-    if (!is_positive_float(config.layer.rms_norm_eps) || !is_positive_float(config.layer.rope_theta)) {
+    if (!is_positive_float(config.layer.normalization.epsilon) || !is_positive_float(config.layer.rope_theta)) {
         throw std::invalid_argument(std::string(family) +
                                     " CPU normalization epsilon and RoPE theta must be positive finite floats");
     }
@@ -50,7 +43,7 @@ struct DenseDecoder::Weights {
     Weights(const DenseDecoderConfig & config, const DenseModelTensors & tensors) :
         config_(config),
         token_embedding_(read_floats(tensors.token_embedding)),
-        output_norm_(read_floats(tensors.output_norm)) {
+        output_norm_(build_norm(config.layer.normalization, tensors.output_norm)) {
         if (!config.tie_word_embeddings) {
             output_head_ = read_floats(tensors.output_head);
         }
@@ -73,7 +66,7 @@ struct DenseDecoder::Weights {
 
     std::vector<float> logits(std::span<const float> hidden) const {
         const auto   last_token = hidden.last(config_.layer.hidden_size);
-        const auto   normalized = rms_norm(last_token, output_norm_, static_cast<float>(config_.layer.rms_norm_eps));
+        const auto   normalized = output_norm_.apply(last_token);
         const auto & projection = config_.tie_word_embeddings ? token_embedding_ : output_head_;
         return project(normalized, config_.layer.hidden_size, { .weights = projection, .bias = {} });
     }
@@ -85,7 +78,7 @@ struct DenseDecoder::Weights {
   private:
     DenseDecoderConfig      config_;
     std::vector<float>      token_embedding_;
-    std::vector<float>      output_norm_;
+    Normalization           output_norm_;
     std::vector<float>      output_head_;
     std::vector<DenseLayer> layers_;
 };

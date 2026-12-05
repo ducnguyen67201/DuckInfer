@@ -2,6 +2,7 @@
 
 #include "model/cpu/dense_decoder.hpp"
 #include "model/cpu/dense_layer.hpp"
+#include "model/cpu/normalization.hpp"
 #include "model/decoder_model.hpp"
 #include "model/llama/llama_checkpoint.hpp"
 #include "model/llama/llama_config.hpp"
@@ -37,7 +38,7 @@ cpu::DenseDecoder build_decoder(const LlamaConfig & config, std::span<const Tens
             .mlp_down            = layer.mlp_down,
         });
     }
-    return { cpu::dense_decoder_config(config), bound };
+    return { cpu::dense_decoder_config(config, { cpu::NormKind::RmsNorm, config.rms_norm_eps }), bound };
 }
 
 }  // namespace
@@ -50,7 +51,8 @@ void require_cpu_support(const LlamaConfig & config) {
             "Llama CPU requires an unquantized model with bias-free projections, full attention, standard RoPE, "
             "default head width, SiLU, and pretraining_tp=1");
     }
-    cpu::require_dense_cpu_support(cpu::dense_decoder_config(config), "Llama");
+    const auto dense_config = cpu::dense_decoder_config(config, { cpu::NormKind::RmsNorm, config.rms_norm_eps });
+    cpu::require_dense_cpu_support(dense_config, "Llama");
 }
 
 LlamaModel::LlamaModel(const LlamaConfig & config, std::span<const TensorView> tensors) :
