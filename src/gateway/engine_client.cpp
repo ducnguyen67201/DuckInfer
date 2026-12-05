@@ -197,7 +197,10 @@ protocol::GenerationResult EngineClient::generate(const protocol::Generate & req
         send_request(socket, payload, deadline, stopping);
         auto result = protocol::decode_generation_result(receive_message(socket, deadline, stopping).to_string_view());
         const auto & reply_id = std::visit(
-            [](const auto & reply) -> const protocol::EngineRequestId & { return reply.request_id; }, result);
+            [](const auto & reply) -> const protocol::EngineRequestId & {
+                return reply.request_id;
+            },
+            result);
         if (reply_id != request.request_id) {
             throw std::runtime_error("Expected the matching reply for this IPC generation request");
         }

@@ -2,10 +2,12 @@
 
 1. [System overview](#system-overview) follows a request through the serving system.
 2. [C++ module design](/docs/architecture/cpp-module-design.md) zooms into the gateway and engine processes to show their proposed classes.
+3. [Model architecture support](/docs/architecture/model-architecture-support.md) specifies how a checkpoint becomes a native CPU decoder.
+4. [Token selection](/docs/architecture/cpp-module-design.md#token-selection) shows the sampling configuration and request history.
 
 ## System overview
 
-This diagram shows the proposed Phase 1 serving architecture for one Apple GPU, from a WebSocket client through the ZMQ process boundary to the scheduler and custom Metal backend. The C++20 stack for the server, runtime, and benchmark tools was approved in the project discussion on December 2, 2026. The [WebSocket gateway and local ZMQ connection](/docs/architecture/cpp-module-design.md#gateway-process) serve fixed replies. [Native CPU generation](/README.md#generate-tokens-on-cpu) runs through the CLI and [nonstreaming HTTP chat](/docs/architecture/cpp-module-design.md#http-chat-generation). Request scheduling and real-token streaming are planned. The [gateway and engine startup design](/docs/architecture/cpp-module-design.md#cross-platform-local-startup) targets macOS, Linux, and Windows.
+This diagram shows the proposed Phase 1 serving architecture for one Apple GPU, from a WebSocket client through the ZMQ process boundary to the scheduler and custom Metal backend. The C++20 stack for the server, runtime, and benchmark tools was approved in the project discussion on December 2, 2026. The [WebSocket gateway and local ZMQ connection](/docs/architecture/cpp-module-design.md#gateway-process) serve fixed replies. [Native CPU generation](/docs/architecture/model-architecture-support.md) runs through the CLI and [nonstreaming HTTP chat](/docs/architecture/cpp-module-design.md#http-chat-generation). Request scheduling and real-token streaming are planned. The [gateway and engine startup design](/docs/architecture/cpp-module-design.md#cross-platform-local-startup) targets macOS, Linux, and Windows.
 
 ![DuckInfer Phase 1 architecture. The client connects to a WebSocket gateway, which uses ZMQ to reach the engine. The scheduler manages KV capacity and dispatches model steps to the Metal backend. A separate benchmark runner can replay requests against DuckInfer and a reference server.](/docs/architecture/system-overview.svg)
 

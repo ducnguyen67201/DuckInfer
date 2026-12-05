@@ -94,7 +94,9 @@ class DenseDecoder::Request final : public DecoderRequest {
         if (token_ids.empty() || token_ids.size() > config.layer.max_position_embeddings - position_) {
             throw std::invalid_argument("Decoder request must append a nonempty sequence within the context length");
         }
-        if (std::ranges::any_of(token_ids, [&](std::uint32_t id) { return id >= config.vocab_size; })) {
+        if (std::ranges::any_of(token_ids, [&](std::uint32_t id) {
+                return id >= config.vocab_size;
+            })) {
             throw std::out_of_range("Decoder request token ID is outside the model vocabulary");
         }
 

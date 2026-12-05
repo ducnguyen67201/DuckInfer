@@ -37,9 +37,10 @@ constexpr std::chrono::seconds TIMEOUT{ 5 };
 protocol::GenerationResult await_result(EngineWorker & worker, protocol::Generate request) {
     const auto result = std::make_shared<std::promise<protocol::GenerationResult>>();
     auto       future = result->get_future();
-    expect(worker.enqueue_generation(
-               std::move(request),
-               [result](protocol::GenerationResult response) { result->set_value(std::move(response)); }),
+    expect(worker.enqueue_generation(std::move(request),
+                                     [result](protocol::GenerationResult response) {
+                                         result->set_value(std::move(response));
+                                     }),
            "Gateway worker rejected the generation request");
     expect(future.wait_for(TIMEOUT) == std::future_status::ready, "Gateway worker did not return a generation result");
     return future.get();
@@ -49,8 +50,11 @@ void test_gateway_results(std::string checkpoint_source) {
     const EngineProcess engine(std::move(checkpoint_source));
     EngineClient        direct(engine.endpoint());
     EngineWorker        worker(
-        engine.endpoint(), [](const protocol::Event &) {},
-        [](const protocol::EngineRequestId &, const std::string &) {});
+        engine.endpoint(),
+        [](const protocol::Event &) {
+        },
+        [](const protocol::EngineRequestId &, const std::string &) {
+        });
 
     const protocol::EngineRequestId length_id("prefill-and-decode");
     const auto                      length    = await_result(worker, protocol::Generate{ length_id, { 0 }, 2 });

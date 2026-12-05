@@ -90,10 +90,14 @@ std::vector<std::uint32_t> read_eos_token_ids(const Json & config, std::size_t v
 bool uses_sliding_attention(const Json & config) {
     if (has_value(config, "layer_types")) {
         const auto & types = config.at("layer_types");
-        if (!types.is_array() || !std::ranges::all_of(types, [](const Json & type) { return type.is_string(); })) {
+        if (!types.is_array() || !std::ranges::all_of(types, [](const Json & type) {
+                return type.is_string();
+            })) {
             throw std::invalid_argument("layer_types must be an array of strings");
         }
-        if (!std::ranges::all_of(types, [](const Json & type) { return type == "full_attention"; })) {
+        if (!std::ranges::all_of(types, [](const Json & type) {
+                return type == "full_attention";
+            })) {
             return true;
         }
     }

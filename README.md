@@ -91,7 +91,7 @@ The first run fetches the config and single SafeTensors weights file from Huggin
 
 Pass a model ID or local checkpoint directory with `--model`, followed by the maximum number of new tokens and the prompt token IDs. The positional form `generate-tokens <model> <max-new-tokens> <token-id> ...` is also supported.
 
-The example prints `{"token_ids":[271,40,1079]}` for the pinned Qwen2.5-0.5B-Instruct checkpoint.
+The example prints `{"token_ids":[271,40,1079]}` for the pinned Qwen2.5-0.5B-Instruct checkpoint. CPU generation was verified on Apple silicon for [Qwen2](/docs/architecture/model-architecture-support.md#qwen2-cpu-baseline) and [TinyLlama](/docs/architecture/model-architecture-support.md#tinyllama-cpu-verification).
 
 ### Token sampling
 

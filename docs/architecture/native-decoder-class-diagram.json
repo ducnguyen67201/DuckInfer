@@ -1,0 +1,211 @@
+{
+  "schema_version": 1,
+  "diagram_type": "class",
+  "meta": {
+    "title": "DuckInfer native decoder classes",
+    "subtitle": "Qwen2 and Llama in the agreed CPU design",
+    "output": "native-decoder-class-diagram.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/ducnguyen67201/DuckInfer.git",
+      "revision": "fe0e3775fea371d4df845879204d992965de06ae",
+      "provider": "github"
+    }
+  },
+  "layout": {
+    "mode": "grid",
+    "typeW": 220,
+    "typeMaxW": 281,
+    "gapX": 140,
+    "gapY": 91
+  },
+  "types": [
+    {
+      "id": "checkpoint",
+      "kind": "class",
+      "label": "Checkpoint",
+      "sublabel": "Owns config and weight file",
+      "row": 0,
+      "col": 0,
+      "methods": [
+        {
+          "name": "family_config",
+          "returns": "FamilyConfig",
+          "visibility": "public"
+        },
+        {
+          "name": "tensors",
+          "returns": "span<const TensorView>",
+          "visibility": "public"
+        }
+      ],
+      "sources": [
+        {
+          "path": "src/model/checkpoint.hpp",
+          "line": 47,
+          "end_line": 65,
+          "label": "Existing checkpoint ownership"
+        },
+        {
+          "path": "model-catalog/model_registry.hpp",
+          "line": 12,
+          "end_line": 19,
+          "label": "Existing family config handler"
+        }
+      ]
+    },
+    {
+      "id": "runner",
+      "kind": "class",
+      "label": "ModelRunner",
+      "sublabel": "Runs prefill and decode",
+      "row": 0,
+      "col": 1,
+      "methods": [
+        {
+          "name": "generate",
+          "parameters": "prompt_ids, budget",
+          "returns": "token IDs",
+          "visibility": "public"
+        }
+      ],
+      "sources": [
+        {
+          "path": "src/engine/model_runner.hpp",
+          "line": 15,
+          "end_line": 25,
+          "label": "Existing runner class"
+        }
+      ]
+    },
+    {
+      "id": "decoder",
+      "kind": "interface",
+      "label": "DecoderModel",
+      "sublabel": "One prepared model instance",
+      "row": 1,
+      "col": 1,
+      "methods": [
+        {
+          "name": "limits",
+          "returns": "DecoderLimits",
+          "visibility": "public",
+          "abstract": true
+        },
+        {
+          "name": "start_request",
+          "returns": "DecoderRequest",
+          "visibility": "public",
+          "abstract": true
+        }
+      ]
+    },
+    {
+      "id": "request",
+      "kind": "interface",
+      "label": "DecoderRequest",
+      "sublabel": "Independent KV cache and position",
+      "row": 1,
+      "col": 2,
+      "methods": [
+        {
+          "name": "forward",
+          "parameters": "token_ids",
+          "returns": "logits",
+          "visibility": "public",
+          "abstract": true
+        }
+      ]
+    },
+    {
+      "id": "qwen",
+      "kind": "class",
+      "label": "Qwen2Model",
+      "sublabel": "Qwen2 CPU baseline",
+      "row": 2,
+      "col": 0,
+      "methods": [
+        {
+          "name": "Qwen2Model",
+          "parameters": "Qwen2Config, tensors",
+          "visibility": "public"
+        }
+      ],
+      "sources": [
+        {
+          "path": "src/model/qwen2/qwen2_checkpoint.cpp",
+          "line": 104,
+          "end_line": 126,
+          "label": "Existing tensor bindings"
+        }
+      ]
+    },
+    {
+      "id": "llama",
+      "kind": "class",
+      "label": "LlamaModel",
+      "sublabel": "First additional CPU family",
+      "row": 2,
+      "col": 2,
+      "methods": [
+        {
+          "name": "LlamaModel",
+          "parameters": "LlamaConfig, tensors",
+          "visibility": "public"
+        }
+      ]
+    }
+  ],
+  "relationships": [
+    {
+      "id": "startup",
+      "from": "runner",
+      "to": "checkpoint",
+      "kind": "dependency",
+      "label": "Builds from"
+    },
+    {
+      "id": "prepared",
+      "from": "runner",
+      "to": "decoder",
+      "kind": "association",
+      "label": "Owns"
+    },
+    {
+      "id": "request",
+      "from": "decoder",
+      "to": "request",
+      "kind": "dependency",
+      "label": "Creates"
+    },
+    {
+      "id": "qwen-decoder",
+      "from": "qwen",
+      "to": "decoder",
+      "kind": "realization"
+    },
+    {
+      "id": "llama-decoder",
+      "from": "llama",
+      "to": "decoder",
+      "kind": "realization"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Build once",
+      "items": [
+        "FamilyConfig holds Qwen2Config or LlamaConfig. The CPU factory uses it to select the constructor.",
+        "Each model constructs its blocks and shares its prepared weights across requests."
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Run each request with its own state",
+      "items": [
+        "The concrete DecoderRequest owns KV cache and token position. It receives the prompt once and appends subsequent tokens."
+      ]
+    }
+  ]
+}

@@ -30,15 +30,17 @@ The engine owns the prepared decoder for the server’s lifetime. Each HTTP requ
 
 ![DuckInfer applies checkpoint sampling defaults and request overrides to the engine defaults. ModelRunner passes the resolved settings and prompt to a request-local sampler, which selects IDs from decoder logits and tracks token history.](/docs/architecture/token-sampling.svg)
 
-At model startup, `Checkpoint` reads supported sampling fields from the optional `generation_config.json` beside `config.json`. Hugging Face metadata comes from the same pinned revision as the weights. `ModelRunner` retains the model defaults after checkpoint release. At generation time it applies caller overrides field by field. The CLI and HTTP request wiring is in later slices of the stack.
+At model startup, `Checkpoint` reads supported sampling fields from the optional `generation_config.json` beside `config.json`. Hugging Face metadata comes from the same pinned revision as the weights. `ModelRunner` retains the model defaults after checkpoint release. At generation time it applies CLI or HTTP overrides field by field. The HTTP gateway forwards only the provided options over loopback ZMQ with the prompt IDs and token budget, including explicit values that disable inherited filters.
 
 The runner creates one `TokenSampler` per request. The decoder produces logits. The sampler applies repetition penalty to distinct token IDs seen in the prompt and output, selects the next token, and tracks its own random state. [Editable sampling diagram](/docs/architecture/token-sampling.json) · [Sampling options](/README.md#token-sampling)
 
 ## Model checkpoints
 
-`Checkpoint` reads `model_type` from a local `config.json`. The compiled `MODEL_REGISTRY` selects a family-specific config and tensor validator. The checkpoint library supports inspection of Qwen2 and Llama checkpoints and rejects unsupported types before opening the weight file. [`@/model-catalog/model_registry.cpp`](/model-catalog/model_registry.cpp)
+The [native model architecture support spec](/docs/architecture/model-architecture-support.md) defines how the checkpoint loader hands off to execution and how to add a decoder family.
 
-To support another model type, implement its `read_config` and `validate_weights` callbacks in a model-specific folder under `src/model/`. Add the handler source to the `duckinfer_checkpoint` target and register the callbacks under its `model_type` in `MODEL_REGISTRY`. Each handler validates the config and binds named tensors and shapes. A caller can also supply a config check that runs before weights open or download. [`@/CMakeLists.txt`](/CMakeLists.txt) · [`@/src/model/qwen2/qwen2_checkpoint.cpp`](/src/model/qwen2/qwen2_checkpoint.cpp) · [`@/src/model/llama/llama_checkpoint.cpp`](/src/model/llama/llama_checkpoint.cpp)
+`Checkpoint` reads `model_type` from a local `config.json`. The model catalog lists supported types and their handlers in `MODEL_REGISTRY`. The registry is compiled into DuckInfer and rejects unsupported types before opening the weight file. [`@/model-catalog/model_registry.cpp`](/model-catalog/model_registry.cpp)
+
+To support another model type, implement its `read_config` and `validate_weights` callbacks in a model-specific folder under `src/model/`. Add the handler source to the `duckinfer_checkpoint` target and register the callbacks under its `model_type` in `MODEL_REGISTRY`. The Qwen2 and Llama handlers validate their own config schemas and tensor bindings. [`@/CMakeLists.txt`](/CMakeLists.txt) · [`@/src/model/qwen2/qwen2_checkpoint.cpp`](/src/model/qwen2/qwen2_checkpoint.cpp) · [`@/src/model/llama/llama_checkpoint.cpp`](/src/model/llama/llama_checkpoint.cpp)
 
 `Checkpoint` owns the host buffer for one `model.safetensors` file. Tensor views expose names, shapes, and bytes in their stored BF16, FP16, or FP32 type. [Checkpoint loading issue](https://github.com/ducnguyen67201/DuckInfer/issues/11)
 
@@ -52,12 +54,6 @@ The model adapter passes the normalization kind and config epsilon to the CPU de
 
 Host loading was verified on macOS with Qwen2.5-0.5B-Instruct in BF16 and with FP16, FP32, and mixed-dtype fixtures. [Verify checkpoint loading](/CONTRIBUTING.md#verify-checkpoint-loading)
 
-## CPU decoder families
-
-Qwen2 and Llama bind their checkpoint's tensors in separate model adapters. Both use one CPU decoder for standard rotary position embeddings, grouped-query attention, RMSNorm, and SwiGLU. Qwen2 provides query, key, and value biases. The supported Llama path uses bias-free projections. The decoder holds shared weights and gives each request its own position and KV cache. [`@/src/model/decoder_model.hpp`](/src/model/decoder_model.hpp) · [`@/src/model/cpu/dense_decoder.cpp`](/src/model/cpu/dense_decoder.cpp)
-
-The CPU `ModelRunner` selects a decoder from the typed checkpoint configuration. It opens a fresh request, runs prompt prefill, and appends the highest-scoring token on each step until it reaches the token budget or EOS. The macOS engine startup probe uses the existing Metal embedding upload. [`@/src/engine/model_runner.cpp`](/src/engine/model_runner.cpp)
-
 ## Tokenizer
 
 `Tokenizer` loads a Hugging Face `tokenizer.json` into process memory through the Hugging Face Tokenizers Rust library. The C++ interface exposes raw-text `encode` and `decode`. The library applies the vocabulary, pre-tokenization rules, and decoder defined by the file. Tokenization uses the CPU. [`@/src/tokenizer/tokenizer.hpp`](/src/tokenizer/tokenizer.hpp) · [Issue #13](https://github.com/ducnguyen67201/DuckInfer/issues/13)
@@ -68,7 +64,7 @@ The CPU `ModelRunner` selects a decoder from the typed checkpoint configuration.
 
 `ExecutionBackend` prepares a `BackendTensor` from a checkpoint `TensorView`. The tensor carries its shape, dtype, and logical byte size. `MetalBackend` copies the host bytes into an owned shared Metal buffer on macOS. Readback uses a GPU copy into a second shared buffer and waits for completion before returning the tensor bytes. [`@/src/backend/execution_backend.hpp`](/src/backend/execution_backend.hpp) · [`@/src/backend/metal_backend.cpp`](/src/backend/metal_backend.cpp) · [Issue #12](https://github.com/ducnguyen67201/DuckInfer/issues/12)
 
-On macOS, `serve --model` resolves a local directory or Hugging Face model ID through the same checkpoint loader as `inspect-checkpoint`. The engine prepares `model.embed_tokens.weight`, releases the host checkpoint, and holds the Metal tensor until shutdown. The gateway opens after engine readiness. CPU and CUDA backends are planned. [Run the server](/README.md#run-the-server)
+`serve --model` resolves a local directory or Hugging Face model ID through the same checkpoint loader as `inspect-checkpoint`. The engine prepares the CPU decoder, releases the host checkpoint, and signals readiness before the gateway starts. On macOS, it also holds the Metal embedding tensor until shutdown. [Run the server](/README.md#run-the-server) · [Generate tokens on CPU](/README.md#generate-tokens-on-cpu)
 
 ## Cross-platform local startup
 

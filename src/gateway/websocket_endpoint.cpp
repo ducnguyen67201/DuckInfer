@@ -153,9 +153,10 @@ class WebSocketEndpoint::Impl::Session : public std::enable_shared_from_this<Ses
         request_.body_limit(protocol::MAX_MESSAGE_BYTES);
         auto & transport = beast::get_lowest_layer(stream_);
         transport.expires_after(HTTP_REQUEST_TIMEOUT);
-        http::async_read_header(
-            transport, incoming_, request_,
-            [self = shared_from_this()](error_code error, std::size_t) { self->on_http_header(error); });
+        http::async_read_header(transport, incoming_, request_,
+                                [self = shared_from_this()](error_code error, std::size_t) {
+                                    self->on_http_header(error);
+                                });
     }
 
     bool send(std::string message) {
@@ -164,7 +165,9 @@ class WebSocketEndpoint::Impl::Session : public std::enable_shared_from_this<Ses
         }
         if (outbound_.size() >= MAX_OUTBOUND_MESSAGES || message.size() > MAX_OUTBOUND_BYTES - outbound_bytes_) {
             ready_ = false;
-            net::post(stream_.get_executor(), [self = shared_from_this()] { self->disconnect(); });
+            net::post(stream_.get_executor(), [self = shared_from_this()] {
+                self->disconnect();
+            });
             return false;
         }
 
@@ -213,7 +216,9 @@ class WebSocketEndpoint::Impl::Session : public std::enable_shared_from_this<Ses
         }
 
         http::async_read(stream_.next_layer(), incoming_, request_,
-                         [self = shared_from_this()](error_code error, std::size_t) { self->on_chat_request(error); });
+                         [self = shared_from_this()](error_code error, std::size_t) {
+                             self->on_chat_request(error);
+                         });
     }
 
     void on_chat_request(error_code error) {
@@ -336,7 +341,9 @@ class WebSocketEndpoint::Impl::Session : public std::enable_shared_from_this<Ses
         std::string  log_path(path.begin(), path.end());
         std::ranges::replace_if(
             log_path,
-            [](char character) { return character < ' ' || character > '~' || character == '"' || character == '\\'; },
+            [](char character) {
+                return character < ' ' || character > '~' || character == '"' || character == '\\';
+            },
             '?');
 
         error_code endpoint_error;
@@ -359,8 +366,9 @@ class WebSocketEndpoint::Impl::Session : public std::enable_shared_from_this<Ses
     }
 
     void read_next() {
-        stream_.async_read(incoming_,
-                           [self = shared_from_this()](error_code error, std::size_t) { self->on_read(error); });
+        stream_.async_read(incoming_, [self = shared_from_this()](error_code error, std::size_t) {
+            self->on_read(error);
+        });
     }
 
     void on_read(error_code error) {
@@ -379,8 +387,9 @@ class WebSocketEndpoint::Impl::Session : public std::enable_shared_from_this<Ses
     }
 
     void write_next() {
-        stream_.async_write(net::buffer(outbound_.front()),
-                            [self = shared_from_this()](error_code error, std::size_t) { self->on_write(error); });
+        stream_.async_write(net::buffer(outbound_.front()), [self = shared_from_this()](error_code error, std::size_t) {
+            self->on_write(error);
+        });
     }
 
     void on_write(error_code error) {

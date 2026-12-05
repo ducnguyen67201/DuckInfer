@@ -130,7 +130,9 @@ void generate_tokens(std::span<const char * const> arguments, std::ostream & out
     if (arguments.size() < 3 || std::string_view{ arguments.front() }.empty()) {
         throw std::invalid_argument(std::string("Usage: ") + GENERATE_TOKENS_USAGE);
     }
-    if (std::ranges::any_of(arguments.subspan(1), [](std::string_view argument) { return argument == MODEL_OPTION; })) {
+    if (std::ranges::any_of(arguments.subspan(1), [](std::string_view argument) {
+            return argument == MODEL_OPTION;
+        })) {
         throw std::invalid_argument("Specify the model only once with --model or a positional argument");
     }
 

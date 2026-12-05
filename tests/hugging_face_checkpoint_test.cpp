@@ -167,9 +167,10 @@ void test_download_after_removal(const fs::path & cache) {
     };
 
     std::vector<RemovalUpdate> progress;
-    expect(remove_cached_model(
-               REPO_ID, cache,
-               [&progress](std::size_t removed, std::size_t total) { progress.push_back({ removed, total }); }),
+    expect(remove_cached_model(REPO_ID, cache,
+                               [&progress](std::size_t removed, std::size_t total) {
+                                   progress.push_back({ removed, total });
+                               }),
            "Could not remove the downloaded checkpoint");
     constexpr std::size_t ENTRY_COUNT = 6;
     expect(progress.size() == ENTRY_COUNT + 1, "Expected removal progress for each file and directory");

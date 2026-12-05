@@ -171,8 +171,9 @@ std::vector<TensorRange> read_ranges(const Json & header, std::size_t data_size,
     ranges.reserve(header.size());
     for (const auto & [name, entry] : header.items()) {
         if (name == "__metadata__") {
-            if (!entry.is_object() ||
-                !std::ranges::all_of(entry, [](const Json & value) { return value.is_string(); })) {
+            if (!entry.is_object() || !std::ranges::all_of(entry, [](const Json & value) {
+                    return value.is_string();
+                })) {
                 fail(path, "Expected string values in __metadata__");
             }
             continue;

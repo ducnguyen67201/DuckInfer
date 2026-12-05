@@ -49,7 +49,7 @@ def check_replies(port, model):
     assert status == 400 and error["error"]["type"] == "invalid_request_error", error
 
 
-def check_server(binary, model):
+def check_server(binary, model, check=check_replies):
     with subprocess.Popen(
         [binary, "serve", "--port", "0", "--model", model], stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT, text=True, start_new_session=True,
@@ -70,7 +70,7 @@ def check_server(binary, model):
         try:
             selected = port.get(timeout=15)
             assert selected is not None, "Server exited before reporting readiness"
-            check_replies(selected, model)
+            check(selected, model)
         except Exception:
             sys.stderr.writelines(logs)
             raise
@@ -85,19 +85,23 @@ def check_server(binary, model):
             reader.join(timeout=1)
 
 
+def write_chat_model(fixture_writer, model):
+    subprocess.run([fixture_writer, "--write-chat-fixture", model], check=True, timeout=10)
+    (model / "tokenizer.json").write_text(json.dumps({
+        "pre_tokenizer": {"type": "WhitespaceSplit"},
+        "model": {"type": "WordLevel", "vocab": {"Hello": 0, "Stop": 1, "[UNK]": 2},
+                  "unk_token": "[UNK]"},
+    }), encoding="utf-8")
+    (model / "tokenizer_config.json").write_text(json.dumps({
+        "chat_template": "{% for message in messages %}{{ message.content }} {% endfor %}",
+    }), encoding="utf-8")
+
+
 def main():
     binary, fixture_writer = sys.argv[1:]
     with tempfile.TemporaryDirectory(prefix="duckinfer-chat-cpu-") as directory:
         model = Path(directory)
-        subprocess.run([fixture_writer, "--write-chat-fixture", model], check=True, timeout=10)
-        (model / "tokenizer.json").write_text(json.dumps({
-            "pre_tokenizer": {"type": "WhitespaceSplit"},
-            "model": {"type": "WordLevel", "vocab": {"Hello": 0, "Stop": 1, "[UNK]": 2},
-                      "unk_token": "[UNK]"},
-        }), encoding="utf-8")
-        (model / "tokenizer_config.json").write_text(json.dumps({
-            "chat_template": "{% for message in messages %}{{ message.content }} {% endfor %}",
-        }), encoding="utf-8")
+        write_chat_model(fixture_writer, model)
         check_server(binary, model)
 
 

@@ -149,8 +149,8 @@ target_link_libraries(duckinfer PRIVATE
     Boost::headers
     Threads::Threads
     cppzmq
-    duckinfer_cpu_decoder
     duckinfer_https
+    duckinfer_cpu_decoder
     duckinfer_tokenizer
     nlohmann_json::nlohmann_json
     ${DUCKINFER_LIBUV_TARGET}
@@ -284,6 +284,17 @@ if(BUILD_TESTING)
                     "$<TARGET_FILE:duckinfer>" "$<TARGET_FILE:duckinfer_native_cpu_decoder_test>"
             )
             set_tests_properties(chat_cpu_roundtrip PROPERTIES LABELS integration TIMEOUT 40)
+        endif()
+    endif()
+
+    if(UNIX)
+        find_package(Python3 QUIET COMPONENTS Interpreter)
+        if(Python3_Interpreter_FOUND)
+            add_test(NAME http_chat_generation
+                COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/http_chat_generation_test.py"
+                    "$<TARGET_FILE:duckinfer>" "$<TARGET_FILE:duckinfer_native_cpu_decoder_test>"
+            )
+            set_tests_properties(http_chat_generation PROPERTIES LABELS integration TIMEOUT 40)
         endif()
     endif()
 

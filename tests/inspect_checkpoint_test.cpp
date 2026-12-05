@@ -46,7 +46,9 @@ void expect_tensor(const Json &     tensors,
                    std::string_view dtype,
                    const Json &     shape,
                    const Json &     samples) {
-    const auto tensor = std::ranges::find_if(tensors, [name](const Json & entry) { return entry.at("name") == name; });
+    const auto tensor = std::ranges::find_if(tensors, [name](const Json & entry) {
+        return entry.at("name") == name;
+    });
     expect(tensor != tensors.end(), "Inspector missed tensor " + std::string(name));
     expect(tensor->at("dtype") == dtype && tensor->at("shape") == shape && tensor->at("samples") == samples,
            "Unexpected metadata or sample values for tensor " + std::string(name));
