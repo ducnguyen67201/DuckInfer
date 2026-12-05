@@ -56,19 +56,31 @@ The current build sends the fixed text `DuckInfer engine reply` in a `delta` mes
 Pass a model ID to load a native CPU decoder for HTTP chat.
 
 ```sh
-./build/duckinfer --model Qwen/Qwen2.5-0.5B-Instruct serve --port 8081
+./build/duckinfer serve --model Qwen/Qwen2.5-0.5B-Instruct
 ```
 
 DuckInfer reuses the checkpoint cache and loads the model in the engine before the gateway accepts requests. On macOS, startup also prepares the embedding tensor in Metal memory and prints `Metal tensor ready` with the engine PID. The CPU decoder runs HTTP chat requests.
 
 Place `--model` and `--port` before or after `serve`, in either order. Run `./build/duckinfer --help` for option descriptions and the default port.
 
+### Browser chat
+
+With DuckInfer serving a chat model on port 8080, start the browser UI from a second terminal:
+
+```sh
+python3 ui/serve.py
+```
+
+Open [the local chat page](http://127.0.0.1:8081/). Enter the same model ID or path passed to `--model`, then send a message. The UI server forwards chat requests to DuckInfer and streams replies back to the browser. Select **New chat** to clear the conversation in the tab.
+
+See the [UI design system](/ui/DESIGN.md) for the visual tokens and component conventions.
+
 ### HTTP chat completions
 
 Start the server with a supported chat model as shown above, then send a request to the HTTP endpoint.
 
 ```sh
-curl -sS http://127.0.0.1:8081/v1/chat/completions \
+curl -sS http://127.0.0.1:8080/v1/chat/completions \
   -H 'Content-Type: application/json' \
   -d '{"model":"Qwen/Qwen2.5-0.5B-Instruct","messages":[{"role":"user","content":"What is 2 + 2?"}],"max_tokens":8}'
 ```
@@ -78,7 +90,7 @@ The gateway applies the model’s chat template, encodes the prompt, and sends t
 Set `stream` to `true` to receive text as the engine generates it. The gateway sends OpenAI-style server-sent events on the HTTP connection. Use `curl -N` to print events as they arrive.
 
 ```sh
-curl -N -sS http://127.0.0.1:8081/v1/chat/completions \
+curl -N -sS http://127.0.0.1:8080/v1/chat/completions \
   -H 'Content-Type: application/json' \
   -d '{"model":"Qwen/Qwen2.5-0.5B-Instruct","messages":[{"role":"user","content":"What is 2 + 2?"}],"max_tokens":8,"stream":true}'
 ```

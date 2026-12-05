@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DuckInfer Chat</title>
+  <link rel="stylesheet" href="design-tokens.css">
+  <link rel="stylesheet" href="browser-chat.css">
+  <link rel="stylesheet" href="duck-mascot.css">
+</head>
+<body>
+  <main>
+    <form class="chat" id="chat-form">
+      <header class="chat-header">
+        <strong class="brand">DuckInfer</strong>
+        <div class="model">
+          <label for="model">Model</label>
+          <input id="model" name="model" value="Qwen/Qwen2.5-0.5B-Instruct" required
+                 title="Enter the ID or path passed to --model."
+                 autocomplete="off" autocapitalize="none" spellcheck="false">
+        </div>
+        <button class="new-chat" id="new-chat" type="button"><span aria-hidden="true">+</span> New chat</button>
+      </header>
+      <section class="conversation" aria-label="Conversation">
+        <div class="empty" id="empty">
+          <div class="empty-content">
+            <h1>Local chat</h1>
+            <p>Send a message to the model you’re serving.</p>
+            <div class="suggestions" role="group" aria-label="Starter prompts">
+              <button type="button" data-prompt="Explain what a KV cache does in two sentences.">
+                Explain a KV cache <span aria-hidden="true">→</span>
+              </button>
+              <button type="button" data-prompt="Write a small Python function that checks if a string is a palindrome.">
+                Write a Python function <span aria-hidden="true">→</span>
+              </button>
+            </div>
+          </div>
+          <div class="mascot-panel" aria-hidden="true"><div class="mascot"></div></div>
+        </div>
+        <div class="thread" id="thread" hidden>
+          <header class="thread-header">
+            <h1>Local chat</h1>
+            <p class="status" id="status" role="status" data-state="idle">Idle</p>
+          </header>
+          <div class="transcript" role="region" aria-label="Messages" tabindex="0">
+            <ol class="messages" id="messages"></ol>
+          </div>
+        </div>
+      </section>
+      <section class="composer" aria-label="Write a message">
+        <div class="composer-panel">
+          <label for="prompt">Message</label>
+          <div class="controls">
+            <textarea id="prompt" name="prompt" rows="2" placeholder="Ask your model a question…" required
+                      aria-keyshortcuts="Control+Enter Meta+Enter"></textarea>
+            <button class="primary" id="send" type="submit">Send <span aria-hidden="true">↗</span></button>
+          </div>
+        </div>
+        <p class="error" id="error" role="alert"></p>
+      </section>
+      <footer class="chat-footer">
+        <code>POST /v1/chat/completions</code>
+        <span class="shortcut"><kbd>Ctrl</kbd> or <kbd>⌘</kbd> + <kbd>Enter</kbd> to send</span>
+      </footer>
+    </form>
+  </main>
+  <script type="module">
+    const form = document.querySelector("#chat-form");
+    const model = document.querySelector("#model");
+    const prompt = document.querySelector("#prompt");
+    const send = document.querySelector("#send");
+    const newChat = document.querySelector("#new-chat");
+    const transcript = document.querySelector(".transcript");
+    const messages = document.querySelector("#messages");
+    const empty = document.querySelector("#empty");
+    const thread = document.querySelector("#thread");
+    const status = document.querySelector("#status");
+    const error = document.querySelector("#error");
+    const draftPlaceholder = prompt.placeholder;
+    const replyTokenBudget = 128;
+    const history = [];
+    let sending = false;
+
+    function setStatus(state, message) {
+      status.dataset.state = state;
+      status.textContent = message;
+    }
+
+    function showConversation(show) {
+      empty.hidden = show;
+      thread.hidden = !show;
+    }
+
+    function scrollToLatest() {
+      transcript.scrollTop = transcript.scrollHeight;
+    }
+
+    function isNearLatest() {
+      const remaining = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight;
+      return remaining < 32;
+    }
+
+    function addMessage(role, content = "") {
+      const item = document.createElement("li");
+      item.classList.add("message", role);
+      const author = document.createElement("strong");
+      author.className = "author";
+      author.textContent = role === "user" ? "You" : "Assistant";
+      const paragraph = document.createElement("p");
+      const text = document.createTextNode(content);
+      paragraph.append(text);
+      item.append(author, paragraph);
+      messages.append(item);
+      return { item, text };
+    }
+
+    function eventData(frame) {
+      return frame.split(/\r?\n/)
+        .filter(line => line.startsWith("data:"))
+        .map(line => line.slice(5).replace(/^ /, ""))
+        .join("\n");
+    }
+
+    async function readReply(response, appendText) {
+      if (!response.ok) {
+        const payload = await response.json().catch(() => null);
+        throw new Error(payload?.error?.message || `Request failed (HTTP ${response.status}).`);
+      }
+      const mediaType = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+      if (!response.body || mediaType !== "text/event-stream") {
+        throw new Error("DuckInfer returned an unexpected response format.");
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let pending = "";
+      let finishReason = null;
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) {
+            throw new Error("The reply ended before it finished. Send the message again to retry.");
+          }
+          pending += decoder.decode(value, { stream: true });
+
+          let separator;
+          while ((separator = /\r?\n\r?\n/.exec(pending)) !== null) {
+            const data = eventData(pending.slice(0, separator.index));
+            pending = pending.slice(separator.index + separator[0].length);
+            if (data === "[DONE]") return finishReason;
+            if (data === "") continue;
+
+            let event;
+            try {
+              event = JSON.parse(data);
+            } catch {
+              throw new Error("DuckInfer sent an invalid streaming event.");
+            }
+            if (event?.error) {
+              throw new Error(event.error.message || "DuckInfer could not finish the reply.");
+            }
+            const choice = event?.choices?.[0];
+            if (typeof choice?.finish_reason === "string") finishReason = choice.finish_reason;
+
+            const content = choice?.delta?.content;
+            if (typeof content === "string" && content.length > 0) appendText(content);
+          }
+        }
+      } finally {
+        await reader.cancel().catch(() => {});
+        reader.releaseLock();
+      }
+    }
+
+    for (const suggestion of document.querySelectorAll("[data-prompt]")) {
+      suggestion.addEventListener("click", () => {
+        prompt.value = suggestion.dataset.prompt;
+        prompt.focus();
+      });
+    }
+
+    newChat.addEventListener("click", () => {
+      history.length = 0;
+      messages.replaceChildren();
+      showConversation(false);
+      prompt.value = "";
+      error.textContent = "";
+      setStatus("idle", "Idle");
+      prompt.focus();
+    });
+
+    prompt.addEventListener("keydown", event => {
+      if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.isComposing) {
+        event.preventDefault();
+        form.requestSubmit(send);
+      }
+    });
+
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      if (sending) return;
+
+      const modelId = model.value.trim();
+      const content = prompt.value.trim();
+      if (!modelId || !content) {
+        error.textContent = "Enter a model ID and a message.";
+        (!modelId ? model : prompt).focus();
+        return;
+      }
+
+      sending = true;
+      send.disabled = true;
+      newChat.disabled = true;
+      model.readOnly = true;
+      prompt.readOnly = true;
+      prompt.value = "";
+      prompt.placeholder = "Waiting for this reply to finish…";
+      error.textContent = "";
+      showConversation(true);
+      setStatus("waiting", "Waiting for reply");
+
+      const user = { role: "user", content };
+      const userMessage = addMessage(user.role, user.content);
+      const assistant = addMessage("assistant");
+      scrollToLatest();
+
+      try {
+        const response = await fetch("/v1/chat/completions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            model: modelId,
+            messages: [...history, user],
+            max_tokens: replyTokenBudget,
+            stream: true,
+          }),
+        });
+        const finishReason = await readReply(response, text => {
+          if (assistant.text.length === 0) {
+            assistant.item.dataset.streaming = "";
+            setStatus("streaming", "Receiving reply");
+          }
+          const follow = isNearLatest();
+          assistant.text.appendData(text);
+          if (follow) scrollToLatest();
+        });
+        delete assistant.item.dataset.streaming;
+        history.push(user, { role: "assistant", content: assistant.text.data });
+        if (assistant.text.length === 0) assistant.text.data = "No text returned.";
+        if (finishReason === "length") {
+          setStatus("limited", "Token limit reached");
+        } else {
+          setStatus("complete", "Reply complete");
+        }
+      } catch (failure) {
+        userMessage.item.remove();
+        assistant.item.remove();
+        showConversation(history.length > 0);
+        prompt.value = content;
+        setStatus("error", "Request failed");
+        error.textContent = failure instanceof TypeError
+          ? "Connection to DuckInfer was interrupted. Send the message again to retry."
+          : failure.message;
+      } finally {
+        sending = false;
+        send.disabled = false;
+        newChat.disabled = false;
+        model.readOnly = false;
+        prompt.readOnly = false;
+        prompt.placeholder = draftPlaceholder;
+        prompt.focus();
+      }
+    });
+  </script>
+</body>
+</html>
