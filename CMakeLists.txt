@@ -136,11 +136,11 @@ add_executable(duckinfer
     src/cli/progress_bar.cpp
     src/cli/tokenize.cpp
     src/gateway/gateway.cpp
-    src/gateway/chat_completions.cpp
+    src/gateway/chat_completions_handler.cpp
     src/gateway/engine_client.cpp
     src/gateway/engine_worker.cpp
     src/gateway/request_stream_router.cpp
-    src/gateway/websocket_endpoint.cpp
+    src/gateway/gateway_endpoint.cpp
     src/server/engine_process.cpp
     src/engine/engine.cpp
     src/engine/model_runner.cpp
@@ -243,8 +243,9 @@ if(BUILD_TESTING)
 
     add_executable(duckinfer_chat_completions_test
         tests/chat_completions_test.cpp
-        src/gateway/chat_completions.cpp
+        src/gateway/chat_completions_handler.cpp
         src/protocol/messages.cpp
+        src/transport/http_message.cpp
     )
     target_link_libraries(duckinfer_chat_completions_test PRIVATE
         duckinfer_sampling

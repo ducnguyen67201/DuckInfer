@@ -105,7 +105,8 @@ std::unique_ptr<model::DecoderRequest> ModelRunner::start_request() const {
 
 std::vector<std::uint32_t> ModelRunner::generate(std::span<const std::uint32_t> prompt,
                                                  std::size_t                    max_new_tokens,
-                                                 const SamplingConfig &         sampling) const {
+                                                 const SamplingConfig &         sampling,
+                                                 const TokenHandler &           on_token) const {
     const auto limits = decoder().limits();
     if (prompt.empty() || max_new_tokens == 0) {
         throw std::invalid_argument("Generation needs a nonempty prompt and a positive token budget");
@@ -119,19 +120,25 @@ std::vector<std::uint32_t> ModelRunner::generate(std::span<const std::uint32_t> 
 
     TokenSampler               sampler(merge_sampling_config(model_sampling_defaults_, sampling), prompt);
     const auto                 request = start_request();
-    auto                       logits  = request->forward(prompt);
     std::vector<std::uint32_t> generated;
     generated.reserve(max_new_tokens);
 
-    while (true) {
+    const auto eos_ids = limits.eos_token_ids;
+    while (generated.size() < max_new_tokens) {
+        const auto input = generated.empty() ? prompt : std::span<const std::uint32_t>{ generated }.last(1);
+
+        const auto logits   = request->forward(input);
         const auto token_id = sampler.select(logits, limits.vocabulary_size);
         generated.push_back(token_id);
-        if (generated.size() == max_new_tokens ||
-            std::ranges::find(limits.eos_token_ids, token_id) != limits.eos_token_ids.end()) {
-            return generated;
+
+        if (std::ranges::find(eos_ids, token_id) != eos_ids.end()) {
+            break;
         }
-        logits = request->forward(std::span{ &token_id, std::size_t{ 1 } });
+        if (on_token && !on_token(token_id)) {
+            break;
+        }
     }
+    return generated;
 }
 
 bool ModelRunner::is_eos_token(std::uint32_t token_id) const {

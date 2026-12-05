@@ -1,7 +1,8 @@
-#include "websocket_endpoint.hpp"
+#include "gateway_endpoint.hpp"
 
 #include "../protocol/messages.hpp"
 #include "../terminal_color.hpp"
+#include "transport/http_message.hpp"
 
 #include <algorithm>
 #include <boost/asio/buffer.hpp>
@@ -39,8 +40,6 @@
 #include <exception>
 #include <iostream>
 #include <memory>
-#include <nlohmann/json.hpp>
-#include <nlohmann/json_fwd.hpp>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -112,36 +111,36 @@ template <typename Acceptor> error_code close_acceptor(Acceptor & acceptor) {
 
 }  // namespace
 
-class WebSocketEndpoint::Impl : public std::enable_shared_from_this<Impl> {
+class GatewayEndpoint::Impl : public std::enable_shared_from_this<Impl> {
   public:
-    Impl(net::io_context & io,
-         std::uint16_t     port,
-         MessageHandler    on_message,
-         DisconnectHandler on_disconnect,
-         ChatHandler       on_chat);
+    Impl(net::io_context &          io,
+         std::uint16_t              port,
+         WebSocketMessageHandler    on_websocket_message,
+         WebSocketDisconnectHandler on_websocket_disconnect,
+         ChatHandler                on_chat);
 
     std::uint16_t port() const;
     void          start();
     void          stop() noexcept;
-    bool          send(ConnectionId connection, std::string message);
+    bool          send_websocket(ConnectionId connection, std::string message);
 
   private:
     class Session;
 
     void accept_next();
     void on_accept(error_code error, tcp::socket socket);
-    void on_disconnect(ConnectionId connection, bool websocket_upgraded);
+    void on_session_disconnect(ConnectionId connection, bool websocket_upgraded);
 
     tcp::acceptor                                              acceptor_;
-    MessageHandler                                             on_message_;
-    DisconnectHandler                                          on_disconnect_;
+    WebSocketMessageHandler                                    on_websocket_message_;
+    WebSocketDisconnectHandler                                 on_websocket_disconnect_;
     ChatHandler                                                on_chat_;
     std::unordered_map<ConnectionId, std::shared_ptr<Session>> sessions_;
     ConnectionId                                               next_connection_id_ = 1;
     bool                                                       started_            = false;
 };
 
-class WebSocketEndpoint::Impl::Session : public std::enable_shared_from_this<Session> {
+class GatewayEndpoint::Impl::Session : public std::enable_shared_from_this<Session> {
   public:
     Session(tcp::socket socket, ConnectionId connection, std::weak_ptr<Impl> endpoint) :
         stream_(std::move(socket)),
@@ -159,7 +158,7 @@ class WebSocketEndpoint::Impl::Session : public std::enable_shared_from_this<Ses
                                 });
     }
 
-    bool send(std::string message) {
+    bool send_websocket(std::string message) {
         if (!ready_) {
             return false;
         }
@@ -199,7 +198,7 @@ class WebSocketEndpoint::Impl::Session : public std::enable_shared_from_this<Ses
                 read_chat_request();
                 break;
             case HttpRoute::Unknown:
-                reject_request(http::status::not_found, "Unknown endpoint");
+                reject_request(HttpStatus::NotFound, "Unknown endpoint");
                 break;
         }
     }
@@ -207,11 +206,11 @@ class WebSocketEndpoint::Impl::Session : public std::enable_shared_from_this<Ses
     void read_chat_request() {
         const auto & request = request_.get();
         if (request.method() != http::verb::post) {
-            reject_request(http::status::method_not_allowed, "Chat completions requires POST");
+            reject_request(HttpStatus::MethodNotAllowed, "Chat completions requires POST");
             return;
         }
         if (!is_json_content_type(request[http::field::content_type])) {
-            reject_request(http::status::unsupported_media_type, "Content-Type must be application/json");
+            reject_request(HttpStatus::UnsupportedMediaType, "Content-Type must be application/json");
             return;
         }
 
@@ -234,11 +233,11 @@ class WebSocketEndpoint::Impl::Session : public std::enable_shared_from_this<Ses
         try {
             endpoint->on_chat_(request_.get().body(), [session = weak_from_this()](HttpResponse response) {
                 if (const auto self = session.lock()) {
-                    self->write_http_response(response.status, std::move(response.body));
+                    self->write_http_response(std::move(response));
                 }
             });
         } catch (const std::exception &) {
-            reject_request(http::status::internal_server_error, "Could not process chat completion");
+            reject_request(HttpStatus::InternalServerError, "Could not process chat completion");
         }
     }
 
@@ -261,24 +260,23 @@ class WebSocketEndpoint::Impl::Session : public std::enable_shared_from_this<Ses
                     disconnect();
                     return false;
                 case http::error::body_limit:
-                    reject_request(http::status::payload_too_large, "Request body exceeds the size limit");
+                    reject_request(HttpStatus::ContentTooLarge, "Request body exceeds the size limit");
                     return false;
                 case http::error::header_limit:
-                    reject_request(http::status::request_header_fields_too_large,
-                                   "Request headers exceed the size limit");
+                    reject_request(HttpStatus::RequestHeaderFieldsTooLarge, "Request headers exceed the size limit");
                     return false;
                 default:
                     break;
             }
         }
-        reject_request(http::status::bad_request, "Malformed HTTP request");
+        reject_request(HttpStatus::BadRequest, "Malformed HTTP request");
         return false;
     }
 
     void upgrade_websocket() {
         const auto & request = request_.get();
         if (!websocket::is_upgrade(request) || !request_.is_done() || incoming_.size() != 0) {
-            reject_request(http::status::bad_request, "Expected a WebSocket upgrade");
+            reject_request(HttpStatus::BadRequest, "Expected a WebSocket upgrade");
             return;
         }
 
@@ -297,28 +295,23 @@ class WebSocketEndpoint::Impl::Session : public std::enable_shared_from_this<Ses
         });
     }
 
-    void reject_request(http::status status, std::string_view message) {
-        const auto * const type =
-            status == http::status::internal_server_error ? "server_error" : "invalid_request_error";
-        const auto body = nlohmann::json::object({
-            { "error", { { "message", message }, { "type", type } } },
-        });
-        write_http_response(static_cast<unsigned int>(status), body.dump());
+    void reject_request(HttpStatus code, std::string_view message) {
+        write_http_response(http_error_response(code, message));
     }
 
-    void write_http_response(unsigned int status, std::string body) {
+    void write_http_response(HttpResponse response) {
         if (stopped_ || http_response_started_) {
             return;
         }
         http_response_started_ = true;
-        response_.result(status);
+        response_.result(static_cast<http::status>(response.status));
         response_.version(request_.get().version());
         response_.keep_alive(false);
         response_.set(http::field::content_type, "application/json");
-        if (response_.result() == http::status::method_not_allowed) {
+        if (response.status == HttpStatus::MethodNotAllowed) {
             response_.set(http::field::allow, "POST");
         }
-        response_.body() = std::move(body);
+        response_.body() = std::move(response.body);
         response_.prepare_payload();
         if (request_.get().method() == http::verb::head) {
             response_.body().clear();
@@ -327,13 +320,13 @@ class WebSocketEndpoint::Impl::Session : public std::enable_shared_from_this<Ses
         transport.expires_after(HTTP_REQUEST_TIMEOUT);
         http::async_write(transport, response_, [self = shared_from_this()](error_code error, std::size_t) {
             if (!error) {
-                self->log_http_response();
+                self->log_http_response(self->response_.result_int(), self->response_.reason());
             }
             self->disconnect();
         });
     }
 
-    void log_http_response() const {
+    void log_http_response(unsigned int status, beast::string_view reason) const {
         const auto & request = request_.get();
         const auto   method  = request.method_string();
         const auto   target  = request.target();
@@ -356,12 +349,10 @@ class WebSocketEndpoint::Impl::Session : public std::enable_shared_from_this<Ses
         } else {
             line << peer;
         }
-        const auto                    status = response_.result_int();
         const terminal_color::Palette diagnostics(stderr);
         line << " - \"" << (method.empty() ? "-" : method) << ' ' << (log_path.empty() ? "-" : log_path) << " HTTP/"
              << request.version() / 10 << '.' << request.version() % 10 << "\" "
-             << diagnostics.apply(http_status_style(status), std::to_string(status)) << ' ' << response_.reason()
-             << '\n';
+             << diagnostics.apply(http_status_style(status), std::to_string(status)) << ' ' << reason << '\n';
         std::cerr << line.str();
     }
 
@@ -379,7 +370,7 @@ class WebSocketEndpoint::Impl::Session : public std::enable_shared_from_this<Ses
         const auto message = beast::buffers_to_string(incoming_.data());
         incoming_.consume(incoming_.size());
         if (const auto endpoint = endpoint_.lock()) {
-            endpoint->on_message_(connection_, message);
+            endpoint->on_websocket_message_(connection_, message);
         }
         if (ready_) {
             read_next();
@@ -410,7 +401,7 @@ class WebSocketEndpoint::Impl::Session : public std::enable_shared_from_this<Ses
         }
         stop();
         if (const auto endpoint = endpoint_.lock()) {
-            endpoint->on_disconnect(connection_, websocket_upgraded_);
+            endpoint->on_session_disconnect(connection_, websocket_upgraded_);
         }
     }
 
@@ -428,31 +419,31 @@ class WebSocketEndpoint::Impl::Session : public std::enable_shared_from_this<Ses
     bool                                        stopped_               = false;
 };
 
-WebSocketEndpoint::Impl::Impl(net::io_context & io,
-                              std::uint16_t     port,
-                              MessageHandler    on_message,
-                              DisconnectHandler on_disconnect,
-                              ChatHandler       on_chat) :
+GatewayEndpoint::Impl::Impl(net::io_context &          io,
+                            std::uint16_t              port,
+                            WebSocketMessageHandler    on_websocket_message,
+                            WebSocketDisconnectHandler on_websocket_disconnect,
+                            ChatHandler                on_chat) :
     acceptor_(io, tcp::endpoint{ net::ip::address_v4::loopback(), port }),
-    on_message_(std::move(on_message)),
-    on_disconnect_(std::move(on_disconnect)),
+    on_websocket_message_(std::move(on_websocket_message)),
+    on_websocket_disconnect_(std::move(on_websocket_disconnect)),
     on_chat_(std::move(on_chat)) {}
 
-std::uint16_t WebSocketEndpoint::Impl::port() const {
+std::uint16_t GatewayEndpoint::Impl::port() const {
     return acceptor_.local_endpoint().port();
 }
 
-void WebSocketEndpoint::Impl::start() {
+void GatewayEndpoint::Impl::start() {
     if (!started_) {
         started_ = true;
         accept_next();
     }
 }
 
-void WebSocketEndpoint::Impl::stop() noexcept {
+void GatewayEndpoint::Impl::stop() noexcept {
     const auto close_error = close_acceptor(acceptor_);
     if (close_error) {
-        std::fprintf(stderr, "Could not close WebSocket acceptor (error %d)\n", close_error.value());
+        std::fprintf(stderr, "Could not close gateway acceptor (error %d)\n", close_error.value());
     }
     for (const auto & entry : sessions_) {
         entry.second->stop();
@@ -460,23 +451,23 @@ void WebSocketEndpoint::Impl::stop() noexcept {
     sessions_.clear();
 }
 
-bool WebSocketEndpoint::Impl::send(ConnectionId connection, std::string message) {
+bool GatewayEndpoint::Impl::send_websocket(ConnectionId connection, std::string message) {
     const auto session = sessions_.find(connection);
-    return session != sessions_.end() && session->second->send(std::move(message));
+    return session != sessions_.end() && session->second->send_websocket(std::move(message));
 }
 
-void WebSocketEndpoint::Impl::accept_next() {
+void GatewayEndpoint::Impl::accept_next() {
     acceptor_.async_accept([self = shared_from_this()](error_code error, tcp::socket socket) {
         self->on_accept(error, std::move(socket));
     });
 }
 
-void WebSocketEndpoint::Impl::on_accept(error_code error, tcp::socket socket) {
+void GatewayEndpoint::Impl::on_accept(error_code error, tcp::socket socket) {
     if (!acceptor_.is_open()) {
         return;
     }
     if (error) {
-        throw boost::system::system_error(error, "Could not accept WebSocket connection");
+        throw boost::system::system_error(error, "Could not accept gateway connection");
     }
     if (sessions_.size() < MAX_CONNECTIONS) {
         const auto connection = next_connection_id_++;
@@ -487,34 +478,38 @@ void WebSocketEndpoint::Impl::on_accept(error_code error, tcp::socket socket) {
     accept_next();
 }
 
-void WebSocketEndpoint::Impl::on_disconnect(ConnectionId connection, bool websocket_upgraded) {
+void GatewayEndpoint::Impl::on_session_disconnect(ConnectionId connection, bool websocket_upgraded) {
     sessions_.erase(connection);
     if (websocket_upgraded) {
-        on_disconnect_(connection);
+        on_websocket_disconnect_(connection);
     }
 }
 
-WebSocketEndpoint::WebSocketEndpoint(net::io_context & io,
-                                     std::uint16_t     port,
-                                     MessageHandler    on_message,
-                                     DisconnectHandler on_disconnect,
-                                     ChatHandler       on_chat) :
-    impl_(std::make_shared<Impl>(io, port, std::move(on_message), std::move(on_disconnect), std::move(on_chat))) {}
+GatewayEndpoint::GatewayEndpoint(net::io_context &          io,
+                                 std::uint16_t              port,
+                                 WebSocketMessageHandler    on_websocket_message,
+                                 WebSocketDisconnectHandler on_websocket_disconnect,
+                                 ChatHandler                on_chat) :
+    impl_(std::make_shared<Impl>(io,
+                                 port,
+                                 std::move(on_websocket_message),
+                                 std::move(on_websocket_disconnect),
+                                 std::move(on_chat))) {}
 
-WebSocketEndpoint::~WebSocketEndpoint() {
+GatewayEndpoint::~GatewayEndpoint() {
     impl_->stop();
 }
 
-std::uint16_t WebSocketEndpoint::port() const {
+std::uint16_t GatewayEndpoint::port() const {
     return impl_->port();
 }
 
-void WebSocketEndpoint::start() {
+void GatewayEndpoint::start() {
     impl_->start();
 }
 
-bool WebSocketEndpoint::send(ConnectionId connection, std::string message) {
-    return impl_->send(connection, std::move(message));
+bool GatewayEndpoint::send_websocket(ConnectionId connection, std::string message) {
+    return impl_->send_websocket(connection, std::move(message));
 }
 
 }  // namespace duckinfer

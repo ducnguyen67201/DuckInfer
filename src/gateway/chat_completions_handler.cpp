@@ -1,11 +1,12 @@
-#include "chat_completions.hpp"
+#include "chat_completions_handler.hpp"
 
+#include "gateway_endpoint.hpp"
 #include "model/checkpoint_cache.hpp"
 #include "protocol/messages.hpp"
 #include "sampling/sampling_config.hpp"
 #include "sampling/sampling_json.hpp"
 #include "tokenizer/tokenizer.hpp"
-#include "websocket_endpoint.hpp"
+#include "transport/http_message.hpp"
 
 #include <chrono>
 #include <cstdint>
@@ -24,8 +25,7 @@
 namespace duckinfer {
 namespace {
 
-using Json         = nlohmann::json;
-using HttpResponse = WebSocketEndpoint::HttpResponse;
+using Json = nlohmann::json;
 
 constexpr std::uint32_t DEFAULT_GENERATION_TOKENS = 16;
 
@@ -36,12 +36,17 @@ struct ChatRequest {
     SamplingConfig sampling;
 };
 
-HttpResponse error_response(unsigned int status, std::string_view type, std::string_view message) {
-    return { status, Json{ { "error", { { "message", message }, { "type", type } } } }.dump() };
+HttpResponse completion_error() {
+    return http_error_response(HttpStatus::InternalServerError, "Could not complete the chat request");
 }
 
-HttpResponse completion_error() {
-    return error_response(500, "server_error", "Could not complete the chat request");
+HttpResponse failure_response(const protocol::GenerationFailure & failure) {
+    const auto code = failure.invalid_request ? HttpStatus::BadRequest : HttpStatus::InternalServerError;
+    return http_error_response(code, failure.message);
+}
+
+HttpResponse unavailable_queue() {
+    return http_error_response(HttpStatus::ServiceUnavailable, "The generation queue is unavailable");
 }
 
 std::string_view text_field(const Json & object, const char * name) {
@@ -121,8 +126,7 @@ HttpResponse completion_response(const protocol::GenerationResult & result,
                                  std::uint64_t                      completion_id) {
     try {
         if (const auto * failure = std::get_if<protocol::GenerationFailure>(&result)) {
-            return failure->invalid_request ? error_response(400, "invalid_request_error", failure->message) :
-                                              error_response(500, "server_error", failure->message);
+            return failure_response(*failure);
         }
 
         const auto & generated = std::get<protocol::Generated>(result);
@@ -148,7 +152,7 @@ HttpResponse completion_response(const protocol::GenerationResult & result,
             { "model", model_id },
             { "choices", Json::array({ choice }) },
         };
-        return { 200, response.dump() };
+        return { HttpStatus::Ok, response.dump() };
     } catch (const std::exception &) {
         return completion_error();
     }
@@ -156,44 +160,52 @@ HttpResponse completion_response(const protocol::GenerationResult & result,
 
 }  // namespace
 
-ChatCompletions::ChatCompletions(std::string model_id, const std::filesystem::path & tokenizer_snapshot) :
+ChatCompletionsHandler::ChatCompletionsHandler(std::string model_id, const std::filesystem::path & tokenizer_snapshot) :
     model_id_(std::move(model_id)),
     chat_template_(tokenizer_snapshot / model::checkpoint_cache::TOKENIZER_CONFIG_FILENAME),
     tokenizer_(std::make_shared<model::Tokenizer>(tokenizer_snapshot / model::checkpoint_cache::TOKENIZER_FILENAME)) {}
 
-void ChatCompletions::reply(std::string_view body, const Generate & generate, WebSocketEndpoint::HttpReply respond) {
+void ChatCompletionsHandler::reply(std::string_view           body,
+                                   const Generate &           generate,
+                                   GatewayEndpoint::HttpReply respond) {
     ChatRequest request;
     try {
         request = parse_chat_request(body);
     } catch (const std::invalid_argument & error) {
-        respond(error_response(400, "invalid_request_error", error.what()));
+        respond(http_error_response(HttpStatus::BadRequest, error.what()));
         return;
     }
     if (request.model_id != model_id_) {
-        respond(error_response(400, "invalid_request_error", "The requested model does not match the served model"));
+        respond(http_error_response(HttpStatus::BadRequest, "The requested model does not match the served model"));
         return;
     }
 
-    const auto finish = std::make_shared<const WebSocketEndpoint::HttpReply>(std::move(respond));
+    const auto finish = std::make_shared<const GatewayEndpoint::HttpReply>(std::move(respond));
     try {
-        const auto prompt    = chat_template_.render(request.messages.dump());
-        auto       token_ids = tokenizer_->encode(prompt);
-        if (generate(std::move(token_ids), request.max_tokens, request.sampling,
-                     [finish, tokenizer = tokenizer_, model_id = model_id_,
-                      completion_id = next_completion_id_++](const protocol::GenerationResult & result) {
-                         (*finish)(completion_response(result, *tokenizer, model_id, completion_id));
-                     })) {
+        const auto         prompt        = chat_template_.render(request.messages.dump());
+        auto               token_ids     = tokenizer_->encode(prompt);
+        const auto         completion_id = next_completion_id_++;
+        GenerationCallback on_complete   = [finish, tokenizer = tokenizer_, model_id = model_id_,
+                                          completion_id](const protocol::GenerationResult & result) {
+            auto response = completion_response(result, *tokenizer, model_id, completion_id);
+            (*finish)(std::move(response));
+        };
+
+        const bool queued =
+            generate(std::move(token_ids), request.max_tokens, request.sampling, std::move(on_complete));
+        if (queued) {
             return;
         }
     } catch (const std::exception &) {
         (*finish)(completion_error());
         return;
     }
-    (*finish)(error_response(503, "server_error", "The generation queue is unavailable"));
+    (*finish)(unavailable_queue());
 }
 
-WebSocketEndpoint::HttpResponse ChatCompletions::unavailable() {
-    return error_response(503, "server_error", "Chat completions require a served model with a chat tokenizer");
+HttpResponse ChatCompletionsHandler::unavailable() {
+    return http_error_response(HttpStatus::ServiceUnavailable,
+                               "Chat completions require a served model with a chat tokenizer");
 }
 
 }  // namespace duckinfer

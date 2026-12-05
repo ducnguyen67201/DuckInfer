@@ -1,7 +1,7 @@
 #ifndef DUCKINFER_GATEWAY_GATEWAY_HPP
 #define DUCKINFER_GATEWAY_GATEWAY_HPP
 
-#include "chat_completions.hpp"
+#include "chat_completions_handler.hpp"
 
 #include <chrono>
 #include <cstdint>
@@ -19,7 +19,7 @@ class Gateway {
     explicit Gateway(std::string engine_endpoint);
 
     std::string run(const protocol::Submit & request, std::chrono::milliseconds timeout) const;
-    void        serve(std::uint16_t port, std::optional<ChatCompletions> & chat_completions) const;
+    void        serve(std::uint16_t port, std::optional<ChatCompletionsHandler> & chat_handler) const;
 
   private:
     std::string engine_endpoint_;

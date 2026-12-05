@@ -6,7 +6,7 @@
 #include "cli/tokenize.hpp"
 #include "engine/engine.hpp"
 #include "engine/model_runner.hpp"
-#include "gateway/chat_completions.hpp"
+#include "gateway/chat_completions_handler.hpp"
 #include "gateway/gateway.hpp"
 #include "server/engine_process.hpp"
 #include "terminal_color.hpp"
@@ -55,14 +55,14 @@ void run_engine(const duckinfer::cli::EngineArguments & command) {
     }
 }
 
-std::optional<duckinfer::ChatCompletions> prepare_chat_completions(const std::optional<std::string> & model,
-                                                                   const Palette &                    diagnostics) {
+std::optional<duckinfer::ChatCompletionsHandler> prepare_chat_handler(const std::optional<std::string> & model,
+                                                                      const Palette &                    diagnostics) {
     if (!model) {
         return std::nullopt;
     }
     try {
         const auto snapshot = duckinfer::cli::resolve_chat_tokenizer_snapshot(*model);
-        return duckinfer::ChatCompletions(*model, snapshot);
+        return duckinfer::ChatCompletionsHandler(*model, snapshot);
     } catch (const std::exception & error) {
         std::cerr << diagnostics.apply(Style::Warning, "HTTP chat unavailable:") << ' ' << error.what() << '\n';
         return std::nullopt;
@@ -109,11 +109,11 @@ int main(int argc, char ** argv) {
         }
         if (const auto serve_options = duckinfer::cli::parse_serve_arguments(args.subspan(1))) {
             duckinfer::EngineProcess::initialize(argc, argv);
-            const duckinfer::EngineProcess            engine(serve_options->model);
-            const duckinfer::Gateway                  gateway(engine.endpoint());
-            std::optional<duckinfer::ChatCompletions> chat_completions =
-                prepare_chat_completions(serve_options->model, diagnostics);
-            gateway.serve(serve_options->port, chat_completions);
+            const duckinfer::EngineProcess                   engine(serve_options->model);
+            const duckinfer::Gateway                         gateway(engine.endpoint());
+            std::optional<duckinfer::ChatCompletionsHandler> chat_handler =
+                prepare_chat_handler(serve_options->model, diagnostics);
+            gateway.serve(serve_options->port, chat_handler);
             return EXIT_SUCCESS;
         }
         if (first_argument == "engine") {

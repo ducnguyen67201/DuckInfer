@@ -7,6 +7,7 @@
 #include "protocol/messages.hpp"
 #include "server/engine_process.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -46,6 +47,114 @@ protocol::GenerationResult await_result(EngineWorker & worker, protocol::Generat
     return future.get();
 }
 
+void test_streaming_results(EngineClient & client) {
+    std::vector<std::uint32_t> tokens;
+    const auto                 on_token = [&tokens](std::uint32_t token) {
+        tokens.push_back(token);
+    };
+
+    const protocol::EngineRequestId length_id("stream-length");
+    const auto                      length =
+        client.generate(protocol::Generate{ length_id, { 0 }, 2, {}, true }, TIMEOUT, nullptr, on_token);
+    const auto * generated = std::get_if<protocol::Generated>(&length);
+    expect(tokens == std::vector<std::uint32_t>{ 0, 0 }, "Expected two token callbacks before the length result");
+    expect(generated != nullptr && generated->request_id == length_id && generated->token_ids == tokens &&
+               !generated->reached_eos,
+           "Expected a matching terminal result for the streamed tokens");
+
+    tokens.clear();
+    const protocol::EngineRequestId eos_id("stream-eos");
+    const auto stop = client.generate(protocol::Generate{ eos_id, { 1 }, 2, {}, true }, TIMEOUT, nullptr, on_token);
+    generated       = std::get_if<protocol::Generated>(&stop);
+    expect(tokens.empty() && generated != nullptr && generated->request_id == eos_id &&
+               generated->token_ids == std::vector<std::uint32_t>{ 1 } && generated->reached_eos,
+           "Expected EOS only in the terminal result");
+
+    const protocol::EngineRequestId invalid_id("stream-invalid-token");
+    const auto                      invalid =
+        client.generate(protocol::Generate{ invalid_id, { 99 }, 2, {}, true }, TIMEOUT, nullptr, on_token);
+    const auto * failure = std::get_if<protocol::GenerationFailure>(&invalid);
+    expect(tokens.empty() && failure != nullptr && failure->request_id == invalid_id && failure->invalid_request,
+           "Expected a typed stream failure for an out-of-vocabulary prompt");
+}
+
+void test_stream_cancellation(EngineWorker & worker) {
+    struct ObservedStream {
+        std::vector<std::uint32_t> tokens;
+        bool                       completed = false;
+    };
+
+    const auto observed  = std::make_shared<ObservedStream>();
+    const auto cancelled = std::make_shared<std::atomic_bool>(false);
+    expect(worker.enqueue_generation(
+               protocol::Generate{ protocol::EngineRequestId("cancel-stream"), { 0 }, 2, {}, true },
+               [observed](const protocol::GenerationResult &) {
+                   observed->completed = true;
+               },
+               [observed, cancelled](std::uint32_t token) {
+                   observed->tokens.push_back(token);
+                   cancelled->store(true);
+               },
+               cancelled),
+           "Gateway worker rejected the streaming request");
+
+    // The worker processes both requests on the same thread. The next result synchronizes the callback observations.
+    const protocol::EngineRequestId recovery_id("after-cancel");
+    const auto                      recovered = await_result(worker, protocol::Generate{ recovery_id, { 0 }, 1 });
+    const auto *                    generated = std::get_if<protocol::Generated>(&recovered);
+    expect(observed->tokens == std::vector<std::uint32_t>{ 0 } && !observed->completed,
+           "A cancelled stream delivered more updates");
+    expect(generated != nullptr && generated->request_id == recovery_id &&
+               generated->token_ids == std::vector<std::uint32_t>{ 0 } && !generated->reached_eos,
+           "A generation after cancelling the stream did not complete");
+}
+
+void test_cancelled_streams_free_queue_capacity(EngineWorker & worker) {
+    // Destroying the promise also releases the blocked worker if an assertion fails.
+    std::promise<void> release;
+    const auto         resume        = release.get_future().share();
+    const auto         entered       = std::make_shared<std::promise<void>>();
+    const auto         ready         = entered->get_future();
+    const auto         ignore_result = [](const protocol::GenerationResult &) {
+    };
+    const auto ignore_token = [](std::uint32_t) {
+    };
+    expect(worker.enqueue_generation(
+               protocol::Generate{ protocol::EngineRequestId("block-worker"), { 0 }, 1, {}, true }, ignore_result,
+               [entered, resume](std::uint32_t) {
+                   entered->set_value();
+                   resume.wait();
+               }),
+           "Gateway worker rejected the blocking stream");
+    expect(ready.wait_for(TIMEOUT) == std::future_status::ready, "Worker did not start the blocking stream");
+
+    const auto               cancelled      = std::make_shared<std::atomic_bool>(false);
+    constexpr std::size_t    QUEUE_CAPACITY = 64;
+    const protocol::Generate queued{ protocol::EngineRequestId("queued-stream"), { 0 }, 1, {}, true };
+    for (std::size_t index = 0; index < QUEUE_CAPACITY; ++index) {
+        expect(worker.enqueue_generation(queued, ignore_result, ignore_token, cancelled),
+               "Gateway worker rejected a stream before reaching capacity");
+    }
+    cancelled->store(true);
+
+    const auto                      result = std::make_shared<std::promise<protocol::GenerationResult>>();
+    auto                            future = result->get_future();
+    const protocol::EngineRequestId live_id("live-after-queued-cancellations");
+    expect(worker.enqueue_generation(protocol::Generate{ live_id, { 0 }, 1 },
+                                     [result](protocol::GenerationResult response) {
+                                         result->set_value(std::move(response));
+                                     }),
+           "Cancelled streams prevented a live request from entering the queue");
+    release.set_value();
+    expect(future.wait_for(TIMEOUT) == std::future_status::ready,
+           "Live request did not run after queued cancellations");
+    const auto   reply     = future.get();
+    const auto * generated = std::get_if<protocol::Generated>(&reply);
+    expect(generated != nullptr && generated->request_id == live_id &&
+               generated->token_ids == std::vector<std::uint32_t>{ 0 },
+           "Live request returned the wrong reply after queued cancellations");
+}
+
 void test_gateway_results(std::string checkpoint_source) {
     const EngineProcess engine(std::move(checkpoint_source));
     EngineClient        direct(engine.endpoint());
@@ -80,6 +189,10 @@ void test_gateway_results(std::string checkpoint_source) {
     generated            = std::get_if<protocol::Generated>(&recovered);
     expect(generated != nullptr && generated->token_ids == std::vector<std::uint32_t>{ 0 },
            "A generation after a rejected request did not complete");
+
+    test_streaming_results(direct);
+    test_stream_cancellation(worker);
+    test_cancelled_streams_free_queue_capacity(worker);
 
     const protocol::Submit submit{ protocol::EngineRequestId("legacy-submit"), "Legacy gateway prompt" };
     expect(direct.submit(submit, TIMEOUT) == "DuckInfer engine reply", "Legacy Submit behavior changed");

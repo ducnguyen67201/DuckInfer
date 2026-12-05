@@ -6,8 +6,10 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -23,18 +25,24 @@ class EngineWorker {
     using EventHandler      = std::function<void(protocol::Event)>;
     using ErrorHandler      = std::function<void(protocol::EngineRequestId, std::string)>;
     using GenerationHandler = std::function<void(protocol::GenerationResult)>;
+    using TokenHandler      = std::function<void(std::uint32_t)>;
 
     EngineWorker(std::string endpoint, EventHandler on_event, ErrorHandler on_error);
     ~EngineWorker();
 
     bool enqueue_request(protocol::Submit request);
-    bool enqueue_generation(protocol::Generate request, GenerationHandler deliver);
+    bool enqueue_generation(protocol::Generate                      request,
+                            GenerationHandler                       deliver,
+                            TokenHandler                            on_token  = {},
+                            std::shared_ptr<const std::atomic_bool> cancelled = {});
     void discard(std::span<const protocol::EngineRequestId> request_ids);
 
   private:
     struct PendingGeneration {
-        protocol::Generate request;
-        GenerationHandler  deliver;
+        protocol::Generate                      request;
+        GenerationHandler                       deliver;
+        TokenHandler                            on_token;
+        std::shared_ptr<const std::atomic_bool> cancelled;
     };
 
     struct PendingRequest {

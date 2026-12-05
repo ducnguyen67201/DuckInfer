@@ -36,6 +36,7 @@ struct Generate {
     std::vector<std::uint32_t> token_ids;
     std::uint32_t              max_new_tokens;
     SamplingConfig             sampling{};
+    bool                       stream = false;
 };
 
 struct Delta {
@@ -55,6 +56,12 @@ struct Generated {
     bool                       reached_eos;
 };
 
+struct GeneratedToken {
+    EngineRequestId request_id;
+    std::uint32_t   seq;
+    std::uint32_t   token_id;
+};
+
 struct GenerationFailure {
     EngineRequestId request_id;
     bool            invalid_request;
@@ -64,18 +71,21 @@ struct GenerationFailure {
 using Request          = std::variant<Submit, Generate>;
 using Event            = std::variant<Delta, Finished>;
 using GenerationResult = std::variant<Generated, GenerationFailure>;
+using GenerationUpdate = std::variant<GeneratedToken, Generated, GenerationFailure>;
 
 std::string encode(const Submit & submit);
 std::string encode(const Generate & generate);
 std::string encode(const Delta & delta);
 std::string encode(const Finished & finished);
 std::string encode(const Generated & generated);
+std::string encode(const GeneratedToken & token);
 std::string encode(const GenerationFailure & failure);
 
 Submit           decode_submit(std::string_view payload);
 Request          decode_request(std::string_view payload);
 Event            decode_event(std::string_view payload);
 GenerationResult decode_generation_result(std::string_view payload);
+GenerationUpdate decode_generation_update(std::string_view payload);
 
 }  // namespace duckinfer::protocol
 

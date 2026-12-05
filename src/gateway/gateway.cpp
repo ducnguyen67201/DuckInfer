@@ -3,12 +3,12 @@
 #include "../protocol/messages.hpp"
 #include "../terminal_color.hpp"
 #include "../transport/ipc_address.hpp"
-#include "chat_completions.hpp"
+#include "chat_completions_handler.hpp"
 #include "engine_client.hpp"
 #include "engine_worker.hpp"
+#include "gateway_endpoint.hpp"
 #include "request_stream_router.hpp"
 #include "sampling/sampling_config.hpp"
-#include "websocket_endpoint.hpp"
 
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/post.hpp>
@@ -33,7 +33,7 @@ namespace duckinfer {
 namespace {
 
 using Json         = nlohmann::json;
-using ConnectionId = WebSocketEndpoint::ConnectionId;
+using ConnectionId = GatewayEndpoint::ConnectionId;
 
 struct GenerateRequest {
     ClientRequestId request_id;
@@ -81,10 +81,10 @@ std::string encode_event(const ClientRequestId & request_id, const protocol::Eve
 
 class GatewayServer {
   public:
-    GatewayServer(const std::string &              engine_endpoint,
-                  std::uint16_t                    port,
-                  std::optional<ChatCompletions> & chat_completions) :
-        websocket_(
+    GatewayServer(const std::string &                     engine_endpoint,
+                  std::uint16_t                           port,
+                  std::optional<ChatCompletionsHandler> & chat_handler) :
+        endpoint_(
             io_,
             port,
             [this](ConnectionId connection, std::string_view payload) {
@@ -93,12 +93,12 @@ class GatewayServer {
             [this](ConnectionId connection) {
                 engine_worker_.discard(routes_.disconnect(connection));
             },
-            [this, &chat_completions](std::string_view body, WebSocketEndpoint::HttpReply respond) {
-                if (!chat_completions.has_value()) {
-                    respond(ChatCompletions::unavailable());
+            [this, &chat_handler](std::string_view body, GatewayEndpoint::HttpReply respond) {
+                if (!chat_handler.has_value()) {
+                    respond(ChatCompletionsHandler::unavailable());
                     return;
                 }
-                chat_completions->reply(
+                chat_handler->reply(
                     body,
                     [this](std::vector<std::uint32_t> token_ids, std::uint32_t max_new_tokens, SamplingConfig sampling,
                            EngineWorker::GenerationHandler deliver) {
@@ -126,8 +126,8 @@ class GatewayServer {
                 io_.stop();
             }
         });
-        websocket_.start();
-        const auto                    port = websocket_.port();
+        endpoint_.start();
+        const auto                    port = endpoint_.port();
         const terminal_color::Palette output(stdout);
         std::cout << output.apply(terminal_color::Style::Success, "Gateway ready") << " ws://127.0.0.1:" << port
                   << "/generate\n"
@@ -167,12 +167,12 @@ class GatewayServer {
                 fail_request(engine_id, "The engine request queue is full");
             }
         } catch (const std::exception & error) {
-            websocket_.send(connection,
-                            Json{
-                                { "type", "error" },
-                                { "message", error.what() },
-                            }
-                                .dump());
+            endpoint_.send_websocket(connection,
+                                     Json{
+                                         { "type", "error" },
+                                         { "message", error.what() },
+                                     }
+                                         .dump());
         }
     }
 
@@ -187,7 +187,7 @@ class GatewayServer {
             return;
         }
 
-        const bool queued = websocket_.send(route->connection, encode_event(route->client_request_id, event));
+        const bool queued = endpoint_.send_websocket(route->connection, encode_event(route->client_request_id, event));
         if (!queued || std::holds_alternative<protocol::Finished>(event)) {
             routes_.finish(engine_id);
         }
@@ -195,20 +195,20 @@ class GatewayServer {
 
     void fail_request(const protocol::EngineRequestId & engine_id, const std::string & error) {
         if (const auto route = routes_.find(engine_id)) {
-            websocket_.send(route->connection,
-                            Json{
-                                { "type", "error" },
-                                { "request_id", route->client_request_id.value() },
-                                { "message", error },
-                            }
-                                .dump());
+            endpoint_.send_websocket(route->connection,
+                                     Json{
+                                         { "type", "error" },
+                                         { "request_id", route->client_request_id.value() },
+                                         { "message", error },
+                                     }
+                                         .dump());
             routes_.finish(engine_id);
         }
     }
 
     boost::asio::io_context io_;
     RequestStreamRouter     routes_;
-    WebSocketEndpoint       websocket_;
+    GatewayEndpoint         endpoint_;
     boost::asio::signal_set signals_;
     std::uint64_t           next_chat_id_ = 1;
     EngineWorker            engine_worker_;
@@ -225,8 +225,8 @@ std::string Gateway::run(const protocol::Submit & request, std::chrono::millisec
     return client.submit(request, timeout);
 }
 
-void Gateway::serve(std::uint16_t port, std::optional<ChatCompletions> & chat_completions) const {
-    GatewayServer server(engine_endpoint_, port, chat_completions);
+void Gateway::serve(std::uint16_t port, std::optional<ChatCompletionsHandler> & chat_handler) const {
+    GatewayServer server(engine_endpoint_, port, chat_handler);
     server.run();
 }
 

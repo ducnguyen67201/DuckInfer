@@ -1,10 +1,11 @@
-#ifndef DUCKINFER_GATEWAY_CHAT_COMPLETIONS_HPP
-#define DUCKINFER_GATEWAY_CHAT_COMPLETIONS_HPP
+#ifndef DUCKINFER_GATEWAY_CHAT_COMPLETIONS_HANDLER_HPP
+#define DUCKINFER_GATEWAY_CHAT_COMPLETIONS_HANDLER_HPP
 
+#include "gateway_endpoint.hpp"
 #include "protocol/messages.hpp"
 #include "sampling/sampling_config.hpp"
 #include "tokenizer/tokenizer.hpp"
-#include "websocket_endpoint.hpp"
+#include "transport/http_message.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -16,15 +17,16 @@
 
 namespace duckinfer {
 
-class ChatCompletions {
+// Prepares JSON chat replies for GatewayEndpoint.
+class ChatCompletionsHandler {
   public:
     using GenerationCallback = std::function<void(protocol::GenerationResult)>;
     using Generate = std::function<bool(std::vector<std::uint32_t>, std::uint32_t, SamplingConfig, GenerationCallback)>;
 
-    ChatCompletions(std::string model_id, const std::filesystem::path & tokenizer_snapshot);
+    ChatCompletionsHandler(std::string model_id, const std::filesystem::path & tokenizer_snapshot);
 
-    void reply(std::string_view body, const Generate & generate, WebSocketEndpoint::HttpReply respond);
-    static WebSocketEndpoint::HttpResponse unavailable();
+    void                reply(std::string_view body, const Generate & generate, GatewayEndpoint::HttpReply respond);
+    static HttpResponse unavailable();
 
   private:
     std::string                             model_id_;
@@ -35,4 +37,4 @@ class ChatCompletions {
 
 }  // namespace duckinfer
 
-#endif  // DUCKINFER_GATEWAY_CHAT_COMPLETIONS_HPP
+#endif  // DUCKINFER_GATEWAY_CHAT_COMPLETIONS_HANDLER_HPP
