@@ -115,7 +115,9 @@ Malformed wire payloads are logged and discarded during decoding. These examples
 {"version":1,"type":"generation_failure","request_id":"req-42","invalid_request":false,"message":"The engine has no loaded model"}
 ```
 
-An internal client can use `Generate` with an engine that has a CPU `ModelRunner`. Both public gateway flows still return fixed replies at this stage. WebSocket `/generate` uses `Submit`, and HTTP `/v1/chat/completions` returns its fixed chat reply from the gateway. OpenAI-style HTTP streaming uses server-sent events with `data:` lines carrying `chat.completion.chunk` JSON objects. [OpenAI Chat Completions streaming events](https://developers.openai.com/api/reference/resources/chat/subresources/completions/streaming-events/)
+HTTP `POST /v1/chat/completions` sends `Generate` through the gateway worker. The gateway decodes the completed token batch into `choices[0].message.content` in a single `chat.completion` JSON response. It reports `finish_reason` as `stop` when the engine reaches EOS and `length` when it reaches the token budget. HTTP accepts `stream` omitted or set to `false`. WebSocket `/generate` still uses `Submit` for fixed replies.
+
+OpenAI-style HTTP streaming uses server-sent events with `data:` lines carrying `chat.completion.chunk` JSON objects. [OpenAI Chat Completions streaming events](https://developers.openai.com/api/reference/resources/chat/subresources/completions/streaming-events/)
 
 The WebSocket API uses a distinct type for the ID supplied by the client. The planned cancellation path will use the same ID mapping.
 
