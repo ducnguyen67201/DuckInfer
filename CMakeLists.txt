@@ -145,6 +145,7 @@ add_executable(duckinfer
     src/engine/engine.cpp
     src/engine/model_runner.cpp
     src/protocol/messages.cpp
+    src/transport/http_message.cpp
     src/transport/ipc_address.cpp
 )
 target_link_libraries(duckinfer PRIVATE

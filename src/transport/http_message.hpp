@@ -1,6 +1,9 @@
 #ifndef DUCKINFER_TRANSPORT_HTTP_MESSAGE_HPP
 #define DUCKINFER_TRANSPORT_HTTP_MESSAGE_HPP
 
+#include <string>
+#include <string_view>
+
 namespace duckinfer {
 
 // https://www.iana.org/assignments/http-status-codes/
@@ -76,6 +79,13 @@ enum class HttpStatus : unsigned int {
     NotExtended                   = 510,  // Obsolete.
     NetworkAuthenticationRequired = 511,
 };
+
+struct HttpResponse {
+    HttpStatus  status;
+    std::string body;
+};
+
+HttpResponse http_error_response(HttpStatus status, std::string_view message);
 
 }  // namespace duckinfer
 
