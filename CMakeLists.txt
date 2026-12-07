@@ -92,6 +92,11 @@ if(DUCKINFER_ENABLE_CUDA)
     target_compile_definitions(duckinfer_decoder_backends INTERFACE DUCKINFER_HAS_CUDA)
 endif()
 
+add_library(duckinfer_kv_cache STATIC src/engine/kv_cache/kv_cache_manager.cpp)
+target_include_directories(duckinfer_kv_cache PUBLIC src)
+target_compile_features(duckinfer_kv_cache PUBLIC cxx_std_20)
+target_link_libraries(duckinfer_kv_cache PRIVATE nlohmann_json::nlohmann_json)
+
 add_library(duckinfer_sampling STATIC
     src/sampling/sampling_json.cpp
     src/sampling/token_sampler.cpp
@@ -198,6 +203,7 @@ target_link_libraries(duckinfer PRIVATE
     cppzmq
     duckinfer_https
     duckinfer_decoder_backends
+    duckinfer_kv_cache
     duckinfer_terminal_color
     duckinfer_tokenizer
     nlohmann_json::nlohmann_json
@@ -249,11 +255,16 @@ if(BUILD_TESTING)
         tests/native_cpu_decoder_test.cpp
         src/engine/model_runner.cpp
     )
-    target_link_libraries(duckinfer_native_cpu_decoder_test PRIVATE duckinfer_decoder_backends)
+    target_link_libraries(duckinfer_native_cpu_decoder_test PRIVATE duckinfer_decoder_backends duckinfer_kv_cache)
     add_test(NAME native_cpu_decoder COMMAND duckinfer_native_cpu_decoder_test)
     set_tests_properties(native_cpu_decoder PROPERTIES LABELS integration)
     add_test(NAME decoder_construction COMMAND duckinfer_native_cpu_decoder_test --test-construction)
     set_tests_properties(decoder_construction PROPERTIES LABELS integration)
+
+    add_executable(duckinfer_kv_cache_manager_test tests/kv_cache_manager_test.cpp)
+    target_link_libraries(duckinfer_kv_cache_manager_test PRIVATE duckinfer_kv_cache)
+    add_test(NAME kv_cache_manager COMMAND duckinfer_kv_cache_manager_test)
+    set_tests_properties(kv_cache_manager PROPERTIES LABELS unit)
 
     add_executable(duckinfer_cpu_normalization_test tests/cpu_normalization_test.cpp)
     target_link_libraries(duckinfer_cpu_normalization_test PRIVATE duckinfer_cpu_decoder)
@@ -321,6 +332,7 @@ if(BUILD_TESTING)
     )
     target_link_libraries(duckinfer_gateway_generation_ipc_test PRIVATE
         duckinfer_cpu_decoder
+        duckinfer_kv_cache
         duckinfer_terminal_color
         nlohmann_json::nlohmann_json
         Threads::Threads

@@ -2,7 +2,7 @@
 
 [Back to the system overview](/docs/architecture/README.md#system-overview) · [Editable diagram source](/docs/architecture/cpp-module-design.json)
 
-**Status** · CPU generation for HTTP chat with JSON and SSE responses · Fixed replies on WebSocket `/generate`. `duckinfer serve` starts the engine in a separate process and opens the loopback gateway. [Run the server](/README.md#run-the-server) · [HTTP chat completions](/README.md#http-chat-completions)
+**Status** · CPU and CUDA generation for HTTP chat with JSON and SSE responses · Fixed replies on WebSocket `/generate`. `duckinfer serve` starts the engine in a separate process and opens the loopback gateway. [Run the server](/README.md#run-the-server) · [HTTP chat completions](/README.md#http-chat-completions)
 
 ![Proposed C++ class structure. Gateway handles the client side and uses a RequestStreamRouter to deliver replies. Engine coordinates inference using a Scheduler to choose work and a ModelRunner to execute it.](/docs/architecture/cpp-module-design.svg)
 
@@ -22,11 +22,19 @@ The arrows show the intended dependencies within each process. Scheduling and mo
 
 For `stream: true`, the gateway detokenizes each update with the request’s decoder state, which buffers partial UTF-8 characters. It sends `text/event-stream` on the original HTTP connection. Each completion chunk uses the same completion ID and creation time. A connection close releases the HTTP stream state and stops the worker from waiting for further updates. The engine can detect the lost peer at its next send. [HTTP streaming issue #65](https://github.com/ducnguyen67201/DuckInfer/issues/65)
 
-The engine owns the prepared decoder for the server’s lifetime. Each HTTP request gets its own token position and KV cache. The gateway loads the model’s tokenizer and template once at startup. Verified with the pinned Qwen2 checkpoint on Apple silicon.
+The engine owns the prepared decoder for the server’s lifetime. Each HTTP request gets its own token position and working KV buffers. The gateway loads the model’s tokenizer and template once at startup. Verified with the pinned Qwen2 checkpoint on Apple silicon.
 
 ## Engine process
 
 `Engine` owns the `EngineEndpoint`, which binds a ZMQ ROUTER socket. The ZMQ routing identity selects the destination connection. The request ID ties the reply to its request. At startup, `ModelRunner` gets its decoder from the device factory. By default the engine selects CUDA for a compatible Qwen2 or Llama checkpoint when CUDA is available, and the CPU decoder otherwise. [Decoder device selection](/docs/architecture/model-architecture-support.md#decoder-device-selection) · [`@/src/engine/engine.hpp`](/src/engine/engine.hpp) · [`@/src/engine/model_runner.hpp`](/src/engine/model_runner.hpp)
+
+### KV prefix cache
+
+On December 6, 2026, Duc agreed in the Codex discussion on one prefix cache manager per serving engine for its selected model and device. CPU and CUDA share matching, accounting, and eviction. The manager controls snapshot retention, and each decoder defines its snapshot layout and allocates storage on its selected device. This lets both backends restore into their existing contiguous request buffers. A paged design would require attention to read block tables, and a host offload tier would add transfers between the GPU and CPU.
+
+`ModelRunner` looks up the longest exact prefix of complete 16-token blocks. It restores matching keys and values into the request’s private layer buffers and prefills the remaining suffix. At least the final prompt token runs through prefill to produce its logits, and the sampler receives the full prompt. CUDA capture and restore use device-to-device copies on the selected GPU. The restore finishes before the decoder advances its position, and the lease keeps the snapshot alive until the copy completes. [Snapshot interface](/src/model/cacheable_decoder_request.hpp) · [CUDA implementation](/src/model/cuda/cuda_dense_decoder_model.cpp)
+
+After prefill succeeds, the engine retains immutable prompt blocks for later requests. The manager indexes each block by its parent and exact token IDs and checks the generation of each block ID when resolving a slot. The payload budget covers retained snapshots in the selected backend’s memory. Each active request allocates its own working buffers for prefill and decode. The CPU chat fixture passed on macOS arm64. The same fixture can exercise CUDA on a Linux host with an NVIDIA GPU. [Cache manager](/src/engine/kv_cache/kv_cache_manager.hpp) · [Cache settings and logs](/README.md#kv-prefix-cache) · [CUDA fixture](/docs/build.md#verify-cuda-prefix-reuse) · [Logging issue #74](https://github.com/ducnguyen67201/DuckInfer/issues/74)
 
 ### Token selection
 

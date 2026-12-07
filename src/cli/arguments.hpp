@@ -26,6 +26,7 @@ struct ServeArguments {
     std::uint16_t              port;
     std::optional<std::string> model;
     model::DeviceSpec          device{ .kind = model::DeviceKind::Auto };
+    bool                       log_kv_cache = false;
 };
 
 struct EngineArguments {
@@ -33,6 +34,7 @@ struct EngineArguments {
     bool                       print_submit;
     std::optional<std::string> model;
     model::DeviceSpec          device{ .kind = model::DeviceKind::Auto };
+    bool                       log_kv_cache = false;
 };
 
 struct GatewayArguments {

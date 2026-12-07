@@ -1,6 +1,7 @@
 #ifndef DUCKINFER_ENGINE_ENGINE_HPP
 #define DUCKINFER_ENGINE_ENGINE_HPP
 
+#include "kv_cache/kv_cache_manager.hpp"
 #include "model_runner.hpp"
 
 #include <optional>
@@ -19,7 +20,11 @@ class EngineEndpoint {
 
     std::string bound_address() const;
 
-    void serve(std::string_view response_text, const ModelRunner * model_runner, bool print_submit = false);
+    void serve(std::string_view                    response_text,
+               const ModelRunner *                 model_runner,
+               bool                                print_submit       = false,
+               KVCacheManager *                    kv_cache           = nullptr,
+               const KVCacheManager::DecodeToken & decode_cache_token = {});
 
   private:
     void bind(std::string_view endpoint);
@@ -33,7 +38,8 @@ class Engine {
     explicit Engine(const std::string & endpoint);
 
     void        run(bool print_submit = false);
-    static void run_supervised(std::optional<ModelRunner> model_runner = std::nullopt);
+    static void run_supervised(std::optional<ModelRunner>          model_runner       = std::nullopt,
+                               const KVCacheManager::DecodeToken & decode_cache_token = {});
 
   private:
     explicit Engine(std::optional<ModelRunner> model_runner);

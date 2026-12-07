@@ -40,7 +40,8 @@ void expect_serve_error(std::initializer_list<const char *> arguments, std::stri
 
 void verify_serve_arguments() {
     const auto defaults = parse_serve_arguments(std::array{ "serve" });
-    expect(defaults && defaults->port == 8080 && !defaults->model, "Unexpected serve defaults");
+    expect(defaults && defaults->port == 8080 && !defaults->model && !defaults->log_kv_cache,
+           "Unexpected serve defaults");
 
     const auto ephemeral = parse_serve_arguments(std::array{ "serve", "--port", "0" });
     expect(ephemeral && ephemeral->port == 0, "Serve rejected the ephemeral port");
@@ -72,6 +73,30 @@ void verify_serve_arguments() {
     expect_serve_error({ "serve", "serve" }, "serve");
 }
 
+void verify_kv_cache_log_option() {
+    constexpr std::array ORDERINGS{
+        std::array{ "-L", "serve", "--model", MODEL_SOURCE },
+        std::array{ "serve", "-L", "--model", MODEL_SOURCE },
+        std::array{ "--log-kv-cache", "--model", MODEL_SOURCE, "serve" },
+        std::array{ "serve", "--model", MODEL_SOURCE, "--log-kv-cache" },
+    };
+    for (const auto & arguments : ORDERINGS) {
+        const auto parsed = parse_serve_arguments(arguments);
+        expect(parsed && parsed->log_kv_cache && parsed->model == MODEL_SOURCE,
+               "Serve failed to enable KV cache dumps or preserve the model");
+    }
+
+    expect_serve_error({ "-L", "serve", "--log-kv-cache" }, "Specify --log-kv-cache only once");
+    expect_serve_error({ "--log-kv-cache", "serve", "-L" }, "Specify --log-kv-cache only once");
+    expect_serve_error({ "serve", "-L", "-L" }, "Specify --log-kv-cache only once");
+    expect_serve_error({ "serve", "--log-kv-cache", "--log-kv-cache" }, "Specify --log-kv-cache only once");
+    expect_serve_error({ "serve", "--model", "-L" }, "--model expects");
+    expect_serve_error({ "serve", "--port", "--log-kv-cache" }, "--port expects");
+    expect_serve_error({ "serve", "--device", "-L" }, "--device expects");
+    expect_serve_error({ "serve", "--log-kv-cache", "true" }, "Unknown serve option 'true'");
+    expect_serve_error({ "-L" }, "Expected the serve command");
+}
+
 void verify_tokenize_arguments() {
     const auto defaults = parse_tokenize_arguments(std::array{ MODEL_SOURCE, "sample word" });
     expect(defaults && defaults->source == MODEL_SOURCE && defaults->text == "sample word" &&
@@ -94,8 +119,21 @@ void verify_tokenize_arguments() {
 
 void verify_internal_commands() {
     const auto automatic = parse_engine_arguments(std::array{ "--automatic", "--model", MODEL_SOURCE });
-    expect(automatic && !automatic->endpoint && !automatic->print_submit && automatic->model == MODEL_SOURCE,
+    expect(automatic && !automatic->endpoint && !automatic->print_submit && automatic->model == MODEL_SOURCE &&
+               !automatic->log_kv_cache,
            "Automatic engine settings changed");
+
+    const auto logging = parse_engine_arguments(
+        std::array{ "--automatic", "--device", "cpu", "--model", MODEL_SOURCE, "--log-kv-cache" });
+    expect(logging && logging->log_kv_cache && logging->model == MODEL_SOURCE &&
+               logging->device.kind == duckinfer::model::DeviceKind::Cpu,
+           "Automatic engine did not accept the forwarded KV cache option");
+    expect(!parse_engine_arguments(std::array{ "--automatic", "--log-kv-cache", "--log-kv-cache" }),
+           "Automatic engine accepted a duplicate KV cache option");
+    expect(!parse_engine_arguments(std::array{ "--automatic", "--model", "--log-kv-cache" }),
+           "Automatic engine accepted a missing model value before the KV cache option");
+    expect(!parse_engine_arguments(std::array{ IPC_ENDPOINT, "--log-kv-cache" }),
+           "The direct engine accepted an automatic-only option");
 
     const auto engine = parse_engine_arguments(std::array{ IPC_ENDPOINT, "--print-submit" });
     expect(engine && engine->endpoint == IPC_ENDPOINT && engine->print_submit && !engine->model,
@@ -112,6 +150,7 @@ void verify_internal_commands() {
 int main() {
     try {
         verify_serve_arguments();
+        verify_kv_cache_log_option();
         verify_tokenize_arguments();
         verify_internal_commands();
         return EXIT_SUCCESS;

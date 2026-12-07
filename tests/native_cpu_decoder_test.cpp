@@ -1,6 +1,7 @@
 #include "backend/execution_backend.hpp"
 #include "checkpoint_fixture.hpp"
 #include "engine/model_runner.hpp"
+#include "model/cacheable_decoder_request.hpp"
 #include "model/checkpoint.hpp"
 #include "model/decoder_model.hpp"
 #include "model/device.hpp"
@@ -151,6 +152,13 @@ void test_prefill_and_decode(Family family) {
     expect(std::abs(model->start_request()->forward(next_token).at(0)) < 1e-5F,
            "The new request used another request's cache");
     expect_logits(request->forward(next_token), expected);
+
+    using duckinfer::model::CacheableDecoderRequest;
+    const auto   restored         = model->start_request();
+    const auto & source           = dynamic_cast<const CacheableDecoderRequest &>(*request);
+    auto &       restored_request = dynamic_cast<CacheableDecoderRequest &>(*restored);
+    restored_request.restore_kv_block(*source.copy_kv_block(0, first_token.size()), first_token.size());
+    expect_logits(restored->forward(next_token), expected);
 }
 
 Json scaled_llama_config() {

@@ -11,8 +11,10 @@
 #include "model/device.hpp"
 #include "server/engine_process.hpp"
 #include "terminal_color.hpp"
+#include "tokenizer/tokenizer.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
@@ -65,9 +67,27 @@ void run_engine(const duckinfer::cli::EngineArguments & command) {
     if (command.endpoint) {
         duckinfer::Engine engine(*command.endpoint);
         engine.run(command.print_submit);
-    } else {
-        duckinfer::Engine::run_supervised(prepare_model(command.model, command.device));
+        return;
     }
+
+    auto runner = prepare_model(command.model, command.device);
+    if (!command.log_kv_cache || !command.model) {
+        duckinfer::Engine::run_supervised(std::move(runner));
+        return;
+    }
+
+    std::optional<duckinfer::model::Tokenizer> tokenizer;
+    try {
+        tokenizer.emplace(duckinfer::cli::resolve_tokenizer_file(*command.model));
+    } catch (const std::exception &) {
+        std::fputs("WARNING: Token pieces are unavailable for KV cache logging\n", stderr);
+    }
+    duckinfer::Engine::run_supervised(std::move(runner), [&tokenizer](std::uint32_t id) -> std::optional<std::string> {
+        if (!tokenizer) {
+            return std::nullopt;
+        }
+        return tokenizer->decode(std::span(&id, 1));
+    });
 }
 
 std::optional<duckinfer::ChatCompletionsHandler> prepare_chat_handler(const std::optional<std::string> & model,
@@ -124,7 +144,8 @@ int main(int argc, char ** argv) {
         }
         if (const auto serve_options = duckinfer::cli::parse_serve_arguments(args.subspan(1))) {
             duckinfer::EngineProcess::initialize(argc, argv);
-            const duckinfer::EngineProcess                   engine(serve_options->model, serve_options->device);
+            const duckinfer::EngineProcess                   engine(serve_options->model, serve_options->device,
+                                                                    serve_options->log_kv_cache);
             const duckinfer::Gateway                         gateway(engine.endpoint());
             std::optional<duckinfer::ChatCompletionsHandler> chat_handler =
                 prepare_chat_handler(serve_options->model, diagnostics);

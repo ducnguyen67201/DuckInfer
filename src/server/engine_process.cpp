@@ -19,6 +19,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <vector>
 
 namespace duckinfer {
 namespace {
@@ -82,7 +83,7 @@ class EngineProcess::Impl {
         uv_loop_close(&loop_);
     }
 
-    void start(const std::optional<std::string> & model_source, model::DeviceSpec device) {
+    void start(const std::optional<std::string> & model_source, model::DeviceSpec device, bool log_kv_cache) {
         check_uv(uv_pipe_init(&loop_, &output_, 0), "Initialize the engine output pipe");
         check_uv(uv_timer_init(&loop_, &startup_timer_), "Initialize the engine startup timer");
         check_uv(uv_async_init(&loop_, &stop_, on_stop), "Initialize the engine shutdown signal");
@@ -97,7 +98,7 @@ class EngineProcess::Impl {
 
         // Start the engine in a separate process with the requested --device.
         // The engine resolves auto after reading the model's config.
-        spawn(model_source, device);
+        spawn(model_source, device, log_kv_cache);
 
         check_uv(uv_read_start(reinterpret_cast<uv_stream_t *>(&output_), allocate_output, on_engine_output),
                  "Read engine readiness");
@@ -135,22 +136,26 @@ class EngineProcess::Impl {
         check_uv(uv_signal_start(&watcher, on_startup_signal, signal), "Watch for engine startup interruption");
     }
 
-    void spawn(const std::optional<std::string> & model_source, model::DeviceSpec device) {
-        auto                  executable  = executable_path();
-        std::string           mode        = "engine";
-        std::string           automatic   = "--automatic";
-        std::string           device_flag = "--device";
-        auto                  device_arg  = model::format_device(device);
-        std::string           model_flag  = "--model";
-        auto                  model_arg   = model_source.value_or("");
-        std::array<char *, 8> arguments{
-            executable.data(), mode.data(), automatic.data(), device_flag.data(),
-            device_arg.data(), nullptr,     nullptr,          nullptr,
+    void spawn(const std::optional<std::string> & model_source, model::DeviceSpec device, bool log_kv_cache) {
+        auto                executable        = executable_path();
+        std::string         mode              = "engine";
+        std::string         automatic         = "--automatic";
+        std::string         device_flag       = "--device";
+        auto                device_arg        = model::format_device(device);
+        std::string         model_flag        = "--model";
+        auto                model_arg         = model_source.value_or("");
+        std::string         log_kv_cache_flag = "--log-kv-cache";
+        std::vector<char *> arguments{
+            executable.data(), mode.data(), automatic.data(), device_flag.data(), device_arg.data(),
         };
         if (model_source) {
-            arguments[5] = model_flag.data();
-            arguments[6] = model_arg.data();
+            arguments.push_back(model_flag.data());
+            arguments.push_back(model_arg.data());
         }
+        if (log_kv_cache) {
+            arguments.push_back(log_kv_cache_flag.data());
+        }
+        arguments.push_back(nullptr);
 
         std::array<uv_stdio_container_t, 3> streams{};
         streams[0].flags       = UV_IGNORE;
@@ -263,9 +268,11 @@ void EngineProcess::initialize(int argc, char ** argv) {
     uv_setup_args(argc, argv);
 }
 
-EngineProcess::EngineProcess(const std::optional<std::string> & model_source, model::DeviceSpec device) :
+EngineProcess::EngineProcess(const std::optional<std::string> & model_source,
+                             model::DeviceSpec                  device,
+                             bool                               log_kv_cache) :
     impl_(std::make_unique<Impl>()) {
-    impl_->start(model_source, device);
+    impl_->start(model_source, device, log_kv_cache);
 }
 
 EngineProcess::~EngineProcess() = default;

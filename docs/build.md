@@ -48,3 +48,13 @@ For token-ID input, run generation directly:
 ```
 
 The build option defaults to off. With CUDA enabled, `--device auto` selects the first visible NVIDIA device for a compatible checkpoint. Use `--device cuda:N` to select a particular visible device index or `--device cpu` to select the CPU decoder. The shared decoder compiled and linked on Ubuntu 24.04 ARM64 with CUDA 12.8. Generation parity on NVIDIA hardware and a native Windows CUDA build remain unverified. [CUDA implementation](/docs/architecture/model-architecture-support.md#cuda-prefill-and-decode)
+
+### Verify CUDA prefix reuse
+
+After building on Linux, run the local chat fixture with Python and a visible CUDA device. The fixture creates a small checkpoint locally and exercises JSON and SSE responses.
+
+```sh
+python3 tests/chat_cpu_roundtrip_test.py build-cuda/duckinfer build-cuda/duckinfer_native_cpu_decoder_test --prefix-cache-device cuda:0
+```
+
+The fixture sends two pairs of 17-token prompts. In each pair, the first request misses and the second reports `cached_prompt_tokens=16` and `hit_pct=94.1`. The fixture passed on CPU on macOS arm64. CUDA prefix reuse on an NVIDIA GPU still needs verification. [Cache settings and logs](/README.md#kv-prefix-cache)
