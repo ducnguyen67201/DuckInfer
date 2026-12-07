@@ -54,6 +54,34 @@ ctest --test-dir build --output-on-failure
 
 With a multi-config generator such as Visual Studio, add `-C Release` or select the configuration you built.
 
+## Verify overlapping HTTP chat streams
+
+Start the server in one terminal and wait for `Gateway ready`.
+
+```sh
+./build/duckinfer serve --model Qwen/Qwen2.5-0.5B-Instruct --device cpu
+```
+
+Prepare the two requests below in separate terminals. Start A first. When its first nonempty `delta.content` appears, run B.
+
+```sh
+curl -NsS http://127.0.0.1:8080/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"Qwen/Qwen2.5-0.5B-Instruct","messages":[{"role":"user","content":"Print the integers from 1 through 300, in order, one per line. Keep counting."}],"stream":true,"temperature":0,"repetition_penalty":1,"max_tokens":128}'
+```
+
+```sh
+curl -NsS http://127.0.0.1:8080/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"Qwen/Qwen2.5-0.5B-Instruct","messages":[{"role":"user","content":"List twenty fruits with a short description of each."}],"stream":true,"temperature":0,"repetition_penalty":1,"max_tokens":64}'
+```
+
+B should emit text before A emits its chunk with a `finish_reason`. Each stream should keep its own completion ID and end with one `data: [DONE]`.
+
+Run each request on its own with the same greedy settings. Compare its ordered `delta.content` chunks with the overlapping run.
+
+Repeat the run and press Ctrl+C in A’s terminal after both streams emit text. Check that the engine logs `Cancelled generation` for A’s request ID while B reaches `data: [DONE]`. [Concurrent stream design](/docs/architecture/cpp-module-design.md#concurrent-http-chat-streams)
+
 ## Verify checkpoint loading
 
 After building DuckInfer, run the following commands from the repository root in a POSIX shell. The verifier compares DuckInfer's config metadata and tensor samples with Python SafeTensors. The pinned Qwen2.5-0.5B-Instruct weights are about 988 MB. [Checkpoint files](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct/tree/7ae557604adf67be50417f59c2c2f167def9a775)

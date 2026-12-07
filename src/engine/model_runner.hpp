@@ -6,6 +6,7 @@
 #include "model/decoder_model.hpp"
 #include "model/device.hpp"
 #include "sampling/sampling_config.hpp"
+#include "sampling/token_sampler.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -31,6 +32,35 @@ class ModelRunner {
     // Called before prefill. The reused count is absent when caching is disabled.
     using PrefillHandler = std::function<void(std::size_t, std::optional<std::size_t>)>;
 
+    struct GenerationStep {
+        std::uint32_t token_id;
+        bool          reached_eos;
+        bool          finished;
+    };
+
+    class Generation {
+      public:
+        // Selects one token. The first step uses prefill logits.
+        GenerationStep             advance();
+        std::vector<std::uint32_t> take_tokens() &&;
+
+      private:
+        friend class ModelRunner;
+
+        Generation(std::unique_ptr<model::DecoderRequest> request,
+                   TokenSampler                           sampler,
+                   model::DecoderLimits                   limits,
+                   std::size_t                            max_new_tokens);
+
+        std::unique_ptr<model::DecoderRequest> request_;
+        TokenSampler                           sampler_;
+        model::DecoderLimits                   limits_;
+        std::size_t                            max_new_tokens_;
+        std::vector<float>                     prefill_logits_;
+        std::vector<std::uint32_t>             tokens_;
+        bool                                   finished_ = false;
+    };
+
     ModelRunner(std::unique_ptr<ExecutionBackend> backend, const model::Checkpoint & checkpoint);
     explicit ModelRunner(const model::Checkpoint & checkpoint, model::DeviceSpec device = {});
 
@@ -39,6 +69,12 @@ class ModelRunner {
                                       model::DeviceSpec                 device = {});
 
     std::unique_ptr<model::DecoderRequest> start_request() const;
+    // Prefills a private decoder request. The runner must outlive the generation.
+    Generation                             start_generation(std::span<const std::uint32_t> prompt,
+                                                            std::size_t                    max_new_tokens,
+                                                            const SamplingConfig &         sampling   = {},
+                                                            const PrefillHandler &         on_prefill = {},
+                                                            KVCacheManager *               kv_cache   = nullptr) const;
     std::vector<std::uint32_t>             generate(std::span<const std::uint32_t> prompt,
                                                     std::size_t                    max_new_tokens,
                                                     const SamplingConfig &         sampling   = {},

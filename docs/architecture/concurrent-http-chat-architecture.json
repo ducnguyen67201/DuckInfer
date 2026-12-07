@@ -1,0 +1,269 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Proposed architecture for concurrent HTTP chat streams",
+    "output": "review/duckinfer-78-concurrent-http-chat-architecture.html",
+    "quality_profile": "showcase",
+    "locale": "en",
+    "repository": {
+      "url": "https://github.com/ducnguyen67201/DuckInfer.git",
+      "revision": "9ebdfedb34d0916ffc0bf1890c739677b439503c"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "clients",
+      "type": "external",
+      "label": "HTTP clients A and B",
+      "sublabel": "Independent connections",
+      "tag": "Existing",
+      "sources": [
+        {
+          "path": "src/gateway/gateway.cpp",
+          "line": 86,
+          "end_line": 118,
+          "label": "HTTP request entry point"
+        }
+      ]
+    },
+    {
+      "id": "http-handler",
+      "type": "frontend",
+      "label": "HTTP chat handler",
+      "sublabel": "Completion ID and decoder per stream",
+      "tag": "Existing",
+      "sources": [
+        {
+          "path": "src/gateway/chat_completions_handler.cpp",
+          "line": 163,
+          "end_line": 240,
+          "label": "Per-stream reply state"
+        },
+        {
+          "path": "src/gateway/gateway_endpoint.cpp",
+          "line": 257,
+          "end_line": 324,
+          "label": "HTTP socket lifecycle"
+        },
+        {
+          "path": "src/gateway/gateway.cpp",
+          "line": 152,
+          "end_line": 182,
+          "label": "Internal request ID and callbacks"
+        }
+      ]
+    },
+    {
+      "id": "engine-worker",
+      "type": "messagebus",
+      "label": "Gateway engine worker changes",
+      "sublabel": "Route events by engine request ID",
+      "tag": "Proposed change",
+      "sources": [
+        {
+          "path": "src/gateway/engine_worker.cpp",
+          "line": 68,
+          "end_line": 95,
+          "label": "Existing gateway queue"
+        },
+        {
+          "path": "src/gateway/engine_worker.cpp",
+          "line": 121,
+          "end_line": 145,
+          "label": "Current blocking worker"
+        },
+        {
+          "path": "src/gateway/engine_client.cpp",
+          "line": 136,
+          "end_line": 170,
+          "label": "Current matching and sequence checks"
+        }
+      ]
+    },
+    {
+      "id": "engine-endpoint",
+      "type": "backend",
+      "label": "Engine endpoint changes",
+      "sublabel": "Two active requests in rotation",
+      "tag": "Proposed change",
+      "sources": [
+        {
+          "path": "src/engine/engine.cpp",
+          "line": 56,
+          "end_line": 73,
+          "label": "Existing ROUTER envelope"
+        },
+        {
+          "path": "src/engine/engine.cpp",
+          "line": 146,
+          "end_line": 186,
+          "label": "Current token and terminal events"
+        },
+        {
+          "path": "src/engine/engine.cpp",
+          "line": 203,
+          "end_line": 245,
+          "label": "Current serial dispatch"
+        }
+      ]
+    },
+    {
+      "id": "generation",
+      "type": "backend",
+      "label": "Model runner changes",
+      "sublabel": "Resumable generation per request",
+      "tag": "Proposed change",
+      "sources": [
+        {
+          "path": "src/engine/model_runner.cpp",
+          "line": 218,
+          "end_line": 282,
+          "label": "Current prefill and generation loop"
+        },
+        {
+          "path": "src/model/cpu/dense_decoder.cpp",
+          "line": 208,
+          "end_line": 222,
+          "label": "Existing request-local decoder state"
+        },
+        {
+          "path": "src/model/cuda/cuda_dense_decoder_model.cpp",
+          "line": 602,
+          "end_line": 633,
+          "label": "Existing CUDA request state"
+        }
+      ]
+    },
+    {
+      "id": "prefix-cache",
+      "type": "database",
+      "label": "Prompt KV prefix cache",
+      "sublabel": "Shared immutable prompt snapshots",
+      "tag": "Existing",
+      "sources": [
+        {
+          "path": "src/engine/model_runner.cpp",
+          "line": 117,
+          "end_line": 129,
+          "label": "Publish prompt snapshots"
+        },
+        {
+          "path": "src/engine/model_runner.cpp",
+          "line": 240,
+          "end_line": 264,
+          "label": "Restore exact prompt prefix"
+        }
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "security-group",
+      "label": "Gateway process",
+      "wraps": [
+        "http-handler",
+        "engine-worker"
+      ],
+      "pad": 40
+    },
+    {
+      "kind": "security-group",
+      "label": "Engine process",
+      "wraps": [
+        "engine-endpoint",
+        "generation",
+        "prefix-cache"
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "post-http",
+      "from": "clients",
+      "to": "http-handler",
+      "label": "POST with messages",
+      "variant": "security"
+    },
+    {
+      "id": "stream-http",
+      "from": "http-handler",
+      "to": "clients",
+      "label": "SSE on original socket"
+    },
+    {
+      "id": "queue-request",
+      "from": "http-handler",
+      "to": "engine-worker",
+      "label": "Enqueue with ID",
+      "variant": "emphasis"
+    },
+    {
+      "id": "deliver-events",
+      "from": "engine-worker",
+      "to": "http-handler",
+      "label": "Post matching events"
+    },
+    {
+      "id": "send-command",
+      "from": "engine-worker",
+      "to": "engine-endpoint",
+      "label": "ZMQ Generate / Cancel",
+      "variant": "emphasis"
+    },
+    {
+      "id": "route-reply",
+      "from": "engine-endpoint",
+      "to": "engine-worker",
+      "label": "ZMQ events by ID"
+    },
+    {
+      "id": "advance-generation",
+      "from": "engine-endpoint",
+      "to": "generation",
+      "label": "Prefill or decode one turn",
+      "variant": "emphasis"
+    },
+    {
+      "id": "next-token",
+      "from": "generation",
+      "to": "engine-endpoint",
+      "label": "Token or terminal state"
+    },
+    {
+      "id": "share-prompt-kv",
+      "from": "generation",
+      "to": "prefix-cache",
+      "label": "Restore / publish prompt KV"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Gateway lifecycle",
+      "items": [
+        "HTTP request A starts streaming. The worker then submits B over the same local DEALER socket.",
+        "The worker validates sequence and terminal output per request ID. The handler writes each update to its own HTTP connection."
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "Engine lifecycle",
+      "items": [
+        "Prefill B on admission. Thereafter the engine alternates single-request decode turns while A and B are active.",
+        "Each generation owns its token position, working KV buffers, sampler and generated IDs. The engine keeps the prepared model and prompt cache shared."
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Cancellation and retirement",
+      "items": [
+        "A disconnect or timeout cancels the corresponding engine request by ROUTER identity and request ID.",
+        "Cancel, failure or completion releases that request’s working state. The other request and valid prompt snapshots remain available."
+      ]
+    }
+  ]
+}
