@@ -27,6 +27,8 @@ constexpr std::uint16_t    DEFAULT_WEBSOCKET_PORT  = 8080;
 constexpr auto             DEFAULT_GATEWAY_TIMEOUT = std::chrono::milliseconds{ 2'000 };
 constexpr std::string_view SERVE_COMMAND           = "serve";
 constexpr std::string_view PORT_OPTION             = "--port";
+constexpr std::string_view LOG_KV_CACHE_OPTION     = "--log-kv-cache";
+constexpr std::string_view LOG_KV_CACHE_SHORT      = "-L";
 constexpr std::string_view PRINT_SUBMIT_OPTION     = "--print-submit";
 constexpr std::string_view DECODE_OPTION           = "--decode";
 constexpr std::string_view DEVICE_LABEL            = "auto | cpu | cuda[:index] | metal[:index]";
@@ -76,11 +78,19 @@ std::optional<EngineArguments> parse_automatic_engine_arguments(std::span<const 
     EngineArguments result{ .endpoint = std::nullopt, .print_submit = false, .model = std::nullopt };
     bool            device_seen = false;
     while (!arguments.empty()) {
+        const std::string_view option = arguments.front();
+        if (option == LOG_KV_CACHE_OPTION) {
+            if (result.log_kv_cache) {
+                return std::nullopt;
+            }
+            result.log_kv_cache = true;
+            arguments           = arguments.subspan(1);
+            continue;
+        }
         if (arguments.size() < 2 || !is_option_value(arguments[1])) {
             return std::nullopt;
         }
 
-        const std::string_view option = arguments[0];
         if (option == MODEL_OPTION && !result.model) {
             result.model = arguments[1];
         } else if (option == DEVICE_OPTION && !device_seen) {
@@ -120,7 +130,9 @@ void print_usage(std::ostream & out, const Palette & palette) {
     for (const auto & option : SERVE_OPTIONS) {
         out << " [" << palette.apply(Style::Accent, option.name) << " <" << option.value_label << ">]";
     }
-    out << "\n  duckinfer " << palette.apply(Style::Accent, "engine") << " <ipc-endpoint> ["
+    out << " [" << palette.apply(Style::Accent, LOG_KV_CACHE_SHORT) << " | "
+        << palette.apply(Style::Accent, LOG_KV_CACHE_OPTION) << "]\n  duckinfer "
+        << palette.apply(Style::Accent, "engine") << " <ipc-endpoint> ["
         << palette.apply(Style::Accent, PRINT_SUBMIT_OPTION) << "]\n"
         << "  duckinfer " << palette.apply(Style::Accent, "gateway")
         << " <ipc-endpoint> <request-id> <prompt> [timeout-ms]\n\n"
@@ -129,7 +141,10 @@ void print_usage(std::ostream & out, const Palette & palette) {
         out << "  " << palette.apply(Style::Accent, option.name) << " <" << option.value_label << ">  "
             << option.description << '\n';
     }
-    out << "\nThe default WebSocket port is " << DEFAULT_WEBSOCKET_PORT << ".\n"
+    out << "  " << palette.apply(Style::Accent, LOG_KV_CACHE_SHORT) << ", "
+        << palette.apply(Style::Accent, LOG_KV_CACHE_OPTION)
+        << "  Print live KV blocks, token IDs, and K/V previews to stderr.\n"
+        << "\nThe default WebSocket port is " << DEFAULT_WEBSOCKET_PORT << ".\n"
         << "Place serve options before or after " << SERVE_COMMAND << ", in either order.\n"
         << "\nFor generate-tokens, you can also pass the model as the first positional argument.\n\n"
         << palette.apply(Style::Heading, "Sampling options for generate-tokens") << '\n'
@@ -210,7 +225,7 @@ std::optional<ServeArguments> parse_serve_arguments(std::span<const char * const
         return std::nullopt;
     }
     const std::string_view first = arguments.front();
-    if (first != SERVE_COMMAND && !first.starts_with("--")) {
+    if (first != SERVE_COMMAND && first != LOG_KV_CACHE_SHORT && !first.starts_with("--")) {
         return std::nullopt;
     }
 
@@ -227,6 +242,14 @@ std::optional<ServeArguments> parse_serve_arguments(std::span<const char * const
             arguments  = arguments.subspan(1);
             continue;
         }
+        if (token == LOG_KV_CACHE_OPTION || token == LOG_KV_CACHE_SHORT) {
+            if (result.log_kv_cache) {
+                throw std::invalid_argument("Specify " + std::string(LOG_KV_CACHE_OPTION) + " only once");
+            }
+            result.log_kv_cache = true;
+            arguments           = arguments.subspan(1);
+            continue;
+        }
 
         const decltype(SERVE_OPTIONS)::const_iterator option =
             std::ranges::find(SERVE_OPTIONS, token, &ServeOption::name);
@@ -238,7 +261,7 @@ std::optional<ServeArguments> parse_serve_arguments(std::span<const char * const
             throw std::invalid_argument("Specify " + std::string(option->name) + " only once");
         }
 
-        if (arguments.size() < 2 || !is_option_value(arguments[1])) {
+        if (arguments.size() < 2 || !is_option_value(arguments[1]) || arguments[1] == LOG_KV_CACHE_SHORT) {
             throw std::invalid_argument(std::string(option->name) + " expects <" + std::string(option->value_label) +
                                         ">");
         }

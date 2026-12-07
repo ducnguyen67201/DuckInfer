@@ -12,8 +12,9 @@
 
 namespace duckinfer::protocol {
 
-inline constexpr std::size_t   MAX_MESSAGE_BYTES     = 65'536;
-inline constexpr std::uint32_t MAX_GENERATION_TOKENS = 128;
+inline constexpr std::size_t      MAX_MESSAGE_BYTES      = 65'536;
+inline constexpr std::uint32_t    MAX_GENERATION_TOKENS  = 128;
+inline constexpr std::string_view CHAT_REQUEST_ID_PREFIX = "chat-";
 
 class EngineRequestId {
   public:

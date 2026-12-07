@@ -11,11 +11,14 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <vector>
 
 namespace duckinfer {
+
+class KVCacheManager;
 
 void              require_cpu_support(const model::FamilyConfig & config);
 void              require_decoder_device(model::DeviceSpec device);
@@ -24,7 +27,9 @@ model::DeviceSpec resolve_decoder_device(const model::FamilyConfig & config, mod
 class ModelRunner {
   public:
     // Called for each selected non-EOS token. Return false to end generation.
-    using TokenHandler = std::function<bool(std::uint32_t)>;
+    using TokenHandler   = std::function<bool(std::uint32_t)>;
+    // Called before prefill. The reused count is absent when caching is disabled.
+    using PrefillHandler = std::function<void(std::size_t, std::optional<std::size_t>)>;
 
     ModelRunner(std::unique_ptr<ExecutionBackend> backend, const model::Checkpoint & checkpoint);
     explicit ModelRunner(const model::Checkpoint & checkpoint, model::DeviceSpec device = {});
@@ -36,8 +41,10 @@ class ModelRunner {
     std::unique_ptr<model::DecoderRequest> start_request() const;
     std::vector<std::uint32_t>             generate(std::span<const std::uint32_t> prompt,
                                                     std::size_t                    max_new_tokens,
-                                                    const SamplingConfig &         sampling = {},
-                                                    const TokenHandler &           on_token = {}) const;
+                                                    const SamplingConfig &         sampling   = {},
+                                                    const TokenHandler &           on_token   = {},
+                                                    const PrefillHandler &         on_prefill = {},
+                                                    KVCacheManager *               kv_cache   = nullptr) const;
     bool                                   is_eos_token(std::uint32_t token_id) const;
 
     bool                              has_embedding_weights() const;

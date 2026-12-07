@@ -1,6 +1,8 @@
 #include "model_runner.hpp"
 
 #include "backend/execution_backend.hpp"
+#include "engine/kv_cache/kv_cache_manager.hpp"
+#include "model/cacheable_decoder_request.hpp"
 #include "model/checkpoint.hpp"
 #include "model/decoder_model.hpp"
 #include "model/device.hpp"
@@ -24,6 +26,8 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <new>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <utility>
@@ -107,6 +111,22 @@ std::unique_ptr<model::DecoderModel> make_decoder(const model::Checkpoint & chec
 #endif
     require_decoder_device(device);
     return make_cpu_decoder(checkpoint);
+}
+
+std::vector<float> prefill_with_cache(model::CacheableDecoderRequest & request,
+                                      std::span<const std::uint32_t>   prompt,
+                                      std::size_t                      reused_tokens,
+                                      KVCacheManager &                 kv_cache) {
+    auto logits = request.forward(prompt.subspan(reused_tokens));
+    try {
+        kv_cache.publish_prefill(prompt, [&request](std::size_t position) {
+            return request.copy_kv_block(position, KVCacheManager::BLOCK_TOKENS);
+        });
+    } catch (const std::bad_alloc &) {
+        // A successful prefill can still be used if retaining a copy fails.
+        return logits;
+    }
+    return logits;
 }
 
 }  // namespace
@@ -198,7 +218,9 @@ std::unique_ptr<model::DecoderRequest> ModelRunner::start_request() const {
 std::vector<std::uint32_t> ModelRunner::generate(std::span<const std::uint32_t> prompt,
                                                  std::size_t                    max_new_tokens,
                                                  const SamplingConfig &         sampling,
-                                                 const TokenHandler &           on_token) const {
+                                                 const TokenHandler &           on_token,
+                                                 const PrefillHandler &         on_prefill,
+                                                 KVCacheManager *               kv_cache) const {
     const auto limits = decoder().limits();
     if (prompt.empty() || max_new_tokens == 0) {
         throw std::invalid_argument("Generation needs a nonempty prompt and a positive token budget");
@@ -211,15 +233,37 @@ std::vector<std::uint32_t> ModelRunner::generate(std::span<const std::uint32_t> 
     }
 
     TokenSampler               sampler(merge_sampling_config(model_sampling_defaults_, sampling), prompt);
-    const auto                 request = start_request();
+    auto                       request = start_request();
     std::vector<std::uint32_t> generated;
     generated.reserve(max_new_tokens);
 
-    const auto eos_ids = limits.eos_token_ids;
-    while (generated.size() < max_new_tokens) {
-        const auto input = generated.empty() ? prompt : std::span<const std::uint32_t>{ generated }.last(1);
+    auto * cache_request =
+        kv_cache == nullptr ? nullptr : dynamic_cast<model::CacheableDecoderRequest *>(request.get());
+    std::optional<std::size_t> reused_tokens;
+    if (cache_request != nullptr) {
+        reused_tokens = 0;
+        try {
+            const auto prefix = kv_cache->acquire_prefix(prompt, prompt.size() - 1);
+            for (const auto & pinned : prefix.blocks()) {
+                cache_request->restore_kv_block(*pinned.block, KVCacheManager::BLOCK_TOKENS);
+            }
+            reused_tokens = prefix.token_count();
+        } catch (const std::bad_alloc &) {
+            // A request can fall back to full prefill if restoring its private copy fails.
+            request.reset();
+            request       = start_request();
+            cache_request = nullptr;
+        }
+    }
+    if (on_prefill) {
+        on_prefill(prompt.size(), reused_tokens);
+    }
 
-        const auto logits   = request->forward(input);
+    auto       logits  = cache_request != nullptr ?
+                             prefill_with_cache(*cache_request, prompt, reused_tokens.value_or(0), *kv_cache) :
+                             request->forward(prompt);
+    const auto eos_ids = limits.eos_token_ids;
+    while (true) {
         const auto token_id = sampler.select(logits, limits.vocabulary_size);
         generated.push_back(token_id);
 
@@ -229,6 +273,10 @@ std::vector<std::uint32_t> ModelRunner::generate(std::span<const std::uint32_t> 
         if (on_token && !on_token(token_id)) {
             break;
         }
+        if (generated.size() == max_new_tokens) {
+            break;
+        }
+        logits = request->forward(std::span{ &token_id, 1 });
     }
     return generated;
 }

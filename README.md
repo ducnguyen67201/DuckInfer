@@ -101,6 +101,32 @@ The `data:` events contain `chat.completion.chunk` JSON. Text arrives in `choice
 
 Add `temperature`, `top_k`, `min_p`, `top_p`, `repetition_penalty`, or `seed` to the JSON request to configure [token sampling](#token-sampling).
 
+#### KV prefix cache
+
+Each `serve` engine retains up to 64 MiB of prompt KV data by default. CPU snapshots live in RAM, and CUDA snapshots live on the selected GPU. Use `DUCKINFER_KV_PREFIX_CACHE_MIB` to set a nonnegative integer budget in MiB. Set it to `0` to disable cross-request reuse. [Cache design](/docs/architecture/cpp-module-design.md#kv-prefix-cache)
+
+When an HTTP chat request reaches prefill, `serve` prints one KV prefix cache summary to stderr for either response mode. A request that reuses 16 of its 17 prompt tokens prints a line like this.
+
+```text
+INFO: KV prefix cache request_id=chat-2 status=hit prompt_tokens=17 cached_prompt_tokens=16 hit_pct=94.1
+```
+
+`prompt_tokens` counts the tokens after the gateway applies the chat template and tokenizes the result. `cached_prompt_tokens` counts the prompt tokens whose prefill computation the engine skipped. The summary includes only the engine request ID and cache metrics.
+
+- `status=hit` reports reuse as a percentage of `prompt_tokens`.
+- `status=miss` reports `cached_prompt_tokens=0` and `hit_pct=0.0` when the cache is enabled and the request prefills the entire prompt.
+- `status=disabled` reports `cached_prompt_tokens=0` and `hit_pct=n/a` when cross-request reuse is disabled.
+
+For live cache debugging, start `serve` with `-L` (also available as `--log-kv-cache`).
+
+```sh
+./build/duckinfer serve --model Qwen/Qwen2.5-0.5B-Instruct --port 8080 -L
+```
+
+After each successful chat generation with caching enabled, the engine prints the manager’s resident block count and byte budget, followed by each live block in slot order. `handle` and `parent` use `slot:generation`.
+
+Each `KV cache token` line has a JSON record with the token’s offset in the block, tokenizer ID, and individually decoded piece. Its `key` and `value` arrays show up to four components from the token’s stored K/V rows in decoder layer 0. CUDA copies just those preview values to the host for logging. This opt-in dump exposes token IDs and fragments of the tokenized prompt. The regular summary shows aggregate counts.
+
 ### Inspect a checkpoint
 
 ```sh

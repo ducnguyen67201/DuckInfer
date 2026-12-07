@@ -4,19 +4,26 @@
 #include "../terminal_color.hpp"
 #include "../transport/ipc_address.hpp"
 #include "backend/execution_backend.hpp"
+#include "engine/kv_cache/kv_cache_manager.hpp"
 #include "model/safetensors.hpp"
 #include "model_runner.hpp"
 
 #include <array>
 #include <cerrno>
+#include <charconv>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <iostream>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <variant>
 #include <zmq.hpp>
@@ -30,6 +37,8 @@ using terminal_color::Style;
 
 constexpr int              REPLY_SEND_TIMEOUT_MS = 500;
 constexpr std::string_view FIXED_REPLY           = "DuckInfer engine reply";
+constexpr std::size_t      BYTES_PER_MIB         = std::size_t{ 1024 } * 1024;
+constexpr std::size_t      DEFAULT_KV_CACHE_MIB  = 64;
 
 struct ReceivedRequest {
     zmq::message_t    routing_identity;
@@ -63,14 +72,62 @@ bool send_message(zmq::socket_t & socket, const zmq::message_t & routing_identit
     return zmq::send_multipart(socket, frames).has_value();
 }
 
+bool is_chat_request_id(std::string_view request_id) {
+    if (!request_id.starts_with(protocol::CHAT_REQUEST_ID_PREFIX)) {
+        return false;
+    }
+    request_id.remove_prefix(protocol::CHAT_REQUEST_ID_PREFIX.size());
+    return !request_id.empty() && request_id.find_first_not_of("0123456789") == std::string_view::npos;
+}
+
+std::size_t kv_prefix_cache_bytes() {
+    const auto * setting = std::getenv("DUCKINFER_KV_PREFIX_CACHE_MIB");
+    if (setting == nullptr) {
+        return DEFAULT_KV_CACHE_MIB * BYTES_PER_MIB;
+    }
+    std::size_t        size_mib = 0;
+    const auto * const end      = setting + std::strlen(setting);
+    const auto [next, error]    = std::from_chars(setting, end, size_mib);
+    if (error != std::errc{} || next != end || size_mib > std::numeric_limits<std::size_t>::max() / BYTES_PER_MIB) {
+        throw std::invalid_argument("DUCKINFER_KV_PREFIX_CACHE_MIB must be a nonnegative cache budget in MiB");
+    }
+    return size_mib * BYTES_PER_MIB;
+}
+
+void log_prefix_cache(const std::string &        request_id,
+                      std::size_t                prompt_token_count,
+                      std::optional<std::size_t> reused_tokens) {
+    if (!reused_tokens) {
+        std::fprintf(stderr,
+                     "INFO: KV prefix cache request_id=%s status=disabled prompt_tokens=%zu "
+                     "cached_prompt_tokens=0 hit_pct=n/a\n",
+                     request_id.c_str(), prompt_token_count);
+        return;
+    }
+    const auto hit_pct = 100.0 * static_cast<double>(*reused_tokens) / static_cast<double>(prompt_token_count);
+    std::fprintf(stderr,
+                 "INFO: KV prefix cache request_id=%s status=%s prompt_tokens=%zu "
+                 "cached_prompt_tokens=%zu hit_pct=%.1f\n",
+                 request_id.c_str(), *reused_tokens > 0 ? "hit" : "miss", prompt_token_count, *reused_tokens, hit_pct);
+}
+
 protocol::GenerationResult generate(const ModelRunner *               runner,
                                     const protocol::Generate &        request,
-                                    const ModelRunner::TokenHandler & on_token) {
+                                    const ModelRunner::TokenHandler & on_token,
+                                    KVCacheManager *                  kv_cache) {
     if (runner == nullptr) {
         return protocol::GenerationFailure{ request.request_id, false, "The engine has no loaded model" };
     }
     try {
-        auto       tokens = runner->generate(request.token_ids, request.max_new_tokens, request.sampling, on_token);
+        const auto &                request_id = request.request_id.value();
+        ModelRunner::PrefillHandler on_prefill;
+        if (is_chat_request_id(request_id)) {
+            on_prefill = [&request_id](std::size_t prompt_token_count, std::optional<std::size_t> reused_tokens) {
+                log_prefix_cache(request_id, prompt_token_count, reused_tokens);
+            };
+        }
+        auto       tokens      = runner->generate(request.token_ids, request.max_new_tokens, request.sampling, on_token,
+                                                  on_prefill, kv_cache);
         const bool reached_eos = runner->is_eos_token(tokens.back());
         return protocol::Generated{ request.request_id, std::move(tokens), reached_eos };
     } catch (const std::invalid_argument & error) {
@@ -86,10 +143,12 @@ protocol::GenerationResult generate(const ModelRunner *               runner,
     }
 }
 
-void reply_to_generation(zmq::socket_t &            socket,
-                         const zmq::message_t &     routing_identity,
-                         const ModelRunner *        model_runner,
-                         const protocol::Generate & request) {
+void reply_to_generation(zmq::socket_t &                     socket,
+                         const zmq::message_t &              routing_identity,
+                         const ModelRunner *                 model_runner,
+                         const protocol::Generate &          request,
+                         KVCacheManager *                    kv_cache,
+                         const KVCacheManager::DecodeToken & decode_cache_token) {
     ModelRunner::TokenHandler on_token;
     std::uint32_t             sequence  = 0;
     bool                      delivered = true;
@@ -100,11 +159,20 @@ void reply_to_generation(zmq::socket_t &            socket,
             return delivered;
         };
     }
-    const auto result = generate(model_runner, request, on_token);
+    const auto result = generate(model_runner, request, on_token, kv_cache);
     if (!delivered) {
         const Palette diagnostics(stderr);
         std::cerr << diagnostics.apply(Style::Warning, "Timed out streaming a generated token") << '\n';
         return;
+    }
+    const auto & request_id = request.request_id.value();
+    if (decode_cache_token && kv_cache != nullptr && std::holds_alternative<protocol::Generated>(result) &&
+        is_chat_request_id(request_id)) {
+        try {
+            kv_cache->log_memory(stderr, request_id, decode_cache_token);
+        } catch (const std::exception &) {
+            std::fprintf(stderr, "WARNING: KV cache preview failed request_id=%s\n", request_id.c_str());
+        }
     }
     const auto payload = std::visit(
         [](const auto & response) {
@@ -140,13 +208,17 @@ void EngineEndpoint::bind(std::string_view endpoint) {
     socket_.bind(std::string(endpoint));
 }
 
-void EngineEndpoint::serve(std::string_view response_text, const ModelRunner * model_runner, bool print_submit) {
+void EngineEndpoint::serve(std::string_view                    response_text,
+                           const ModelRunner *                 model_runner,
+                           bool                                print_submit,
+                           KVCacheManager *                    kv_cache,
+                           const KVCacheManager::DecodeToken & decode_cache_token) {
     const Palette diagnostics(stderr);
     for (;;) {
         try {
             const auto [routing_identity, request] = receive_request(socket_);
             if (const auto * generation = std::get_if<protocol::Generate>(&request)) {
-                reply_to_generation(socket_, routing_identity, model_runner, *generation);
+                reply_to_generation(socket_, routing_identity, model_runner, *generation, kv_cache, decode_cache_token);
                 continue;
             }
 
@@ -183,9 +255,17 @@ void Engine::run(bool print_submit) {
     engine_endpoint_.serve(FIXED_REPLY, nullptr, print_submit);
 }
 
-void Engine::run_supervised(std::optional<ModelRunner> model_runner) {
-    Engine       engine(std::move(model_runner));
-    const auto * runner = engine.model_runner_ ? &*engine.model_runner_ : nullptr;
+void Engine::run_supervised(std::optional<ModelRunner>          model_runner,
+                            const KVCacheManager::DecodeToken & decode_cache_token) {
+    Engine                        engine(std::move(model_runner));
+    const auto *                  runner = engine.model_runner_ ? &*engine.model_runner_ : nullptr;
+    std::optional<KVCacheManager> kv_cache;
+    if (runner != nullptr) {
+        const auto cache_bytes = kv_prefix_cache_bytes();
+        if (cache_bytes > 0) {
+            kv_cache.emplace(cache_bytes);
+        }
+    }
     if (runner != nullptr && runner->has_embedding_weights()) {
         const auto &  weights = runner->embedding_weights();
         const Palette diagnostics(stderr);
@@ -194,7 +274,7 @@ void Engine::run_supervised(std::optional<ModelRunner> model_runner) {
                   << model::safetensors_dtype_name(weights.dtype()) << ")\n";
     }
     std::cout << "Engine ready " << engine.engine_endpoint_.bound_address() << '\n' << std::flush;
-    engine.engine_endpoint_.serve(FIXED_REPLY, runner);
+    engine.engine_endpoint_.serve(FIXED_REPLY, runner, false, kv_cache ? &*kv_cache : nullptr, decode_cache_token);
 }
 
 }  // namespace duckinfer

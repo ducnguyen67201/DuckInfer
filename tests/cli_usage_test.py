@@ -187,6 +187,8 @@ def main():
         (b"Usage:", b"Sampling options", b"generate-tokens", b"--temperature", b"--repetition-penalty"),
     )
     assert help_text.startswith(b"Usage:\n") and b"  " + GENERATE_TOKENS_SYNOPSIS in help_text, help_text
+    assert b"[-L | --log-kv-cache]" in help_text, help_text
+    assert b"-L, --log-kv-cache  Print live KV blocks, token IDs, and K/V previews to stderr." in help_text, help_text
     assert b"pass the model as the first positional argument" in help_text, help_text
     unknown = check_presentation([binary, "unknown-command"], env, "stderr", 1, (b"Usage:",))
     assert unknown == help_text, unknown

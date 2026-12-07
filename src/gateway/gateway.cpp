@@ -156,7 +156,8 @@ class GatewayServer {
                       EngineWorker::TokenHandler              on_token  = {},
                       std::shared_ptr<const std::atomic_bool> cancelled = {}) {
         auto request = protocol::Generate{
-            protocol::EngineRequestId{ "chat-" + std::to_string(next_chat_id_++) },
+            protocol::EngineRequestId{ std::string(protocol::CHAT_REQUEST_ID_PREFIX) +
+                                       std::to_string(next_chat_id_++) },
             std::move(token_ids),
             max_new_tokens,
             sampling,
