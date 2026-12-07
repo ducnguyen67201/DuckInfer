@@ -1,19 +1,15 @@
 #ifndef DUCKINFER_MODEL_CPU_NORMALIZATION_HPP
 #define DUCKINFER_MODEL_CPU_NORMALIZATION_HPP
 
-#include "model/safetensors.hpp"
+#include "model/dense_decoder_config.hpp"
 
 #include <span>
 #include <vector>
 
 namespace duckinfer::model::cpu {
 
-enum class NormKind { RmsNorm, LayerNorm };
-
-struct NormConfig {
-    NormKind kind;
-    double   epsilon;
-};
+using model::NormConfig;
+using model::NormKind;
 
 class Normalization {
   public:

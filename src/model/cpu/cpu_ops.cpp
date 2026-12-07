@@ -2,7 +2,19 @@
 
 #include "model/safetensors.hpp"
 
+#ifdef DUCKINFER_USE_ACCELERATE
+#    if defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__) && \
+        __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ >= 130300
+#        define ACCELERATE_NEW_LAPACK 1
+#    endif
+#    include <Accelerate/Accelerate.h>
+#elif defined(DUCKINFER_USE_OPENBLAS)
+#    include <cblas.h>
+#endif
+
+#include <algorithm>
 #include <cstddef>
+#include <functional>
 #include <limits>
 #include <numeric>
 #include <span>
@@ -16,10 +28,6 @@ std::size_t matrix_size(std::size_t rows, std::size_t columns) {
         throw std::invalid_argument("CPU tensor dimensions overflow");
     }
     return rows * columns;
-}
-
-bool is_positive_float(double value) {
-    return value >= std::numeric_limits<float>::denorm_min() && value <= std::numeric_limits<float>::max();
 }
 
 std::vector<float> read_floats(const TensorView & tensor) {
@@ -47,6 +55,28 @@ std::vector<float> project(std::span<const float> input, std::size_t input_width
     const auto         token_count  = input.size() / input_width;
     const auto         output_width = projection.weights.size() / input_width;
     std::vector<float> output(matrix_size(token_count, output_width));
+
+#if defined(DUCKINFER_USE_ACCELERATE) || defined(DUCKINFER_USE_OPENBLAS)
+    constexpr auto BLAS_DIMENSION_LIMIT = static_cast<std::size_t>(std::numeric_limits<int>::max());
+    const bool     dimensions_fit_blas  = std::max({ token_count, input_width, output_width }) <= BLAS_DIMENSION_LIMIT;
+    if (token_count > 1 && dimensions_fit_blas) {
+        const auto rows    = static_cast<int>(token_count);
+        const auto inputs  = static_cast<int>(input_width);
+        const auto outputs = static_cast<int>(output_width);
+
+        // Weights are stored as [output, input], so multiply by their transpose.
+        cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans, rows, outputs, inputs, 1.0F, input.data(), inputs,
+                    projection.weights.data(), inputs, 0.0F, output.data(), outputs);
+
+        if (!projection.bias.empty()) {
+            for (std::size_t token = 0; token < token_count; ++token) {
+                auto row = std::span{ output }.subspan(token * output_width, output_width);
+                std::ranges::transform(row, projection.bias, row.begin(), std::plus<>{});
+            }
+        }
+        return output;
+    }
+#endif
 
     for (std::size_t token = 0; token < token_count; ++token) {
         const auto row = input.subspan(token * input_width, input_width);

@@ -1,5 +1,6 @@
 #include "model/llama/llama_checkpoint.hpp"
 
+#include "model/dense_decoder_config.hpp"
 #include "model/llama/llama_config.hpp"
 #include "model/safetensors.hpp"
 
@@ -128,14 +129,14 @@ TensorIndex index_tensors(std::span<const TensorView> weights) {
     return tensors;
 }
 
-LayerTensors require_layer_tensors(const LlamaConfig & config, const TensorIndex & tensors, std::size_t index) {
+DenseLayerTensors require_layer_tensors(const LlamaConfig & config, const TensorIndex & tensors, std::size_t index) {
     const auto        hidden       = config.hidden_size;
     const auto        intermediate = config.intermediate_size;
     const auto        query_width  = config.head_dim * config.num_attention_heads;
     const auto        kv_width     = config.head_dim * config.num_key_value_heads;
     const std::string prefix       = "model.layers." + std::to_string(index) + '.';
 
-    // The checkpoint inspector can validate bias tensors independently of the CPU decoder.
+    // The checkpoint inspector can validate bias tensors independently of native execution support.
     if (config.attention_bias) {
         require_tensor(tensors, prefix + "self_attn.q_proj.bias", { query_width });
         require_tensor(tensors, prefix + "self_attn.k_proj.bias", { kv_width });
@@ -216,7 +217,7 @@ LlamaConfig read_config(const Json & json) {
     };
 }
 
-ModelTensors bind_model_tensors(const LlamaConfig & config, std::span<const TensorView> weights) {
+DenseModelTensors bind_model_tensors(const LlamaConfig & config, std::span<const TensorView> weights) {
     constexpr std::size_t WEIGHTS_PER_LAYER = 9;
     const std::size_t     tensors_per_layer =
         WEIGHTS_PER_LAYER + (config.attention_bias ? 4U : 0U) + (config.mlp_bias ? 3U : 0U);
@@ -225,10 +226,10 @@ ModelTensors bind_model_tensors(const LlamaConfig & config, std::span<const Tens
         throw std::runtime_error("Checkpoint tensor count does not match config.json");
     }
 
-    const auto   tensors   = index_tensors(weights);
-    const auto   hidden    = config.hidden_size;
-    const auto & embedding = require_tensor(tensors, "model.embed_tokens.weight", { config.vocab_size, hidden });
-    ModelTensors bound{
+    const auto        tensors   = index_tensors(weights);
+    const auto        hidden    = config.hidden_size;
+    const auto &      embedding = require_tensor(tensors, "model.embed_tokens.weight", { config.vocab_size, hidden });
+    DenseModelTensors bound{
         .token_embedding = embedding,
         .output_norm     = require_tensor(tensors, "model.norm.weight", { hidden }),
         .output_head     = config.tie_word_embeddings ?

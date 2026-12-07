@@ -2,7 +2,7 @@
 
 1. [System overview](#system-overview) follows a request through the serving system.
 2. [C++ module design](/docs/architecture/cpp-module-design.md) zooms into the gateway and engine processes to show their proposed classes.
-3. [Model architecture support](/docs/architecture/model-architecture-support.md) specifies how a checkpoint becomes a native CPU decoder.
+3. [Model architecture support](/docs/architecture/model-architecture-support.md) specifies how a checkpoint becomes a native decoder. The [decoder execution diagram](/docs/architecture/model-architecture-support.md#decoder-execution) covers device selection, the shared layer, CPU and CUDA projections, and the shared CUDA constructor for compatible model families.
 4. [Token selection](/docs/architecture/cpp-module-design.md#token-selection) shows the sampling configuration and request history.
 
 ## System overview

@@ -1,6 +1,8 @@
 #ifndef DUCKINFER_SERVER_ENGINE_PROCESS_HPP
 #define DUCKINFER_SERVER_ENGINE_PROCESS_HPP
 
+#include "model/device.hpp"
+
 #include <memory>
 #include <optional>
 #include <string>
@@ -11,7 +13,8 @@ class EngineProcess {
   public:
     static void initialize(int argc, char ** argv);
 
-    explicit EngineProcess(const std::optional<std::string> & model = std::nullopt);
+    explicit EngineProcess(const std::optional<std::string> & model_source = std::nullopt,
+                           model::DeviceSpec                  device       = {});
     ~EngineProcess();
 
     const std::string & endpoint() const;

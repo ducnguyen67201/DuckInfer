@@ -2,6 +2,8 @@
 
 #include "model/cpu/cpu_ops.hpp"
 #include "model/cpu/normalization.hpp"
+#include "model/dense_decoder_config.hpp"
+#include "model/dense_layer.hpp"
 #include "model/safetensors.hpp"
 
 #include <algorithm>
@@ -115,13 +117,34 @@ std::vector<float> read_optional_floats(const TensorView * tensor) {
     return tensor == nullptr ? std::vector<float>{} : read_floats(*tensor);
 }
 
-void add_residual(std::span<float> values, std::span<const float> residual) {
-    for (std::size_t index = 0; index < values.size(); ++index) {
-        values[index] += residual[index];
-    }
-}
-
 }  // namespace
+
+struct DenseLayer::ForwardOperations {
+    const DenseLayer & layer;
+    std::size_t        start_position;
+    DenseLayerCache &  cache;
+
+    std::vector<float> normalize_attention_input(std::span<const float> input) const {
+        return layer.weights_.input_norm.apply(input);
+    }
+
+    std::vector<float> attention(std::span<const float> input) const {
+        return layer.attention(input, start_position, cache);
+    }
+
+    std::vector<float> normalize_mlp_input(std::span<const float> input) const {
+        return layer.weights_.post_attention_norm.apply(input);
+    }
+
+    std::vector<float> feed_forward(std::span<const float> input) const { return layer.feed_forward(input); }
+
+    static std::vector<float> add_residual(std::span<const float> residual, std::vector<float> output) {
+        for (std::size_t index = 0; index < output.size(); ++index) {
+            output[index] += residual[index];
+        }
+        return output;
+    }
+};
 
 DenseLayer::DenseLayer(const DenseLayerConfig & config, const DenseLayerTensors & tensors) :
     config_(config),
@@ -184,14 +207,7 @@ std::vector<float> DenseLayer::forward(std::span<const float> input,
         throw std::invalid_argument("CPU decoder layer cache does not match the start position");
     }
 
-    const auto attention_input = weights_.input_norm.apply(input);
-    auto       hidden          = attention(attention_input, start_position, cache);
-    add_residual(hidden, input);
-
-    const auto mlp_input = weights_.post_attention_norm.apply(hidden);
-    auto       output    = feed_forward(mlp_input);
-    add_residual(output, hidden);
-    return output;
+    return forward_dense_layer(input, ForwardOperations{ *this, start_position, cache });
 }
 
 }  // namespace duckinfer::model::cpu

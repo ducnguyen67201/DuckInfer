@@ -3,6 +3,8 @@ project(DuckInfer LANGUAGES CXX)
 
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+option(DUCKINFER_ENABLE_CUDA "Build the native CUDA decoder" OFF)
+
 find_package(Boost 1.74 CONFIG REQUIRED)
 find_package(CURL 7.85 REQUIRED)
 find_package(Threads REQUIRED)
@@ -29,6 +31,7 @@ add_library(duckinfer_checkpoint STATIC
     model-catalog/model_registry.cpp
     src/model/checkpoint.cpp
     src/model/checkpoint_cache.cpp
+    src/model/dense_decoder_config.cpp
     src/model/hugging_face_checkpoint.cpp
     src/model/llama/llama_checkpoint.cpp
     src/model/qwen2/qwen2_checkpoint.cpp
@@ -47,6 +50,47 @@ add_library(duckinfer_cpu_decoder STATIC
     src/model/qwen2/qwen2_model.cpp
 )
 target_link_libraries(duckinfer_cpu_decoder PUBLIC duckinfer_checkpoint)
+
+if(APPLE)
+    find_library(DUCKINFER_ACCELERATE_FRAMEWORK Accelerate)
+    if(DUCKINFER_ACCELERATE_FRAMEWORK)
+        target_compile_definitions(duckinfer_cpu_decoder PRIVATE DUCKINFER_USE_ACCELERATE)
+        target_link_libraries(duckinfer_cpu_decoder PRIVATE ${DUCKINFER_ACCELERATE_FRAMEWORK})
+    endif()
+elseif(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(OpenBLAS CONFIG QUIET)
+    if(TARGET OpenBLAS::OpenBLAS)
+        set(DUCKINFER_OPENBLAS_LIBRARIES OpenBLAS::OpenBLAS)
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND OpenBLAS_FOUND AND OpenBLAS_INCLUDE_DIRS AND OpenBLAS_LIBRARIES)
+        # Some Linux packages export paths instead of an imported target.
+        set(DUCKINFER_OPENBLAS_LIBRARIES ${OpenBLAS_LIBRARIES})
+        target_include_directories(duckinfer_cpu_decoder SYSTEM PRIVATE ${OpenBLAS_INCLUDE_DIRS})
+    endif()
+    if(DUCKINFER_OPENBLAS_LIBRARIES)
+        target_link_libraries(duckinfer_cpu_decoder PRIVATE ${DUCKINFER_OPENBLAS_LIBRARIES})
+        target_compile_definitions(duckinfer_cpu_decoder PRIVATE DUCKINFER_USE_OPENBLAS)
+    endif()
+endif()
+
+add_library(duckinfer_decoder_backends INTERFACE)
+target_link_libraries(duckinfer_decoder_backends INTERFACE duckinfer_cpu_decoder)
+if(DUCKINFER_ENABLE_CUDA)
+    if(NOT (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
+        message(FATAL_ERROR "The CUDA decoder can only be built for Linux or Windows")
+    endif()
+    enable_language(CUDA)
+    find_package(CUDAToolkit 12.0 REQUIRED)
+    add_library(duckinfer_cuda_decoder STATIC
+        src/model/cuda/cuda_dense_decoder_model.cpp
+        src/model/cuda/cuda_ops.cu
+    )
+    set_target_properties(duckinfer_cuda_decoder PROPERTIES
+        CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON CUDA_EXTENSIONS OFF)
+    target_link_libraries(duckinfer_cuda_decoder PRIVATE
+        duckinfer_cpu_decoder CUDA::cudart CUDA::cublas)
+    target_link_libraries(duckinfer_decoder_backends INTERFACE duckinfer_cuda_decoder)
+    target_compile_definitions(duckinfer_decoder_backends INTERFACE DUCKINFER_HAS_CUDA)
+endif()
 
 add_library(duckinfer_sampling STATIC
     src/sampling/sampling_json.cpp
@@ -153,7 +197,7 @@ target_link_libraries(duckinfer PRIVATE
     Threads::Threads
     cppzmq
     duckinfer_https
-    duckinfer_cpu_decoder
+    duckinfer_decoder_backends
     duckinfer_terminal_color
     duckinfer_tokenizer
     nlohmann_json::nlohmann_json
@@ -205,9 +249,11 @@ if(BUILD_TESTING)
         tests/native_cpu_decoder_test.cpp
         src/engine/model_runner.cpp
     )
-    target_link_libraries(duckinfer_native_cpu_decoder_test PRIVATE duckinfer_cpu_decoder)
+    target_link_libraries(duckinfer_native_cpu_decoder_test PRIVATE duckinfer_decoder_backends)
     add_test(NAME native_cpu_decoder COMMAND duckinfer_native_cpu_decoder_test)
     set_tests_properties(native_cpu_decoder PROPERTIES LABELS integration)
+    add_test(NAME decoder_construction COMMAND duckinfer_native_cpu_decoder_test --test-construction)
+    set_tests_properties(decoder_construction PROPERTIES LABELS integration)
 
     add_executable(duckinfer_cpu_normalization_test tests/cpu_normalization_test.cpp)
     target_link_libraries(duckinfer_cpu_normalization_test PRIVATE duckinfer_cpu_decoder)
@@ -264,6 +310,7 @@ if(BUILD_TESTING)
 
     add_executable(duckinfer_gateway_generation_ipc_test
         tests/gateway_generation_ipc_test.cpp
+        src/cli/arguments.cpp
         src/engine/engine.cpp
         src/engine/model_runner.cpp
         src/gateway/engine_client.cpp

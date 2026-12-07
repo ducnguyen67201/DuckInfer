@@ -8,6 +8,7 @@
 #include "engine/model_runner.hpp"
 #include "gateway/chat_completions_handler.hpp"
 #include "gateway/gateway.hpp"
+#include "model/device.hpp"
 #include "server/engine_process.hpp"
 #include "terminal_color.hpp"
 
@@ -33,17 +34,31 @@ namespace {
 using duckinfer::terminal_color::Palette;
 using duckinfer::terminal_color::Style;
 
-std::optional<duckinfer::ModelRunner> prepare_model(const std::optional<std::string> & model) {
+std::optional<duckinfer::ModelRunner> prepare_model(const std::optional<std::string> & model,
+                                                    duckinfer::model::DeviceSpec       device) {
+    duckinfer::require_decoder_device(device);
     if (!model) {
         return std::nullopt;
     }
-    const auto checkpoint = duckinfer::cli::load_generation_checkpoint(*model, duckinfer::require_cpu_support);
+    auto       selected_device = device;
+    const auto check_config    = [&](const duckinfer::model::FamilyConfig & config) {
+        selected_device = duckinfer::resolve_decoder_device(config, device);
+    };
+    const auto checkpoint = duckinfer::cli::load_generation_checkpoint(*model, check_config);
 #ifdef DUCKINFER_HAS_METAL
     auto backend = std::make_unique<duckinfer::MetalBackend>();
-    return duckinfer::ModelRunner::for_cpu_generation(std::move(backend), *checkpoint);
+    auto runner  = duckinfer::ModelRunner::for_generation(std::move(backend), *checkpoint, selected_device);
 #else
-    return duckinfer::ModelRunner(*checkpoint);
+    duckinfer::ModelRunner runner(*checkpoint, selected_device);
 #endif
+    const Palette diagnostics(stderr);
+    std::cerr << diagnostics.apply(Style::Accent, "Inference device:") << ' '
+              << duckinfer::model::format_device(selected_device);
+    if (device.kind == duckinfer::model::DeviceKind::Auto) {
+        std::cerr << " (auto)";
+    }
+    std::cerr << '\n';
+    return runner;
 }
 
 void run_engine(const duckinfer::cli::EngineArguments & command) {
@@ -51,7 +66,7 @@ void run_engine(const duckinfer::cli::EngineArguments & command) {
         duckinfer::Engine engine(*command.endpoint);
         engine.run(command.print_submit);
     } else {
-        duckinfer::Engine::run_supervised(prepare_model(command.model));
+        duckinfer::Engine::run_supervised(prepare_model(command.model, command.device));
     }
 }
 
@@ -109,7 +124,7 @@ int main(int argc, char ** argv) {
         }
         if (const auto serve_options = duckinfer::cli::parse_serve_arguments(args.subspan(1))) {
             duckinfer::EngineProcess::initialize(argc, argv);
-            const duckinfer::EngineProcess                   engine(serve_options->model);
+            const duckinfer::EngineProcess                   engine(serve_options->model, serve_options->device);
             const duckinfer::Gateway                         gateway(engine.endpoint());
             std::optional<duckinfer::ChatCompletionsHandler> chat_handler =
                 prepare_chat_handler(serve_options->model, diagnostics);
