@@ -2,11 +2,11 @@
 
 [Back to the system overview](/docs/architecture/README.md#system-overview) · [Editable diagram source](/docs/architecture/cpp-module-design.json)
 
-**Status** · CPU and CUDA generation for HTTP chat with JSON and SSE responses · Fixed replies on WebSocket `/generate`. `duckinfer serve` starts the engine in a separate process and opens the loopback gateway. [Run the server](/README.md#run-the-server) · [HTTP chat completions](/README.md#http-chat-completions)
+**Status** · CPU and CUDA generation for HTTP chat with JSON and SSE responses · Up to five active HTTP chat generations per engine · Fixed replies on WebSocket `/generate`. `duckinfer serve` starts the engine in a separate process and opens the loopback gateway. [Run the server](/README.md#run-the-server) · [HTTP chat completions](/README.md#http-chat-completions)
 
 ![Proposed C++ class structure. Gateway handles the client side and uses a RequestStreamRouter to deliver replies. Engine coordinates inference using a Scheduler to choose work and a ModelRunner to execute it.](/docs/architecture/cpp-module-design.svg)
 
-The arrows show the intended dependencies within each process. Scheduling and model-generated WebSocket streaming are planned.
+The arrows show the intended dependencies within each process. The [concurrent HTTP chat diagram](#concurrent-http-chat-streams) details the current gateway and engine scheduling path.
 
 ## Gateway process
 
@@ -18,13 +18,27 @@ The arrows show the intended dependencies within each process. Scheduling and mo
 
 ![The gateway tokenizes an HTTP chat request, sends prompt IDs to the engine over ZeroMQ, and returns decoded text as one JSON reply or as server-sent events.](/docs/architecture/http-chat-generation.svg)
 
-[`ChatCompletionsHandler`](/src/gateway/chat_completions_handler.hpp) validates `messages`, renders the served model’s `chat_template`, and encodes the prompt. The gateway worker submits token IDs and a token budget over loopback ZMQ. The engine calls the same `ModelRunner::generate()` used by the CLI. The worker posts results to the gateway I/O thread. The handler formats the JSON reply or SSE events for `GatewayEndpoint` to write to the client. The diagram’s source links point to the implementation before the handler files were renamed. [Editable request flow](/docs/architecture/http-chat-generation.json) · [HTTP entry point #34](https://github.com/ducnguyen67201/DuckInfer/issues/34)
+[`ChatCompletionsHandler`](/src/gateway/chat_completions_handler.hpp) validates `messages`, renders the served model’s `chat_template`, and encodes the prompt. The gateway assigns an internal request ID, such as `chat-1`, and submits it with the prompt token IDs and output token budget over loopback ZMQ. The worker posts events to the gateway I/O thread. The handler formats the JSON reply or SSE events for `GatewayEndpoint` to write to the client. The diagram’s source links point to the implementation before the handler files were renamed. [Editable request flow](/docs/architecture/http-chat-generation.json) · [HTTP entry point #34](https://github.com/ducnguyen67201/DuckInfer/issues/34)
 
-For `stream: true`, the gateway detokenizes each update with the request’s decoder state, which buffers partial UTF-8 characters. It sends `text/event-stream` on the original HTTP connection. Each completion chunk uses the same completion ID and creation time. A connection close releases the HTTP stream state and stops the worker from waiting for further updates. The engine can detect the lost peer at its next send. [HTTP streaming issue #65](https://github.com/ducnguyen67201/DuckInfer/issues/65)
+For `stream: true`, the gateway detokenizes each update with the request’s decoder state, which buffers partial UTF-8 characters. It sends `text/event-stream` on the original HTTP connection. Each completion chunk uses the same public completion ID and creation time. [HTTP streaming issue #65](https://github.com/ducnguyen67201/DuckInfer/issues/65)
 
 The gateway computes usage from the size of the encoded prompt and the generated token IDs in the final engine reply. JSON replies always include these totals on success. Streams send them when the client requests `stream_options.include_usage`. [Request options and usage fields](/README.md#http-chat-completions)
 
-The engine owns the prepared decoder for the server’s lifetime. Each HTTP request gets its own token position and working KV buffers. The gateway loads the model’s tokenizer and template once at startup. Verified with the pinned Qwen2 checkpoint on Apple silicon.
+The engine owns the prepared decoder for the server’s lifetime. The gateway loads the model’s tokenizer and template once at startup.
+
+#### Concurrent HTTP chat streams
+
+![Two HTTP clients illustrate overlapping requests. One ZeroMQ connection carries generation commands, cancellations, and replies. The engine rotates through active requests, each with its own working KV buffers and access to the shared prompt prefix cache.](/docs/architecture/concurrent-http-chat-architecture.svg)
+
+On December 7, 2026, Duc approved the two-stream design in the Codex discussion for [issue #78](https://github.com/ducnguyen67201/DuckInfer/issues/78). That approval covered two active generations, alternating individual decode turns, routing by the existing request ID, and request-scoped cancellation. Alternating turns lets the second stream produce output while the first is active and reuses the decoder’s single-request operations. [Rendered architecture](/docs/architecture/concurrent-http-chat-architecture.svg) · [Editable architecture](/docs/architecture/concurrent-http-chat-architecture.json)
+
+The current implementation sets the limit to five active HTTP chat generations per engine. A single decode turn still advances one request. Running tokens from multiple requests in one model step is the [continuous batching follow-up](https://github.com/ducnguyen67201/DuckInfer/issues/9).
+
+The gateway queues up to 64 waiting requests. One worker-owned DEALER socket carries generation commands and replies for all active requests through the engine’s ROUTER socket. The worker checks each request’s token sequence and routes events by internal request ID. An SSE disconnect or an active generation timeout sends a cancellation command on that connection. The engine matches the cancellation using the ROUTER identity and request ID together. [Gateway worker](/src/gateway/engine_worker.cpp) · [Engine endpoint](/src/engine/engine.cpp)
+
+The engine endpoint passes generation and cancellation commands to `GenerationManager`. The manager owns the active requests, prefills each admitted request, and advances one decode step per turn in round-robin order. Each generation owns its sampler, token position, output IDs, and working KV buffers. Completion, failure, or cancellation releases that state. Valid snapshots from prefill can stay in the shared [prompt prefix cache](#kv-prefix-cache). `ModelRunner::generate()` uses the same generation state to run one request to completion for the CLI.
+
+The two-stream overlap and disconnect checks passed on macOS arm64 with the CPU backend and the pinned Qwen2.5-0.5B-Instruct checkpoint. Verification on CUDA, Linux, and Windows is pending. [Reproduce the checks](/CONTRIBUTING.md#verify-overlapping-http-chat-streams)
 
 ## Engine process
 
@@ -116,36 +130,18 @@ The gateway and engine exchange version 1 JSON messages over local ZeroMQ. The e
 | --- | --- |
 | `Submit` carries a text prompt. | The placeholder path replies with `Delta` followed by `Finished`. |
 | `Generate` carries a nonempty array of unsigned 32-bit prompt `token_ids`, a `max_new_tokens` budget from 1 to 128, optional `sampling` overrides, and an optional `stream` flag. | With `stream: true`, each non-EOS token produces a `GeneratedToken` with a one-based `seq` and a `token_id` before the terminal result. `Generated` contains the completed batch of new token IDs and `reached_eos`. `GenerationFailure` contains a diagnostic `message` and an `invalid_request` flag. True identifies invalid generation input. False covers an unavailable decoder or an engine failure. |
+| `CancelGeneration` carries the request ID of an active HTTP generation. The gateway sends it when an active SSE client disconnects or a submitted generation times out. | One-way command. The engine releases the matching generation if it is still active. |
 
-Malformed wire payloads are logged and discarded during decoding. These examples show a streaming request, one token update, and the two possible terminal reply payloads.
+Malformed wire payloads are logged and discarded during decoding. These examples show a streaming request, one token update, the two possible terminal replies, and a cancellation for another request.
 
 ```jsonl
 {"version":1,"type":"generate","request_id":"req-42","token_ids":[14990],"max_new_tokens":1,"sampling":{"temperature":0},"stream":true}
 {"version":1,"type":"generated_token","request_id":"req-42","seq":1,"token_id":3837}
 {"version":1,"type":"generated","request_id":"req-42","token_ids":[3837],"reached_eos":false}
 {"version":1,"type":"generation_failure","request_id":"req-42","invalid_request":false,"message":"The engine has no loaded model"}
+{"version":1,"type":"cancel_generation","request_id":"req-43"}
 ```
 
 HTTP `POST /v1/chat/completions` sends `Generate` through the gateway worker. A nonstreaming request returns a `chat.completion` JSON object with the complete text in `choices[0].message.content`. A streaming request returns `data:` events with `chat.completion.chunk` objects and text in `choices[0].delta.content`. Both paths report `finish_reason` as `stop` at EOS and `length` at the token limit. A successful stream ends with `data: [DONE]`. The gateway returns a JSON error if generation fails before the stream starts, or an SSE data frame with an `error` object if it fails after the headers. WebSocket `/generate` still uses `Submit` for fixed replies. [OpenAI Chat Completions streaming events](https://developers.openai.com/api/reference/resources/chat/subresources/completions/streaming-events/)
 
-The WebSocket API uses a distinct type for the ID supplied by the client. The planned cancellation path will use the same ID mapping.
-
-```cpp
-struct ClientRequestId {
-    std::string value;
-};
-
-struct EngineRequestId {
-    std::string value;
-};
-
-struct Cancel {
-    EngineRequestId request_id;
-};
-```
-
-1. The gateway validates the incoming WebSocket cancel message and reads its `ClientRequestId`.
-2. `RequestStreamRouter` looks up the request using the current connection and that client ID. If it finds an active request, it builds a `Cancel` with the corresponding `EngineRequestId` for `EngineClient` to send.
-3. `EngineEndpoint` decodes and validates the wire message before passing the typed command to `Scheduler`.
-
-Use the same pattern for `Submit`. Decode at the receiving endpoint and carry typed values through scheduling and model execution.
+The WebSocket API uses `ClientRequestId` for the ID supplied by the client. Its planned cancellation path will validate that ID and use the connection’s `RequestStreamRouter` entry to find the associated `EngineRequestId`.

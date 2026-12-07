@@ -161,6 +161,33 @@ template <typename Result> Result read_generation_result(const Json & message, s
     throw std::invalid_argument("Unexpected IPC generation reply type");
 }
 
+template <typename Result> Result read_event(const Json & message, std::string_view type) {
+    if (type == "delta") {
+        const auto sequence = read_sequence(message, "seq");
+        if (sequence == 0) {
+            throw std::invalid_argument("Delta IPC sequence must start at 1");
+        }
+        return Delta{ read_request_id(message), sequence, read_string(message, "text") };
+    }
+    if (type == "finished") {
+        return Finished{ read_request_id(message), read_sequence(message, "last_seq") };
+    }
+    throw std::invalid_argument("Expected a Delta or Finished IPC message");
+}
+
+template <typename Result> Result read_generation_update(const Json & message, std::string_view type) {
+    if (type == "generated_token") {
+        const auto sequence = read_uint32(required_field(message, "seq"), "seq");
+        check_generation_sequence(sequence);
+        return GeneratedToken{
+            .request_id = read_request_id(message),
+            .seq        = sequence,
+            .token_id   = read_uint32(required_field(message, "token_id"), "token_id"),
+        };
+    }
+    return read_generation_result<Result>(message, type);
+}
+
 }  // namespace
 
 EngineRequestId::EngineRequestId(std::string value) : value_(std::move(value)) {
@@ -193,6 +220,10 @@ std::string encode(const Generate & generate) {
         message["stream"] = true;
     }
     return dump_generation_message(message);
+}
+
+std::string encode(const CancelGeneration & cancel) {
+    return make_message("cancel_generation", cancel.request_id).dump();
 }
 
 std::string encode(const Delta & delta) {
@@ -257,23 +288,24 @@ Request decode_request(std::string_view payload) {
             .stream         = message.contains("stream") && read_bool(message, "stream"),
         };
     }
-    throw std::invalid_argument("Expected a Submit or Generate IPC message");
+    if (type == "cancel_generation") {
+        return CancelGeneration{ read_request_id(message) };
+    }
+    throw std::invalid_argument("Expected a Submit, Generate, or CancelGeneration IPC message");
 }
 
 Event decode_event(std::string_view payload) {
+    const auto message = parse_message(payload);
+    return read_event<Event>(message, read_string(message, "type"));
+}
+
+Reply decode_reply(std::string_view payload) {
     const auto   message = parse_message(payload);
     const auto & type    = read_string(message, "type");
-    if (type == "delta") {
-        const auto sequence = read_sequence(message, "seq");
-        if (sequence == 0) {
-            throw std::invalid_argument("Delta IPC sequence must start at 1");
-        }
-        return Delta{ read_request_id(message), sequence, read_string(message, "text") };
+    if (type == "delta" || type == "finished") {
+        return read_event<Reply>(message, type);
     }
-    if (type == "finished") {
-        return Finished{ read_request_id(message), read_sequence(message, "last_seq") };
-    }
-    throw std::invalid_argument("Expected a Delta or Finished IPC message");
+    return read_generation_update<Reply>(message, type);
 }
 
 GenerationResult decode_generation_result(std::string_view payload) {
@@ -282,18 +314,8 @@ GenerationResult decode_generation_result(std::string_view payload) {
 }
 
 GenerationUpdate decode_generation_update(std::string_view payload) {
-    const auto   message = parse_message(payload);
-    const auto & type    = read_string(message, "type");
-    if (type == "generated_token") {
-        const auto sequence = read_uint32(required_field(message, "seq"), "seq");
-        check_generation_sequence(sequence);
-        return GeneratedToken{
-            .request_id = read_request_id(message),
-            .seq        = sequence,
-            .token_id   = read_uint32(required_field(message, "token_id"), "token_id"),
-        };
-    }
-    return read_generation_result<GenerationUpdate>(message, type);
+    const auto message = parse_message(payload);
+    return read_generation_update<GenerationUpdate>(message, read_string(message, "type"));
 }
 
 }  // namespace duckinfer::protocol

@@ -103,6 +103,8 @@ Successful nonstreaming replies include `usage.prompt_tokens`, `usage.completion
 
 For streamed usage, add `"stream_options":{"include_usage":true}` to the request with `"stream":true`. Normal chunks carry `"usage":null`. After the finish reason, the server sends one chunk with the usage totals and `"choices":[]`, then `data: [DONE]`. If generation fails or the client disconnects before completion, the server omits the usage totals.
 
+Each engine can run up to five concurrent HTTP chat generations. Additional requests wait for a slot, and each streaming client receives its own events in order. [How concurrent streams work](/docs/architecture/cpp-module-design.md#concurrent-http-chat-streams) · [Try two overlapping streams](/CONTRIBUTING.md#verify-overlapping-http-chat-streams)
+
 Add `temperature`, `top_k`, `min_p`, `top_p`, `repetition_penalty`, or `seed` to the JSON request to configure [token sampling](#token-sampling).
 
 #### KV prefix cache

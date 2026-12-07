@@ -11,8 +11,6 @@
 
 namespace duckinfer {
 
-class Scheduler {};
-
 class EngineEndpoint {
   public:
     EngineEndpoint();
@@ -45,7 +43,6 @@ class Engine {
     explicit Engine(std::optional<ModelRunner> model_runner);
 
     EngineEndpoint             engine_endpoint_;
-    Scheduler                  scheduler_;
     std::optional<ModelRunner> model_runner_;
 };
 
