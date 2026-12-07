@@ -67,15 +67,15 @@ The default `--device auto` selects `cuda:0` when the build includes CUDA, an NV
 
 ### Browser chat
 
-With DuckInfer serving a chat model on port 8080, start the browser UI from a second terminal:
+With DuckInfer serving a chat model on port 8080, run the browser UI in a second terminal.
 
 ```sh
 python3 ui/serve.py
 ```
 
-Open [the local chat page](http://127.0.0.1:8081/). Enter the same model ID or path passed to `--model`, then send a message. The UI server forwards chat requests to DuckInfer and streams replies back to the browser. Select **New chat** to clear the conversation in the tab.
+Enter the same model ID or path passed to `--model` and send a message. Use **New chat** to start a separate conversation and the chat list to switch between conversations while replies stream. Each chat keeps its own transcript and draft until the page is closed or reloaded. [Open the local chat page](http://127.0.0.1:8081/)
 
-See the [UI design system](/ui/DESIGN.md) for the visual tokens and component conventions.
+**Stop reply** or **Esc** cancels the selected reply and keeps any text received. **Delete chat** removes the selected conversation and cancels its active reply. Other chats can keep streaming. [Try overlapping replies](/CONTRIBUTING.md#verify-overlapping-http-chat-streams) · [UI design system](/ui/DESIGN.md)
 
 ### HTTP chat completions
 
@@ -105,33 +105,46 @@ For streamed usage, add `"stream_options":{"include_usage":true}` to the request
 
 Each engine can run up to five concurrent HTTP chat generations. Additional requests wait for a slot, and each streaming client receives its own events in order. [How concurrent streams work](/docs/architecture/cpp-module-design.md#concurrent-http-chat-streams) · [Try two overlapping streams](/CONTRIBUTING.md#verify-overlapping-http-chat-streams)
 
+The startup `HTTP chat` line shows the gateway PID. The engine logs admission, completion, cancellation, and generation errors with the chat request ID. Concurrent requests carry distinct IDs under the same engine PID.
+
+```text
+(Engine pid=456) INFO: Chat admitted request_id=chat-1
+(Engine pid=456) INFO: Chat completed request_id=chat-1
+```
+
 Add `temperature`, `top_k`, `min_p`, `top_p`, `repetition_penalty`, or `seed` to the JSON request to configure [token sampling](#token-sampling).
 
 #### KV prefix cache
 
 Each `serve` engine retains up to 64 MiB of prompt KV data by default. CPU snapshots live in RAM, and CUDA snapshots live on the selected GPU. Use `DUCKINFER_KV_PREFIX_CACHE_MIB` to set a nonnegative integer budget in MiB. Set it to `0` to disable cross-request reuse. [Cache design](/docs/architecture/cpp-module-design.md#kv-prefix-cache)
 
-When an HTTP chat request reaches prefill, `serve` prints one KV prefix cache summary to stderr for either response mode. A request that reuses 16 of its 17 prompt tokens prints a line like this.
+By default, `serve` logs a KV cache memory summary to stderr after a successful HTTP chat generation when a prefix cache is configured. The summary includes the resident block count, resident bytes, and byte budget. It ends with the request's hit percentage, such as `hit_pct=94.1`, or `hit_pct=n/a` when prefix reuse is unavailable.
 
-```text
-INFO: KV prefix cache request_id=chat-2 status=hit prompt_tokens=17 cached_prompt_tokens=16 hit_pct=94.1
+The percentage measures how much of the tokenized prompt came from the matched prefix. Each reused block supplies cached keys and values across all decoder layers.
+
+Use `-v` or `--verbose` to also see the hit, miss, or disabled status and the prompt and reused-token counts at prefill. Start the server with this command and send a chat request from the examples above.
+
+```sh
+./build/duckinfer serve --model Qwen/Qwen2.5-0.5B-Instruct --port 8080 -v
 ```
 
-`prompt_tokens` counts the tokens after the gateway applies the chat template and tokenizes the result. `cached_prompt_tokens` counts the prompt tokens whose prefill computation the engine skipped. The summary includes only the engine request ID and cache metrics.
+A request that reuses 16 of its 17 prompt tokens prints a line like this.
 
-- `status=hit` reports reuse as a percentage of `prompt_tokens`.
+```text
+(Engine pid=456) INFO: KV prefix cache request_id=chat-2 status=hit prompt_tokens=17 cached_prompt_tokens=16 hit_pct=94.1
+```
+
+`prompt_tokens` counts the tokens after the gateway applies the chat template and tokenizes the result. `cached_prompt_tokens` counts the prompt tokens whose prefill computation the engine skipped. Cache logs contain the PID, request ID, and cache metrics.
+
+- `status=hit` reports that the request reused at least one cached prefix block.
 - `status=miss` reports `cached_prompt_tokens=0` and `hit_pct=0.0` when the cache is enabled and the request prefills the entire prompt.
 - `status=disabled` reports `cached_prompt_tokens=0` and `hit_pct=n/a` when cross-request reuse is disabled.
 
-For live cache debugging, start `serve` with `-L` (also available as `--log-kv-cache`).
+Use `-L false` or `--log-kv-cache false` to suppress KV cache diagnostics, even with `-v`. Request lifecycle logs remain enabled. The cache budget still controls prefix reuse.
 
 ```sh
-./build/duckinfer serve --model Qwen/Qwen2.5-0.5B-Instruct --port 8080 -L
+./build/duckinfer serve --model Qwen/Qwen2.5-0.5B-Instruct --port 8080 -L false
 ```
-
-After each successful chat generation with caching enabled, the engine prints the manager’s resident block count and byte budget, followed by each live block in slot order. `handle` and `parent` use `slot:generation`.
-
-Each `KV cache token` line has a JSON record with the token’s offset in the block, tokenizer ID, and individually decoded piece. Its `key` and `value` arrays show up to four components from the token’s stored K/V rows in decoder layer 0. CUDA copies just those preview values to the host for logging. This opt-in dump exposes token IDs and fragments of the tokenized prompt. The regular summary shows aggregate counts.
 
 ### Inspect a checkpoint
 

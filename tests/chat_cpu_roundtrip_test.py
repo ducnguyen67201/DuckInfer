@@ -6,7 +6,6 @@ from functools import partial
 import http.client
 from http import HTTPStatus
 import json
-import math
 import os
 from pathlib import Path
 from queue import Queue
@@ -21,7 +20,6 @@ import time
 
 PREFIX_CACHE_MIB = "DUCKINFER_KV_PREFIX_CACHE_MIB"
 ESCAPED_TOKEN_PIECE = 'unknown"\\\n'
-CACHE_TOKEN_LOG_PREFIX = "INFO: KV cache token "
 
 
 def chat_body(model, prompt, budget, **settings):
@@ -135,7 +133,7 @@ def check_replies(port, model):
     assert status == HTTPStatus.OK and payload["choices"][0]["message"]["content"] == "Hello", payload
 
 
-def check_prefix_cache_replies(port, model, *, check_layout=False):
+def check_prefix_cache_replies(port, model, *, extended=False):
     # Each warmed prompt ends in a different token than its cold counterpart.
     # Without the restored prefix, that final token would produce a different result.
     cases = (
@@ -157,7 +155,7 @@ def check_prefix_cache_replies(port, model, *, check_layout=False):
                 assert choice["message"] == {"role": "assistant", "content": text}, payload
                 assert choice["finish_reason"] == finish_reason, payload
 
-    if check_layout:
+    if extended:
         prompt = " ".join(["Hello"] * 32 + ["Stop"])
         with post_chat(port, chat_body(model, prompt, 2, stream=True, temperature=0)) as response:
             check_sse_headers(response)
@@ -208,12 +206,14 @@ def check_endpoint(command, ready_pattern, check, *, env=None):
         return logs
 
 
-def check_server(binary, model, check=check_replies, *, env=None, device=None, log_cache_layout=False):
+def check_server(binary, model, check=check_replies, *, env=None, device=None, log_kv_cache=True, verbose=False):
     command = [binary, "serve", "--port", "0", "--model", model]
     if device is not None:
         command.extend(["--device", device])
-    if log_cache_layout:
-        command.append("-L")
+    if not log_kv_cache:
+        command.extend(["-L", "false"])
+    if verbose:
+        command.append("-v")
     return check_endpoint(
         command,
         r"ws://127\.0\.0\.1:(\d+)/generate",
@@ -228,7 +228,7 @@ def check_prefix_cache_logs(logs, expected):
     observed = []
     for line in summaries:
         match = re.fullmatch(
-            r"INFO: KV prefix cache request_id=(chat-\d+) status=(disabled|miss|hit) "
+            r"\(Engine pid=\d+\) INFO: KV prefix cache request_id=(chat-\d+) status=(disabled|miss|hit) "
             r"prompt_tokens=(\d+) cached_prompt_tokens=(\d+) hit_pct=(n/a|\d+\.\d)\n", line,
         )
         assert match, line
@@ -241,64 +241,25 @@ def check_prefix_cache_logs(logs, expected):
     return summaries
 
 
-def is_cache_layout_line(line):
-    return any(label in line for label in ("KV cache memory", "KV cache block", "KV cache token"))
-
-
-def expect_log_line(logs, expected):
-    actual = next(logs, None)
-    assert actual == expected, (expected, actual)
-
-
-def check_cache_token_row(line, request_id, handle, offset, token_id):
-    assert line is not None and line.startswith(CACHE_TOKEN_LOG_PREFIX), line
-    row = json.loads(line[len(CACHE_TOKEN_LOG_PREFIX):])
-    pieces = ("Hello", "Stop", ESCAPED_TOKEN_PIECE)
-    metadata = {
-        "request_id": request_id, "handle": handle, "offset": offset,
-        "token_id": token_id, "piece": pieces[token_id], "layer": 0,
-    }
-    assert row.keys() == metadata.keys() | {"key", "value"}, row
-    for field, value in metadata.items():
-        assert type(row[field]) is type(value) and row[field] == value, row
-
-    # The fixture projects zero keys and copies the RMS-normalized token embedding as its value.
-    scale = 1 / math.sqrt(0.5 + 1e-6)
-    values = ((scale, 0), (0, scale), (-scale, 0))
-    for field, expected in (("key", (0, 0)), ("value", values[token_id])):
-        vector = row[field]
-        assert isinstance(vector, list) and len(vector) == 2, row
-        for actual, reference in zip(vector, expected):
-            assert type(actual) in (int, float) and math.isfinite(actual), row
-            assert math.isclose(actual, reference, rel_tol=1e-5, abs_tol=1e-7), row
-
-
-def check_cache_layout_logs(logs, summaries):
+def check_cache_memory_logs(logs, summaries):
     # One layer, one KV head, and two FP32 values per key or value row.
     block_tokens = 16
     block_bytes = block_tokens * 2 * 2 * 4
     budget_bytes = 64 * 1024 * 1024
-    blocks = [("0:1", "none", 0), ("1:1", "none", 1), ("2:1", "0:1", 0), ("3:1", "none", 2)]
-    observed = iter(line for line in logs if "KV prefix cache" in line or is_cache_layout_line(line))
+    expected = []
     for summary, block_count in zip(summaries, (1, 1, 2, 2, 3, 4)):
-        request_id = re.search(r"request_id=(chat-\d+) ", summary)[1]
-        expect_log_line(observed, summary)
-        expect_log_line(
-            observed,
-            f"INFO: KV cache memory request_id={request_id} resident_blocks={block_count} "
-            f"resident_bytes={block_count * block_bytes} budget_bytes={budget_bytes} block_tokens={block_tokens}\n",
-        )
-        for handle, parent, token_id in blocks[:block_count]:
-            expect_log_line(
-                observed,
-                f"INFO: KV cache block request_id={request_id} handle={handle} "
-                f"parent={parent} tokens={block_tokens} bytes={block_bytes}\n",
-            )
-            for offset in range(block_tokens):
-                check_cache_token_row(next(observed, None), request_id, handle, offset, token_id)
-
-    extra = next(observed, None)
-    assert extra is None, extra
+        origin, request_id, hit_pct = re.fullmatch(
+            r"(\(Engine pid=\d+\)) INFO: KV prefix cache request_id=(chat-\d+) .* hit_pct=(n/a|\d+\.\d)\n",
+            summary,
+        ).groups()
+        expected.extend([
+            summary,
+            f"{origin} INFO: KV cache memory request_id={request_id} resident_blocks={block_count} "
+            f"resident_bytes={block_count * block_bytes} budget_bytes={budget_bytes} block_tokens={block_tokens} "
+            f"hit_pct={hit_pct}\n",
+        ])
+    observed = [line for line in logs if "KV prefix cache" in line or "KV cache memory" in line]
+    assert observed == expected, observed
 
 
 def wait_for_fixture_status(port, expected):
@@ -358,33 +319,37 @@ def write_chat_model(fixture_writer, model, *, unknown_piece="[UNK]"):
     }), encoding="utf-8")
 
 
-def check_prefix_cache(binary, fixture_writer, model, device, *, check_layout=False):
+def check_prefix_cache(binary, fixture_writer, model, device, *, extended=False):
     model.mkdir()
-    write_chat_model(fixture_writer, model, unknown_piece=ESCAPED_TOKEN_PIECE if check_layout else "[UNK]")
+    write_chat_model(fixture_writer, model, unknown_piece=ESCAPED_TOKEN_PIECE if extended else "[UNK]")
     config_path = model / "config.json"
     config = json.loads(config_path.read_text(encoding="utf-8"))
     config["max_position_embeddings"] = 64
     config_path.write_text(json.dumps(config), encoding="utf-8")
     default_env = os.environ.copy()
     default_env.pop(PREFIX_CACHE_MIB, None)
-    enabled_logs = check_server(binary, model, check_prefix_cache_replies, env=default_env, device=device)
-    assert not any(is_cache_layout_line(line) for line in enabled_logs), enabled_logs
     expected = [
         ("miss", 17, 0, "0.0"),
         ("hit", 17, 16, "94.1"),
         ("miss", 17, 0, "0.0"),
         ("hit", 17, 16, "94.1"),
     ]
+    enabled_logs = check_server(
+        binary, model, partial(check_prefix_cache_replies, extended=extended),
+        env=default_env, device=device, verbose=True,
+    )
+    assert not any("KV cache block" in line or "KV cache token" in line for line in enabled_logs), enabled_logs
+    if extended:
+        expected.extend([("hit", 33, 16, "48.5"), ("miss", 17, 0, "0.0")])
     summaries = check_prefix_cache_logs(enabled_logs, expected)
-    if check_layout:
-        layout_logs = check_server(
-            binary, model, partial(check_prefix_cache_replies, check_layout=True),
-            env=default_env, device=device, log_cache_layout=True,
+    assert sum("KV cache memory" in line for line in enabled_logs) == len(summaries), enabled_logs
+    if extended:
+        check_cache_memory_logs(enabled_logs, summaries)
+        quiet_logs = check_server(
+            binary, model, check_prefix_cache_replies,
+            env=default_env, device=device, log_kv_cache=False, verbose=True,
         )
-        layout_summaries = check_prefix_cache_logs(
-            layout_logs, [*expected, ("hit", 33, 16, "48.5"), ("miss", 17, 0, "0.0")],
-        )
-        check_cache_layout_logs(layout_logs, layout_summaries)
+        assert not any("KV prefix cache" in line or "KV cache " in line for line in quiet_logs), quiet_logs
     return summaries
 
 
@@ -410,9 +375,12 @@ def main():
             return
 
         write_chat_model(args.fixture_writer, model)
-        disabled_logs = check_server(args.binary, model, env={**os.environ, PREFIX_CACHE_MIB: "0"}, device="cpu")
+        disabled_logs = check_server(
+            args.binary, model, env={**os.environ, PREFIX_CACHE_MIB: "0"}, device="cpu", verbose=True,
+        )
         check_prefix_cache_logs(disabled_logs, [("disabled", length, 0, "n/a") for length in (2, 2, 1, 1, 1)])
-        check_prefix_cache(args.binary, args.fixture_writer, prefix_model, "cpu", check_layout=True)
+        assert not any("KV cache " in line for line in disabled_logs), disabled_logs
+        check_prefix_cache(args.binary, args.fixture_writer, prefix_model, "cpu", extended=True)
 
         gated_fixture = model / "gated"
         gated_fixture.mkdir()

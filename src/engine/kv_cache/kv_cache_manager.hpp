@@ -6,12 +6,10 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <span>
-#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -23,7 +21,12 @@ class KVCacheManager {
   public:
     static constexpr std::size_t BLOCK_TOKENS = 16;
     using CopyBlock                           = std::function<std::unique_ptr<const model::KVCacheBlock>(std::size_t)>;
-    using DecodeToken                         = std::function<std::optional<std::string>(std::uint32_t)>;
+
+    struct MemoryUsage {
+        std::size_t resident_blocks;
+        std::size_t resident_bytes;
+        std::size_t budget_bytes;
+    };
 
     struct BlockHandle {
         std::size_t   block_id;
@@ -61,7 +64,7 @@ class KVCacheManager {
     // After successful prefill, copy missing complete blocks at their start positions.
     void        publish_prefill(std::span<const std::uint32_t> prompt, const CopyBlock & copy_block);
 
-    void log_memory(std::FILE * output, const std::string & request_id, const DecodeToken & decode_token) const;
+    MemoryUsage memory_usage() const;
 
   private:
     struct PrefixKey {

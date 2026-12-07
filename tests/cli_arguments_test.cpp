@@ -40,7 +40,7 @@ void expect_serve_error(std::initializer_list<const char *> arguments, std::stri
 
 void verify_serve_arguments() {
     const auto defaults = parse_serve_arguments(std::array{ "serve" });
-    expect(defaults && defaults->port == 8080 && !defaults->model && !defaults->log_kv_cache,
+    expect(defaults && defaults->port == 8080 && !defaults->model && defaults->log_kv_cache,
            "Unexpected serve defaults");
 
     const auto ephemeral = parse_serve_arguments(std::array{ "serve", "--port", "0" });
@@ -82,18 +82,30 @@ void verify_kv_cache_log_option() {
     };
     for (const auto & arguments : ORDERINGS) {
         const auto parsed = parse_serve_arguments(arguments);
-        expect(parsed && parsed->log_kv_cache && parsed->model == MODEL_SOURCE,
-               "Serve failed to enable KV cache dumps or preserve the model");
+        expect(parsed && parsed->log_kv_cache && !parsed->verbose && parsed->model == MODEL_SOURCE,
+               "Serve failed to enable KV cache summaries or preserve the model");
+    }
+
+    const auto enabled = parse_serve_arguments(std::array{ "serve", "--log-kv-cache", "true" });
+    expect(enabled && enabled->log_kv_cache, "Serve rejected an explicit true logging value");
+    constexpr std::array QUIET_ORDERINGS{
+        std::array{ "-L", "false", "serve", "--model", MODEL_SOURCE },
+        std::array{ "serve", "--model", MODEL_SOURCE, "--log-kv-cache", "false" },
+    };
+    for (const auto & arguments : QUIET_ORDERINGS) {
+        const auto parsed = parse_serve_arguments(arguments);
+        expect(parsed && !parsed->log_kv_cache && parsed->model == MODEL_SOURCE,
+               "Serve failed to disable KV cache logs or preserve the model");
     }
 
     expect_serve_error({ "-L", "serve", "--log-kv-cache" }, "Specify --log-kv-cache only once");
-    expect_serve_error({ "--log-kv-cache", "serve", "-L" }, "Specify --log-kv-cache only once");
+    expect_serve_error({ "--log-kv-cache", "false", "serve", "-L" }, "Specify --log-kv-cache only once");
     expect_serve_error({ "serve", "-L", "-L" }, "Specify --log-kv-cache only once");
     expect_serve_error({ "serve", "--log-kv-cache", "--log-kv-cache" }, "Specify --log-kv-cache only once");
     expect_serve_error({ "serve", "--model", "-L" }, "--model expects");
     expect_serve_error({ "serve", "--port", "--log-kv-cache" }, "--port expects");
     expect_serve_error({ "serve", "--device", "-L" }, "--device expects");
-    expect_serve_error({ "serve", "--log-kv-cache", "true" }, "Unknown serve option 'true'");
+    expect_serve_error({ "serve", "--log-kv-cache", "maybe" }, "Unknown serve option 'maybe'");
     expect_serve_error({ "-L" }, "Expected the serve command");
 }
 

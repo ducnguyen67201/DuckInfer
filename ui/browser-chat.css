@@ -18,7 +18,7 @@ code, kbd { font-family: var(--font-mono); }
 
 .chat {
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto auto;
+  grid-template-rows: auto auto minmax(0, 1fr) auto auto;
   width: min(100%, var(--content-width));
   height: 100vh;
   height: 100dvh;
@@ -91,12 +91,88 @@ button {
 button:hover:not(:disabled) { background: var(--color-surface-hover); }
 button:disabled { cursor: default; }
 
+.chat-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: end;
+  gap: var(--space-2);
+}
+
 button.new-chat {
   font: 600 var(--text-body) / 1.25 var(--font-display);
   white-space: nowrap;
 }
 
 .new-chat span { margin-inline-end: var(--space-1); }
+
+button.delete-chat {
+  color: var(--color-error);
+  white-space: nowrap;
+}
+
+button.delete-chat:hover:not(:disabled) {
+  border-color: var(--color-error);
+  background: var(--color-error-surface);
+}
+
+.chat-list {
+  min-width: 0;
+  border-block-end: 1px solid var(--color-line);
+  background: var(--color-rail);
+}
+
+.chat-tabs {
+  display: flex;
+  gap: var(--space-2);
+  margin: 0;
+  padding: var(--space-2) var(--space-5);
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  scroll-padding-inline: var(--space-5);
+  list-style: none;
+}
+
+.chat-tabs li {
+  flex: none;
+  width: min(12rem, 68vw);
+}
+
+button.chat-tab {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: center;
+  justify-items: start;
+  gap: var(--space-1);
+  width: 100%;
+  padding: var(--space-1) var(--space-3);
+  border-color: transparent;
+  background: transparent;
+  text-align: start;
+}
+
+button.chat-tab[aria-current="true"] {
+  border-color: var(--color-accent);
+  background: var(--color-accent-surface);
+}
+
+.chat-tab-title, .chat-tab-status {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-tab-title { line-height: 1.3; }
+
+.chat-tab-status {
+  color: var(--color-muted);
+  font: var(--text-small) / 1.3 var(--font-mono);
+}
+
+.chat-tab[data-state="waiting"] .chat-tab-status,
+.chat-tab[data-state="streaming"] .chat-tab-status,
+.chat-tab[data-state="stopping"] .chat-tab-status { color: var(--color-streaming); }
+.chat-tab[data-state="error"] .chat-tab-status { color: var(--color-error); }
 
 .conversation {
   display: grid;
@@ -175,6 +251,7 @@ button.new-chat {
 
 .thread {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr);
   width: min(100%, var(--transcript-width));
   min-height: 0;
@@ -185,6 +262,7 @@ button.new-chat {
 
 .thread-header {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
   gap: var(--space-4);
@@ -193,12 +271,18 @@ button.new-chat {
 }
 
 .thread h1 {
+  flex: 1 1 12rem;
+  min-width: 0;
+  overflow: hidden;
   font-size: var(--text-section);
   line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .status {
   display: inline-flex;
+  flex: none;
   align-items: center;
   gap: var(--space-2);
   margin: 0;
@@ -217,6 +301,7 @@ button.new-chat {
 
 .status[data-state="waiting"],
 .status[data-state="streaming"],
+.status[data-state="stopping"],
 .status[data-state="limited"] { color: var(--color-streaming); }
 .status[data-state="complete"] { color: var(--color-success); }
 .status[data-state="error"] { color: var(--color-error); }
@@ -333,6 +418,16 @@ button.primary:disabled {
   color: var(--color-muted);
 }
 
+button.stop-reply {
+  min-width: 6.5rem;
+  border-color: var(--color-streaming);
+  color: var(--color-streaming);
+  font: 600 var(--text-body) / 1.25 var(--font-display);
+  white-space: nowrap;
+}
+
+button.stop-reply:hover:not(:disabled) { background: var(--color-error-surface); }
+
 .error {
   margin: 0;
   color: var(--color-error);
@@ -366,6 +461,11 @@ button.primary:disabled {
     padding-inline: var(--space-4);
   }
 
+  .chat-actions button {
+    padding-inline: var(--space-2);
+    font-size: .875rem;
+  }
+
   .model {
     grid-row: 2;
     grid-column: 1 / -1;
@@ -387,12 +487,20 @@ button.primary:disabled {
   .mascot { height: clamp(5.5rem, 20dvh, 10rem); }
   .suggestions { margin-block-start: var(--space-4); }
 
-  .thread, .composer, .chat-footer { padding-inline: var(--space-4); }
+  .chat-tabs, .thread, .composer, .chat-footer { padding-inline: var(--space-4); }
+  .chat-tabs { scroll-padding-inline: var(--space-4); }
+  .thread-header { gap: var(--space-2) var(--space-3); }
   .composer { padding-block: var(--space-2); }
   .controls { gap: var(--space-3); }
   textarea { min-height: 3.5rem; }
   .shortcut { display: none; }
   .chat-footer { padding-block-end: max(var(--space-2), env(safe-area-inset-bottom)); }
+}
+
+@media (max-width: 25rem) {
+  .chat-header:has(.chat-actions) { grid-template-columns: minmax(0, 1fr); }
+  .chat-header:has(.chat-actions) .model { grid-row: auto; }
+  .chat-actions { justify-content: start; }
 }
 
 @media (max-width: 46rem) and (max-height: 40rem) {

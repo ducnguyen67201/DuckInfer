@@ -10,6 +10,8 @@
 #include "request_stream_router.hpp"
 #include "sampling/sampling_config.hpp"
 
+#include <uv.h>
+
 #include <atomic>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/post.hpp>
@@ -142,7 +144,8 @@ class GatewayServer {
         const terminal_color::Palette output(stdout);
         std::cout << output.apply(terminal_color::Style::Success, "Gateway ready") << " ws://127.0.0.1:" << port
                   << "/generate\n"
-                  << output.apply(terminal_color::Style::Accent, "HTTP chat") << "     POST http://127.0.0.1:" << port
+                  << "(Gateway pid=" << uv_os_getpid() << ") "
+                  << output.apply(terminal_color::Style::Accent, "HTTP chat") << " POST http://127.0.0.1:" << port
                   << "/v1/chat/completions\n"
                   << std::flush;
         io_.run();
