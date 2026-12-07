@@ -1,6 +1,6 @@
 # DuckInfer chat design system
 
-The header keeps the model ID and **New chat** action visible. On narrow screens, the model field moves below the wordmark. The empty chat shows the DuckInfer mascot alongside starter prompts. Sending a message replaces the prompts and mascot with the transcript. The composer stays below the transcript.
+The header keeps the model ID and **New chat** action visible. On narrow screens, the model field moves below the wordmark. The chat list shows which conversation is selected and which chats are waiting or streaming. Each chat has its own draft, model ID, and message history in page memory. New chats start with the selected chat’s model ID. The empty chat shows the DuckInfer mascot alongside starter prompts. The composer stays below the transcript.
 
 ## Tokens
 
@@ -18,6 +18,8 @@ The [CSS tokens](/ui/design-tokens.css) are the source of truth. Keep the [JSON 
 
 Start the [browser chat server](/README.md#browser-chat) to preview the [chat page](/ui/browser_chat.html) with model output. Starter prompts fill the draft so it can be edited before sending.
 
-After submission, the status reads **Waiting for reply**. The first text delta switches it to **Receiving reply**, and the stream appends text to the assistant message as it arrives. The browser requests up to 128 tokens per reply and shows **Token limit reached** when the API stops at that budget. Send is available again when generation finishes. Failed requests show an error near the composer and restore the draft for retry. The live status region announces state changes without announcing every text delta.
+After submission, the chat shows **Waiting for reply**. The first text delta switches it to **Receiving reply**. A reply can continue streaming while another chat is selected. Each chat accepts one request at a time. The browser requests up to 128 tokens per reply and shows **Token limit reached** when the API stops at that budget. Failed requests show an error near the composer and restore the draft for retry. The live status region announces state changes without announcing every text delta.
+
+Stopping a reply keeps any partial text in the chat history. If cancellation arrives before the first text delta, the composer restores the submitted message when the draft is empty. Deleting a chat clears its history and draft, then selects another chat or opens an empty one. When either action stops an active reply, the browser aborts that request and the UI server closes the matching upstream connection. [Browser controls](/README.md#browser-chat)
 
 The [UI server](/ui/serve.py) serves the page and its local stylesheets. The [mascot artwork](/ui/duck-mascot.css) is a WebP cutout derived from the [repository banner](/docs/assets/duckinfer-banner.png). The page uses system fonts and loads no external assets.

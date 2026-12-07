@@ -4,6 +4,7 @@
 #include "kv_cache/kv_cache_manager.hpp"
 #include "model_runner.hpp"
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -11,7 +12,7 @@
 
 namespace duckinfer {
 
-class Scheduler {};
+enum class KVCacheLogging : std::uint8_t { Off, Summary, Verbose };
 
 class EngineEndpoint {
   public:
@@ -20,11 +21,11 @@ class EngineEndpoint {
 
     std::string bound_address() const;
 
-    void serve(std::string_view                    response_text,
-               const ModelRunner *                 model_runner,
-               bool                                print_submit       = false,
-               KVCacheManager *                    kv_cache           = nullptr,
-               const KVCacheManager::DecodeToken & decode_cache_token = {});
+    void serve(std::string_view    response_text,
+               const ModelRunner * model_runner,
+               bool                print_submit  = false,
+               KVCacheManager *    kv_cache      = nullptr,
+               KVCacheLogging      cache_logging = KVCacheLogging::Off);
 
   private:
     void bind(std::string_view endpoint);
@@ -38,14 +39,13 @@ class Engine {
     explicit Engine(const std::string & endpoint);
 
     void        run(bool print_submit = false);
-    static void run_supervised(std::optional<ModelRunner>          model_runner       = std::nullopt,
-                               const KVCacheManager::DecodeToken & decode_cache_token = {});
+    static void run_supervised(std::optional<ModelRunner> model_runner  = std::nullopt,
+                               KVCacheLogging             cache_logging = KVCacheLogging::Off);
 
   private:
     explicit Engine(std::optional<ModelRunner> model_runner);
 
     EngineEndpoint             engine_endpoint_;
-    Scheduler                  scheduler_;
     std::optional<ModelRunner> model_runner_;
 };
 

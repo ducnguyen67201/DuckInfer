@@ -268,27 +268,6 @@ class CudaKVCacheBlock final : public KVCacheBlock {
 
     std::size_t size_bytes() const override { return DeviceBuffer<float>::bytes(elements_); }
 
-    KVCachePreview preview_first_layer() const override {
-        const auto     components    = std::min(layout_.kv_width, KVCachePreview::MAX_COMPONENTS);
-        const auto     preview_size  = cpu::matrix_size(layout_.token_count, components);
-        const auto     block_pitch   = DeviceBuffer<float>::bytes(layout_.kv_width);
-        const auto     preview_pitch = DeviceBuffer<float>::bytes(components);
-        KVCachePreview preview{
-            .components = components,
-            .keys       = std::vector<float>(preview_size),
-            .values     = std::vector<float>(preview_size),
-        };
-
-        const DeviceScope select(layout_.device);
-        check_cuda(cudaMemcpy2D(preview.keys.data(), preview_pitch, keys(0), block_pitch, preview_pitch,
-                                layout_.token_count, cudaMemcpyDeviceToHost),
-                   "Read CUDA prefix key preview");
-        check_cuda(cudaMemcpy2D(preview.values.data(), preview_pitch, values(0), block_pitch, preview_pitch,
-                                layout_.token_count, cudaMemcpyDeviceToHost),
-                   "Read CUDA prefix value preview");
-        return preview;
-    }
-
     const CudaKVLayout & layout() const { return layout_; }
 
     float * keys(std::size_t layer) { return values_.data() + layer_offset(layer); }

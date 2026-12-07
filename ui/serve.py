@@ -1,16 +1,20 @@
 """Serve the browser chat locally and forward requests to DuckInfer."""
 
 import argparse
-from contextlib import closing
+from contextlib import ExitStack, closing, contextmanager
 from http import HTTPStatus
 from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+from selectors import DefaultSelector, EVENT_READ
+from socket import MSG_PEEK, SHUT_RDWR
+from threading import Event, Thread
 
 
 HOST = "127.0.0.1"
 CHAT_API = "/v1/chat/completions"
+CANCEL_ON_DISCONNECT_HEADER = "X-DuckInfer-Cancel-On-Disconnect"
 UI_DIR = Path(__file__).resolve().parent
 MAX_REQUEST_BYTES = 65_536
 ASSETS = {
@@ -20,6 +24,41 @@ ASSETS = {
     "/design-tokens.css": "design-tokens.css",
     "/duck-mascot.css": "duck-mascot.css",
 }
+
+
+@contextmanager
+def watch_browser_disconnect(browser, upstream):
+    finished = Event()
+    disconnected = Event()
+
+    def watch():
+        with DefaultSelector() as selector:
+            selector.register(browser, EVENT_READ)
+            while not finished.is_set():
+                if not selector.select(timeout=0.05):
+                    continue
+                try:
+                    if browser.recv(1, MSG_PEEK):
+                        return
+                except OSError:
+                    # A reset also means the browser abandoned the stream.
+                    pass
+                disconnected.set()
+                try:
+                    # Wake http.client even if it is blocked reading response headers.
+                    upstream.shutdown(SHUT_RDWR)
+                except OSError:
+                    # The upstream connection may already have finished.
+                    pass
+                return
+
+    watcher = Thread(target=watch, daemon=True)
+    watcher.start()
+    try:
+        yield disconnected
+    finally:
+        finished.set()
+        watcher.join()
 
 
 class ChatUIHandler(BaseHTTPRequestHandler):
@@ -79,27 +118,33 @@ class ChatUIHandler(BaseHTTPRequestHandler):
             return
 
         api_port = self.server.api_port
-        with closing(HTTPConnection(HOST, api_port, timeout=self.timeout)) as upstream:
+        with ExitStack() as relay:
+            upstream = relay.enter_context(closing(HTTPConnection(HOST, api_port, timeout=self.timeout)))
+            disconnected = None
             try:
                 content_type = self.headers.get("Content-Type", "")
                 upstream.request("POST", CHAT_API, body, {"Content-Type": content_type})
-                response = upstream.getresponse()
+                # The browser opts in because a client may otherwise half-close its write side and wait for a reply.
+                if self.headers.get(CANCEL_ON_DISCONNECT_HEADER) == "1":
+                    disconnected = relay.enter_context(watch_browser_disconnect(self.connection, upstream.sock))
+                response = relay.enter_context(closing(upstream.getresponse()))
             except (OSError, HTTPException):
-                self.chat_error(HTTPStatus.BAD_GATEWAY, f"DuckInfer did not respond on port {api_port}.")
+                if disconnected is None or not disconnected.is_set():
+                    self.chat_error(HTTPStatus.BAD_GATEWAY, f"DuckInfer did not respond on port {api_port}.")
                 return
 
-            self.send_response(response.status)
-            for name in ("Content-Type", "Cache-Control"):
-                value = response.getheader(name)
-                if value is not None:
-                    self.send_header(name, value)
-            if response.length is not None:
-                self.send_header("Content-Length", str(response.length))
-            self.end_headers()
-
-            # http.client removes HTTP chunk framing. Read one available block
-            # at a time so the browser receives SSE updates as they arrive.
             try:
+                self.send_response(response.status)
+                for name in ("Content-Type", "Cache-Control"):
+                    value = response.getheader(name)
+                    if value is not None:
+                        self.send_header(name, value)
+                if response.length is not None:
+                    self.send_header("Content-Length", str(response.length))
+                self.end_headers()
+
+                # http.client removes HTTP chunk framing. Read one available block
+                # at a time so the browser receives SSE updates as they arrive.
                 while data := response.read1(8192):
                     self.wfile.write(data)
             except (OSError, HTTPException):

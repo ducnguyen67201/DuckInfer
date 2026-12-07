@@ -16,8 +16,11 @@
 #include <string>
 #include <thread>
 #include <variant>
+#include <vector>
 
 namespace duckinfer {
+
+class EngineClient;
 
 // A dedicated thread relays queued work to the engine and invokes result callbacks.
 class EngineWorker {
@@ -48,11 +51,27 @@ class EngineWorker {
     struct PendingRequest {
         std::variant<protocol::Submit, PendingGeneration> request;
         std::chrono::steady_clock::time_point             deadline;
+
+        const protocol::EngineRequestId & id() const;
+        bool                              is_generation() const;
+        bool                              cancelled() const;
     };
 
+    struct InFlightRequest;
+
     bool                          enqueue(PendingRequest request);
-    std::optional<PendingRequest> wait_for_next_request();
-    void                          process_requests(std::string endpoint);
+    bool                          wait_for_work();
+    std::optional<PendingRequest> take_next_request(bool generation_available, bool submit_available);
+    void                          prepare_requests(std::vector<InFlightRequest> & active, bool admit_generations);
+    void retire_requests(std::vector<InFlightRequest> & active, std::deque<protocol::EngineRequestId> & cancels);
+    void deliver_reply(std::vector<InFlightRequest> &          active,
+                       std::deque<protocol::EngineRequestId> & cancels,
+                       protocol::Reply                         reply);
+    void fail_request(PendingRequest & pending, std::string error, bool invalid_request = false);
+    void exchange_replies(EngineClient &                          client,
+                          std::vector<InFlightRequest> &          active,
+                          std::deque<protocol::EngineRequestId> & cancels);
+    void process_requests(std::string endpoint);
 
     EventHandler               on_event_;
     ErrorHandler               on_error_;
