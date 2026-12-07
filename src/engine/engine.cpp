@@ -8,6 +8,8 @@
 #include "model/safetensors.hpp"
 #include "model_runner.hpp"
 
+#include <uv.h>
+
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -103,29 +105,38 @@ std::size_t kv_prefix_cache_bytes() {
     return size_mib * BYTES_PER_MIB;
 }
 
-void log_prefix_cache(const std::string &        request_id,
-                      std::size_t                prompt_token_count,
-                      std::optional<std::size_t> reused_tokens) {
-    if (!reused_tokens) {
+void log_chat_event(const char * event, const std::string & request_id) {
+    if (is_chat_request_id(request_id)) {
+        std::fprintf(stderr, "(Engine pid=%d) INFO: Chat %s request_id=%s\n", static_cast<int>(uv_os_getpid()), event,
+                     request_id.c_str());
+    }
+}
+
+void log_prefix_cache(const std::string &   request_id,
+                      std::size_t           prompt_token_count,
+                      std::size_t           reused_tokens,
+                      std::optional<double> hit_pct) {
+    const auto pid = static_cast<int>(uv_os_getpid());
+    if (!hit_pct) {
         std::fprintf(stderr,
-                     "INFO: KV prefix cache request_id=%s status=disabled prompt_tokens=%zu "
+                     "(Engine pid=%d) INFO: KV prefix cache request_id=%s status=disabled prompt_tokens=%zu "
                      "cached_prompt_tokens=0 hit_pct=n/a\n",
-                     request_id.c_str(), prompt_token_count);
+                     pid, request_id.c_str(), prompt_token_count);
         return;
     }
-    const auto hit_pct = 100.0 * static_cast<double>(*reused_tokens) / static_cast<double>(prompt_token_count);
     std::fprintf(stderr,
-                 "INFO: KV prefix cache request_id=%s status=%s prompt_tokens=%zu "
+                 "(Engine pid=%d) INFO: KV prefix cache request_id=%s status=%s prompt_tokens=%zu "
                  "cached_prompt_tokens=%zu hit_pct=%.1f\n",
-                 request_id.c_str(), *reused_tokens > 0 ? "hit" : "miss", prompt_token_count, *reused_tokens, hit_pct);
+                 pid, request_id.c_str(), reused_tokens > 0 ? "hit" : "miss", prompt_token_count, reused_tokens,
+                 *hit_pct);
 }
 
 class GenerationManager {
   public:
-    GenerationManager(zmq::socket_t &                     socket,
-                      const ModelRunner *                 model_runner,
-                      KVCacheManager *                    kv_cache,
-                      const KVCacheManager::DecodeToken & decode_cache_token);
+    GenerationManager(zmq::socket_t &     socket,
+                      const ModelRunner * model_runner,
+                      KVCacheManager *    kv_cache,
+                      KVCacheLogging      cache_logging);
 
     void admit(std::string routing_identity, protocol::Generate request);
     void cancel(std::string_view routing_identity, const protocol::EngineRequestId & request_id);
@@ -138,31 +149,32 @@ class GenerationManager {
         std::string                            routing_identity;
         protocol::Generate                     request;
         std::optional<ModelRunner::Generation> generation;
+        std::optional<double>                  prefix_hit_pct;
         std::uint32_t                          sequence = 0;
     };
 
     std::list<ActiveGeneration>::iterator find(std::string_view                  routing_identity,
                                                const protocol::EngineRequestId & request_id);
     bool                                  send_event(std::string_view routing_identity, const auto & event);
-    ModelRunner::Generation               prefill(protocol::Generate & request) const;
-    void                                  log_cache_memory(const std::string & request_id) const;
+    ModelRunner::Generation               prefill(ActiveGeneration & active) const;
+    void                                  log_cache_memory(const ActiveGeneration & active) const;
     bool                                  advance_request(ActiveGeneration & active);
 
-    zmq::socket_t &                     socket_;
-    const ModelRunner *                 model_runner_;
-    KVCacheManager *                    kv_cache_;
-    const KVCacheManager::DecodeToken & decode_cache_token_;
-    std::list<ActiveGeneration>         active_;
+    zmq::socket_t &             socket_;
+    const ModelRunner *         model_runner_;
+    KVCacheManager *            kv_cache_;
+    KVCacheLogging              cache_logging_;
+    std::list<ActiveGeneration> active_;
 };
 
-GenerationManager::GenerationManager(zmq::socket_t &                     socket,
-                                     const ModelRunner *                 model_runner,
-                                     KVCacheManager *                    kv_cache,
-                                     const KVCacheManager::DecodeToken & decode_cache_token) :
+GenerationManager::GenerationManager(zmq::socket_t &     socket,
+                                     const ModelRunner * model_runner,
+                                     KVCacheManager *    kv_cache,
+                                     KVCacheLogging      cache_logging) :
     socket_(socket),
     model_runner_(model_runner),
     kv_cache_(kv_cache),
-    decode_cache_token_(decode_cache_token) {}
+    cache_logging_(cache_logging) {}
 
 bool GenerationManager::send_event(std::string_view routing_identity, const auto & event) {
     try {
@@ -181,23 +193,39 @@ bool GenerationManager::send_event(std::string_view routing_identity, const auto
     return false;
 }
 
-void GenerationManager::log_cache_memory(const std::string & request_id) const {
-    if (!decode_cache_token_ || kv_cache_ == nullptr || !is_chat_request_id(request_id)) {
+void GenerationManager::log_cache_memory(const ActiveGeneration & active) const {
+    const auto & request_id = active.request.request_id.value();
+    if (cache_logging_ == KVCacheLogging::Off || kv_cache_ == nullptr || !is_chat_request_id(request_id)) {
         return;
     }
-    try {
-        kv_cache_->log_memory(stderr, request_id, decode_cache_token_);
-    } catch (const std::exception &) {
-        std::fprintf(stderr, "WARNING: KV cache preview failed request_id=%s\n", request_id.c_str());
+    std::array<char, 16> hit_pct_buffer{};
+    const char *         hit_pct = "n/a";
+    if (active.prefix_hit_pct) {
+        std::snprintf(hit_pct_buffer.data(), hit_pct_buffer.size(), "%.1f", *active.prefix_hit_pct);
+        hit_pct = hit_pct_buffer.data();
     }
+    const auto usage = kv_cache_->memory_usage();
+    std::fprintf(stderr,
+                 "(Engine pid=%d) INFO: KV cache memory request_id=%s resident_blocks=%zu resident_bytes=%zu "
+                 "budget_bytes=%zu block_tokens=%zu hit_pct=%s\n",
+                 static_cast<int>(uv_os_getpid()), request_id.c_str(), usage.resident_blocks, usage.resident_bytes,
+                 usage.budget_bytes, KVCacheManager::BLOCK_TOKENS, hit_pct);
 }
 
-ModelRunner::Generation GenerationManager::prefill(protocol::Generate & request) const {
+ModelRunner::Generation GenerationManager::prefill(ActiveGeneration & active) const {
+    auto &                      request    = active.request;
     const auto &                request_id = request.request_id.value();
     ModelRunner::PrefillHandler on_prefill;
-    if (is_chat_request_id(request_id)) {
-        on_prefill = [&request_id](std::size_t prompt_token_count, std::optional<std::size_t> reused_tokens) {
-            log_prefix_cache(request_id, prompt_token_count, reused_tokens);
+    if (cache_logging_ != KVCacheLogging::Off && is_chat_request_id(request_id)) {
+        on_prefill = [this, &active, &request_id](std::size_t                prompt_token_count,
+                                                  std::optional<std::size_t> reused_tokens) {
+            if (reused_tokens) {
+                active.prefix_hit_pct =
+                    100.0 * static_cast<double>(*reused_tokens) / static_cast<double>(prompt_token_count);
+            }
+            if (cache_logging_ == KVCacheLogging::Verbose) {
+                log_prefix_cache(request_id, prompt_token_count, reused_tokens.value_or(0), active.prefix_hit_pct);
+            }
         };
     }
     const auto prompt = std::move(request.token_ids);
@@ -208,13 +236,14 @@ ModelRunner::Generation GenerationManager::prefill(protocol::Generate & request)
 bool GenerationManager::advance_request(ActiveGeneration & active) {
     const auto & request = active.request;
     const auto   fail    = [&](bool invalid_request, std::string message) {
+        log_chat_event("failed", request.request_id.value());
         send_event(active.routing_identity,
                         protocol::GenerationFailure{ request.request_id, invalid_request, std::move(message) });
         return false;
     };
     try {
         if (!active.generation) {
-            active.generation.emplace(prefill(active.request));
+            active.generation.emplace(prefill(active));
         }
 
         const auto step = active.generation->advance();
@@ -228,7 +257,8 @@ bool GenerationManager::advance_request(ActiveGeneration & active) {
             return true;
         }
 
-        log_cache_memory(request.request_id.value());
+        log_chat_event("completed", request.request_id.value());
+        log_cache_memory(active);
         send_event(
             active.routing_identity,
             protocol::Generated{ request.request_id, std::move(*active.generation).take_tokens(), step.reached_eos });
@@ -269,7 +299,8 @@ void GenerationManager::admit(std::string routing_identity, protocol::Generate r
                    protocol::GenerationFailure{ request.request_id, false, "The engine generation slots are full" });
         return;
     }
-    active_.push_back({ std::move(routing_identity), std::move(request), std::nullopt });
+    active_.push_back({ std::move(routing_identity), std::move(request), std::nullopt, std::nullopt });
+    log_chat_event("admitted", active_.back().request.request_id.value());
 }
 
 void GenerationManager::cancel(std::string_view routing_identity, const protocol::EngineRequestId & request_id) {
@@ -278,9 +309,7 @@ void GenerationManager::cancel(std::string_view routing_identity, const protocol
         return;
     }
     active_.erase(generation);
-    if (is_chat_request_id(request_id.value())) {
-        std::fprintf(stderr, "INFO: Cancelled generation request_id=%s\n", request_id.value().c_str());
-    }
+    log_chat_event("cancelled", request_id.value());
 }
 
 void GenerationManager::advance() {
@@ -360,13 +389,13 @@ void EngineEndpoint::bind(std::string_view endpoint) {
     socket_.bind(std::string(endpoint));
 }
 
-void EngineEndpoint::serve(std::string_view                    response_text,
-                           const ModelRunner *                 model_runner,
-                           bool                                print_submit,
-                           KVCacheManager *                    kv_cache,
-                           const KVCacheManager::DecodeToken & decode_cache_token) {
+void EngineEndpoint::serve(std::string_view    response_text,
+                           const ModelRunner * model_runner,
+                           bool                print_submit,
+                           KVCacheManager *    kv_cache,
+                           KVCacheLogging      cache_logging) {
     const Palette     diagnostics(stderr);
-    GenerationManager generations(socket_, model_runner, kv_cache, decode_cache_token);
+    GenerationManager generations(socket_, model_runner, kv_cache, cache_logging);
     for (;;) {
         try {
             // Read at most one command per model turn. Only block when no generation can advance.
@@ -398,8 +427,7 @@ void Engine::run(bool print_submit) {
     engine_endpoint_.serve(FIXED_REPLY, nullptr, print_submit);
 }
 
-void Engine::run_supervised(std::optional<ModelRunner>          model_runner,
-                            const KVCacheManager::DecodeToken & decode_cache_token) {
+void Engine::run_supervised(std::optional<ModelRunner> model_runner, KVCacheLogging cache_logging) {
     Engine                        engine(std::move(model_runner));
     const auto *                  runner = engine.model_runner_ ? &*engine.model_runner_ : nullptr;
     std::optional<KVCacheManager> kv_cache;
@@ -417,7 +445,7 @@ void Engine::run_supervised(std::optional<ModelRunner>          model_runner,
                   << model::safetensors_dtype_name(weights.dtype()) << ")\n";
     }
     std::cout << "Engine ready " << engine.engine_endpoint_.bound_address() << '\n' << std::flush;
-    engine.engine_endpoint_.serve(FIXED_REPLY, runner, false, kv_cache ? &*kv_cache : nullptr, decode_cache_token);
+    engine.engine_endpoint_.serve(FIXED_REPLY, runner, false, kv_cache ? &*kv_cache : nullptr, cache_logging);
 }
 
 }  // namespace duckinfer

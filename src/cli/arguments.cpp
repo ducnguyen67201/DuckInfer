@@ -29,11 +29,17 @@ constexpr std::string_view SERVE_COMMAND           = "serve";
 constexpr std::string_view PORT_OPTION             = "--port";
 constexpr std::string_view LOG_KV_CACHE_OPTION     = "--log-kv-cache";
 constexpr std::string_view LOG_KV_CACHE_SHORT      = "-L";
+constexpr std::string_view VERBOSE_OPTION          = "--verbose";
+constexpr std::string_view VERBOSE_SHORT           = "-v";
 constexpr std::string_view PRINT_SUBMIT_OPTION     = "--print-submit";
 constexpr std::string_view DECODE_OPTION           = "--decode";
 constexpr std::string_view DEVICE_LABEL            = "auto | cpu | cuda[:index] | metal[:index]";
 constexpr std::string_view DEVICE_DESCRIPTION =
     "Defaults to auto, which selects CUDA when supported and CPU otherwise.";
+
+constexpr bool is_verbose_option(std::string_view option) {
+    return option == VERBOSE_OPTION || option == VERBOSE_SHORT;
+}
 
 void print_generate_tokens_syntax(std::ostream & out, const Palette & palette) {
     out << "duckinfer " << palette.apply(Style::Accent, "generate-tokens") << ' '
@@ -79,15 +85,16 @@ std::optional<EngineArguments> parse_automatic_engine_arguments(std::span<const 
     bool            device_seen = false;
     while (!arguments.empty()) {
         const std::string_view option = arguments.front();
-        if (option == LOG_KV_CACHE_OPTION) {
-            if (result.log_kv_cache) {
+        if (option == LOG_KV_CACHE_OPTION || is_verbose_option(option)) {
+            bool & enabled = option == LOG_KV_CACHE_OPTION ? result.log_kv_cache : result.verbose;
+            if (enabled) {
                 return std::nullopt;
             }
-            result.log_kv_cache = true;
-            arguments           = arguments.subspan(1);
+            enabled   = true;
+            arguments = arguments.subspan(1);
             continue;
         }
-        if (arguments.size() < 2 || !is_option_value(arguments[1])) {
+        if (arguments.size() < 2 || !is_option_value(arguments[1]) || arguments[1] == VERBOSE_SHORT) {
             return std::nullopt;
         }
 
@@ -130,9 +137,10 @@ void print_usage(std::ostream & out, const Palette & palette) {
     for (const auto & option : SERVE_OPTIONS) {
         out << " [" << palette.apply(Style::Accent, option.name) << " <" << option.value_label << ">]";
     }
-    out << " [" << palette.apply(Style::Accent, LOG_KV_CACHE_SHORT) << " | "
-        << palette.apply(Style::Accent, LOG_KV_CACHE_OPTION) << "]\n  duckinfer "
-        << palette.apply(Style::Accent, "engine") << " <ipc-endpoint> ["
+    out << " [" << palette.apply(Style::Accent, LOG_KV_CACHE_SHORT) << " [true | false] | "
+        << palette.apply(Style::Accent, LOG_KV_CACHE_OPTION) << " [true | false]] ["
+        << palette.apply(Style::Accent, VERBOSE_SHORT) << " | " << palette.apply(Style::Accent, VERBOSE_OPTION)
+        << "]\n  duckinfer " << palette.apply(Style::Accent, "engine") << " <ipc-endpoint> ["
         << palette.apply(Style::Accent, PRINT_SUBMIT_OPTION) << "]\n"
         << "  duckinfer " << palette.apply(Style::Accent, "gateway")
         << " <ipc-endpoint> <request-id> <prompt> [timeout-ms]\n\n"
@@ -143,7 +151,9 @@ void print_usage(std::ostream & out, const Palette & palette) {
     }
     out << "  " << palette.apply(Style::Accent, LOG_KV_CACHE_SHORT) << ", "
         << palette.apply(Style::Accent, LOG_KV_CACHE_OPTION)
-        << "  Print live KV blocks, token IDs, and K/V previews to stderr.\n"
+        << " [true | false]  Print KV cache summaries to stderr. Enabled by default.\n"
+        << "  " << palette.apply(Style::Accent, VERBOSE_SHORT) << ", " << palette.apply(Style::Accent, VERBOSE_OPTION)
+        << "  Include prefix cache hits and misses when KV cache logging is enabled.\n"
         << "\nThe default WebSocket port is " << DEFAULT_WEBSOCKET_PORT << ".\n"
         << "Place serve options before or after " << SERVE_COMMAND << ", in either order.\n"
         << "\nFor generate-tokens, you can also pass the model as the first positional argument.\n\n"
@@ -225,13 +235,14 @@ std::optional<ServeArguments> parse_serve_arguments(std::span<const char * const
         return std::nullopt;
     }
     const std::string_view first = arguments.front();
-    if (first != SERVE_COMMAND && first != LOG_KV_CACHE_SHORT && !first.starts_with("--")) {
+    if (first != SERVE_COMMAND && first != LOG_KV_CACHE_SHORT && first != VERBOSE_SHORT && !first.starts_with("--")) {
         return std::nullopt;
     }
 
     ServeArguments                         result{ .port = DEFAULT_WEBSOCKET_PORT, .model = std::nullopt };
     std::array<bool, SERVE_OPTIONS.size()> seen_options{};
-    bool                                   serve_seen = false;
+    bool                                   serve_seen        = false;
+    bool                                   log_kv_cache_seen = false;
     while (!arguments.empty()) {
         const std::string_view token = arguments.front();
         if (token == SERVE_COMMAND) {
@@ -243,11 +254,24 @@ std::optional<ServeArguments> parse_serve_arguments(std::span<const char * const
             continue;
         }
         if (token == LOG_KV_CACHE_OPTION || token == LOG_KV_CACHE_SHORT) {
-            if (result.log_kv_cache) {
+            if (log_kv_cache_seen) {
                 throw std::invalid_argument("Specify " + std::string(LOG_KV_CACHE_OPTION) + " only once");
             }
-            result.log_kv_cache = true;
-            arguments           = arguments.subspan(1);
+            log_kv_cache_seen            = true;
+            arguments                    = arguments.subspan(1);
+            const std::string_view value = arguments.empty() ? "" : arguments.front();
+            if (value == "true" || value == "false") {
+                result.log_kv_cache = value == "true";
+                arguments           = arguments.subspan(1);
+            }
+            continue;
+        }
+        if (is_verbose_option(token)) {
+            if (result.verbose) {
+                throw std::invalid_argument("Specify " + std::string(VERBOSE_OPTION) + " only once");
+            }
+            result.verbose = true;
+            arguments      = arguments.subspan(1);
             continue;
         }
 
@@ -261,7 +285,8 @@ std::optional<ServeArguments> parse_serve_arguments(std::span<const char * const
             throw std::invalid_argument("Specify " + std::string(option->name) + " only once");
         }
 
-        if (arguments.size() < 2 || !is_option_value(arguments[1]) || arguments[1] == LOG_KV_CACHE_SHORT) {
+        if (arguments.size() < 2 || !is_option_value(arguments[1]) || arguments[1] == LOG_KV_CACHE_SHORT ||
+            arguments[1] == VERBOSE_SHORT) {
             throw std::invalid_argument(std::string(option->name) + " expects <" + std::string(option->value_label) +
                                         ">");
         }

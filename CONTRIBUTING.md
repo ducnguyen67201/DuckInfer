@@ -76,11 +76,13 @@ curl -NsS http://127.0.0.1:8080/v1/chat/completions \
   -d '{"model":"Qwen/Qwen2.5-0.5B-Instruct","messages":[{"role":"user","content":"List twenty fruits with a short description of each."}],"stream":true,"temperature":0,"repetition_penalty":1,"max_tokens":64}'
 ```
 
-B should emit text before A emits its chunk with a `finish_reason`. Each stream should keep its own completion ID and end with one `data: [DONE]`.
+B should emit text before A emits its chunk with a `finish_reason`. Each stream should keep its own completion ID and end with one `data: [DONE]`. The server should log both requests as admitted under the same engine PID.
 
 Run each request on its own with the same greedy settings. Compare its ordered `delta.content` chunks with the overlapping run.
 
-Repeat the run and press Ctrl+C in A’s terminal after both streams emit text. Check that the engine logs `Cancelled generation` for A’s request ID while B reaches `data: [DONE]`. [Concurrent stream design](/docs/architecture/cpp-module-design.md#concurrent-http-chat-streams)
+Repeat the run and press Ctrl+C in A’s terminal after both streams emit text. Check that the engine logs `Chat cancelled` for A’s request ID while B reaches `data: [DONE]`.
+
+For the same check in the browser, use the prompts above in separate chats. After both replies start, switch back to A and select **Stop reply**, press **Esc**, or delete A’s chat. B should keep streaming. [Browser setup](/README.md#browser-chat) · [Concurrent stream design](/docs/architecture/cpp-module-design.md#concurrent-http-chat-streams)
 
 ## Verify checkpoint loading
 

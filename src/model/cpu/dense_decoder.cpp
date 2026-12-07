@@ -21,42 +21,14 @@ namespace {
 
 class CpuKVCacheBlock final : public KVCacheBlock {
   public:
-    struct Layout {
-        std::size_t token_count;
-        std::size_t row_width;
-    };
-
-    CpuKVCacheBlock(std::vector<float> values, Layout layout) : values_(std::move(values)), layout_(layout) {}
+    explicit CpuKVCacheBlock(std::vector<float> values) : values_(std::move(values)) {}
 
     std::size_t size_bytes() const override { return values_.capacity() * sizeof(float); }
-
-    KVCachePreview preview_first_layer() const override {
-        const auto     components    = std::min(layout_.row_width, KVCachePreview::MAX_COMPONENTS);
-        const auto     preview_size  = matrix_size(layout_.token_count, components);
-        const auto     layer_kv_size = matrix_size(layout_.token_count, layout_.row_width);
-        const auto     layer_keys    = values().first(layer_kv_size);
-        const auto     layer_values  = values().subspan(layer_kv_size, layer_kv_size);
-        KVCachePreview preview{
-            .components = components,
-            .keys       = std::vector<float>(preview_size),
-            .values     = std::vector<float>(preview_size),
-        };
-        for (std::size_t row = 0; row < layout_.token_count; ++row) {
-            const auto source      = row * layout_.row_width;
-            const auto destination = row * components;
-            std::ranges::copy(layer_keys.subspan(source, components),
-                              std::span(preview.keys).subspan(destination, components).begin());
-            std::ranges::copy(layer_values.subspan(source, components),
-                              std::span(preview.values).subspan(destination, components).begin());
-        }
-        return preview;
-    }
 
     std::span<const float> values() const { return values_; }
 
   private:
     std::vector<float> values_;
-    Layout             layout_;
 };
 
 }  // namespace
@@ -156,11 +128,7 @@ class DenseDecoder::Request final : public CacheableDecoderRequest {
             block_values.insert(block_values.end(), keys.begin(), keys.end());
             block_values.insert(block_values.end(), values.begin(), values.end());
         }
-        const CpuKVCacheBlock::Layout layout{
-            .token_count = token_count,
-            .row_width   = row_width,
-        };
-        return std::make_unique<CpuKVCacheBlock>(std::move(block_values), layout);
+        return std::make_unique<CpuKVCacheBlock>(std::move(block_values));
     }
 
     void restore_kv_block(const KVCacheBlock & block, std::size_t token_count) override {

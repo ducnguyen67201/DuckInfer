@@ -19,8 +19,14 @@
                  title="Enter the ID or path passed to --model."
                  autocomplete="off" autocapitalize="none" spellcheck="false">
         </div>
-        <button class="new-chat" id="new-chat" type="button"><span aria-hidden="true">+</span> New chat</button>
+        <div class="chat-actions">
+          <button class="new-chat" id="new-chat" type="button"><span aria-hidden="true">+</span> New chat</button>
+          <button class="delete-chat" id="delete-chat" type="button">Delete chat</button>
+        </div>
       </header>
+      <nav class="chat-list" aria-label="Chats">
+        <ul class="chat-tabs" id="chat-tabs"></ul>
+      </nav>
       <section class="conversation" aria-label="Conversation">
         <div class="empty" id="empty">
           <div class="empty-content">
@@ -39,12 +45,10 @@
         </div>
         <div class="thread" id="thread" hidden>
           <header class="thread-header">
-            <h1>Local chat</h1>
+            <h1 id="chat-title">Local chat</h1>
             <p class="status" id="status" role="status" data-state="idle">Idle</p>
           </header>
-          <div class="transcript" role="region" aria-label="Messages" tabindex="0">
-            <ol class="messages" id="messages"></ol>
-          </div>
+          <div class="transcript" role="region" aria-label="Messages" tabindex="0"></div>
         </div>
       </section>
       <section class="composer" aria-label="Write a message">
@@ -54,13 +58,14 @@
             <textarea id="prompt" name="prompt" rows="2" placeholder="Ask your model a question…" required
                       aria-keyshortcuts="Control+Enter Meta+Enter"></textarea>
             <button class="primary" id="send" type="submit">Send <span aria-hidden="true">↗</span></button>
+            <button class="stop-reply" id="stop-reply" type="button" aria-keyshortcuts="Escape" hidden>Stop reply</button>
           </div>
         </div>
         <p class="error" id="error" role="alert"></p>
       </section>
       <footer class="chat-footer">
         <code>POST /v1/chat/completions</code>
-        <span class="shortcut"><kbd>Ctrl</kbd> or <kbd>⌘</kbd> + <kbd>Enter</kbd> to send</span>
+        <span class="shortcut"><kbd>Ctrl</kbd> or <kbd>⌘</kbd> + <kbd>Enter</kbd> to send · <kbd>Esc</kbd> to stop</span>
       </footer>
     </form>
   </main>
@@ -69,30 +74,65 @@
     const model = document.querySelector("#model");
     const prompt = document.querySelector("#prompt");
     const send = document.querySelector("#send");
-    const newChat = document.querySelector("#new-chat");
+    const stop = document.querySelector("#stop-reply");
+    const tabs = document.querySelector("#chat-tabs");
     const transcript = document.querySelector(".transcript");
-    const messages = document.querySelector("#messages");
     const empty = document.querySelector("#empty");
     const thread = document.querySelector("#thread");
+    const title = document.querySelector("#chat-title");
     const status = document.querySelector("#status");
     const error = document.querySelector("#error");
+    const defaultModel = model.value;
     const draftPlaceholder = prompt.placeholder;
     const replyTokenBudget = 128;
-    const history = [];
-    let sending = false;
+    const statusLabels = {
+      idle: "Idle",
+      waiting: "Waiting for reply",
+      streaming: "Receiving reply",
+      stopping: "Stopping reply",
+      stopped: "Reply stopped",
+      limited: "Token limit reached",
+      complete: "Reply complete",
+      error: "Request failed",
+    };
 
-    function setStatus(state, message) {
-      status.dataset.state = state;
-      status.textContent = message;
-    }
+    const chats = [];
+    let nextChatNumber = 1;
+    let activeChat;
 
-    function showConversation(show) {
-      empty.hidden = show;
-      thread.hidden = !show;
-    }
+    function addChat(modelId) {
+      const tab = document.createElement("button");
+      tab.type = "button";
+      tab.className = "chat-tab";
+      const tabTitle = document.createElement("span");
+      tabTitle.className = "chat-tab-title";
+      const tabStatus = document.createElement("span");
+      tabStatus.className = "chat-tab-status";
+      tab.append(tabTitle, tabStatus);
 
-    function scrollToLatest() {
-      transcript.scrollTop = transcript.scrollHeight;
+      const item = document.createElement("li");
+      item.append(tab);
+      tabs.append(item);
+
+      const messages = document.createElement("ol");
+      messages.className = "messages";
+      const chat = {
+        title: `Chat ${nextChatNumber++}`,
+        modelId,
+        draft: "",
+        history: [],
+        messages,
+        tab,
+        tabTitle,
+        tabStatus,
+        state: "idle",
+        error: "",
+        controller: null,
+        scrollPosition: null,
+      };
+      chats.push(chat);
+      tab.addEventListener("click", () => selectChat(chat));
+      selectChat(chat);
     }
 
     function isNearLatest() {
@@ -100,7 +140,52 @@
       return remaining < 32;
     }
 
-    function addMessage(role, content = "") {
+    function scrollToLatest() {
+      transcript.scrollTop = transcript.scrollHeight;
+    }
+
+    function selectChat(chat) {
+      if (chat === activeChat) return;
+      if (activeChat) {
+        activeChat.scrollPosition = isNearLatest() ? null : transcript.scrollTop;
+        activeChat.tab.removeAttribute("aria-current");
+      }
+      activeChat = chat;
+      chat.tab.setAttribute("aria-current", "true");
+      chat.tab.scrollIntoView({ block: "nearest", inline: "nearest" });
+      transcript.replaceChildren(chat.messages);
+      model.value = chat.modelId;
+      prompt.value = chat.draft;
+      renderChat(chat);
+      transcript.scrollTop = chat.scrollPosition ?? transcript.scrollHeight;
+    }
+
+    function renderChat(chat) {
+      chat.tabTitle.textContent = chat.title;
+      chat.tab.dataset.state = chat.state;
+      chat.tabStatus.textContent = statusLabels[chat.state];
+      chat.tabStatus.hidden = chat.state === "idle";
+
+      if (chat !== activeChat) return;
+      const busy = chat.controller !== null;
+      const restoreFocus = !busy && document.activeElement === stop;
+      const hasMessages = chat.messages.childElementCount > 0;
+      empty.hidden = hasMessages;
+      thread.hidden = !hasMessages;
+      title.textContent = chat.title;
+      status.dataset.state = chat.state;
+      status.textContent = statusLabels[chat.state];
+      error.textContent = chat.error;
+      model.readOnly = busy;
+      prompt.placeholder = busy ? "Draft your next message…" : draftPlaceholder;
+      send.disabled = busy;
+      send.hidden = busy;
+      stop.hidden = !busy;
+      stop.disabled = chat.state === "stopping";
+      if (restoreFocus) prompt.focus();
+    }
+
+    function addMessage(chat, role, content = "") {
       const item = document.createElement("li");
       item.classList.add("message", role);
       const author = document.createElement("strong");
@@ -110,8 +195,23 @@
       const text = document.createTextNode(content);
       paragraph.append(text);
       item.append(author, paragraph);
-      messages.append(item);
+      chat.messages.append(item);
       return { item, text };
+    }
+
+    function stopReply(chat) {
+      if (!chat.controller || chat.controller.signal.aborted) return;
+      chat.controller.abort();
+      chat.state = "stopping";
+      renderChat(chat);
+    }
+
+    function discardTurn(chat, userMessage, assistant, content) {
+      userMessage.item.remove();
+      assistant.item.remove();
+      if (chat.draft.trim()) return;
+      chat.draft = content;
+      if (chat === activeChat) prompt.value = content;
     }
 
     function eventData(frame) {
@@ -174,103 +274,143 @@
 
     for (const suggestion of document.querySelectorAll("[data-prompt]")) {
       suggestion.addEventListener("click", () => {
-        prompt.value = suggestion.dataset.prompt;
+        activeChat.draft = suggestion.dataset.prompt;
+        prompt.value = activeChat.draft;
         prompt.focus();
       });
     }
 
-    newChat.addEventListener("click", () => {
-      history.length = 0;
-      messages.replaceChildren();
-      showConversation(false);
-      prompt.value = "";
-      error.textContent = "";
-      setStatus("idle", "Idle");
+    model.addEventListener("input", () => {
+      activeChat.modelId = model.value;
+    });
+
+    prompt.addEventListener("input", () => {
+      activeChat.draft = prompt.value;
+    });
+
+    document.querySelector("#new-chat").addEventListener("click", () => {
+      addChat(activeChat.modelId || defaultModel);
       prompt.focus();
+    });
+
+    document.querySelector("#delete-chat").addEventListener("click", () => {
+      const chat = activeChat;
+      const index = chats.indexOf(chat);
+      chat.controller?.abort();
+      chat.tab.parentElement.remove();
+      chats.splice(index, 1);
+
+      const nextChat = chats[index] ?? chats[index - 1];
+      if (nextChat) {
+        selectChat(nextChat);
+      } else {
+        addChat(chat.modelId || defaultModel);
+      }
+      prompt.focus();
+    });
+
+    stop.addEventListener("click", () => {
+      stopReply(activeChat);
+      prompt.focus();
+    });
+
+    document.addEventListener("keydown", event => {
+      if (event.key === "Escape" && !event.isComposing && activeChat.controller) {
+        event.preventDefault();
+        stopReply(activeChat);
+      }
     });
 
     prompt.addEventListener("keydown", event => {
       if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.isComposing) {
         event.preventDefault();
-        form.requestSubmit(send);
+        if (!activeChat.controller) form.requestSubmit(send);
       }
     });
 
     form.addEventListener("submit", async event => {
       event.preventDefault();
-      if (sending) return;
+      const chat = activeChat;
+      if (chat.controller) return;
 
       const modelId = model.value.trim();
       const content = prompt.value.trim();
       if (!modelId || !content) {
-        error.textContent = "Enter a model ID and a message.";
+        chat.error = "Enter a model ID and a message.";
+        renderChat(chat);
         (!modelId ? model : prompt).focus();
         return;
       }
 
-      sending = true;
-      send.disabled = true;
-      newChat.disabled = true;
-      model.readOnly = true;
-      prompt.readOnly = true;
+      const controller = new AbortController();
+      chat.controller = controller;
+      chat.modelId = modelId;
+      chat.draft = "";
+      chat.error = "";
+      chat.state = "waiting";
+      if (chat.history.length === 0) chat.title = content.split(/\r?\n/, 1)[0].slice(0, 60);
       prompt.value = "";
-      prompt.placeholder = "Waiting for this reply to finish…";
-      error.textContent = "";
-      showConversation(true);
-      setStatus("waiting", "Waiting for reply");
 
       const user = { role: "user", content };
-      const userMessage = addMessage(user.role, user.content);
-      const assistant = addMessage("assistant");
+      const userMessage = addMessage(chat, user.role, user.content);
+      const assistant = addMessage(chat, "assistant");
+      renderChat(chat);
       scrollToLatest();
+      prompt.focus();
 
       try {
         const response = await fetch("/v1/chat/completions", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            "X-DuckInfer-Cancel-On-Disconnect": "1",
+          },
+          signal: controller.signal,
           body: JSON.stringify({
             model: modelId,
-            messages: [...history, user],
+            messages: [...chat.history, user],
             max_tokens: replyTokenBudget,
             stream: true,
           }),
         });
         const finishReason = await readReply(response, text => {
+          if (controller.signal.aborted) return;
+          const follow = chat === activeChat && isNearLatest();
           if (assistant.text.length === 0) {
             assistant.item.dataset.streaming = "";
-            setStatus("streaming", "Receiving reply");
+            chat.state = "streaming";
+            renderChat(chat);
           }
-          const follow = isNearLatest();
           assistant.text.appendData(text);
           if (follow) scrollToLatest();
         });
-        delete assistant.item.dataset.streaming;
-        history.push(user, { role: "assistant", content: assistant.text.data });
+        controller.signal.throwIfAborted();
+        chat.history.push(user, { role: "assistant", content: assistant.text.data });
         if (assistant.text.length === 0) assistant.text.data = "No text returned.";
-        if (finishReason === "length") {
-          setStatus("limited", "Token limit reached");
-        } else {
-          setStatus("complete", "Reply complete");
-        }
+        chat.state = finishReason === "length" ? "limited" : "complete";
       } catch (failure) {
-        userMessage.item.remove();
-        assistant.item.remove();
-        showConversation(history.length > 0);
-        prompt.value = content;
-        setStatus("error", "Request failed");
-        error.textContent = failure instanceof TypeError
-          ? "Connection to DuckInfer was interrupted. Send the message again to retry."
-          : failure.message;
+        if (controller.signal.aborted) {
+          chat.state = "stopped";
+          if (assistant.text.length > 0) {
+            chat.history.push(user, { role: "assistant", content: assistant.text.data });
+          } else {
+            discardTurn(chat, userMessage, assistant, content);
+          }
+        } else {
+          discardTurn(chat, userMessage, assistant, content);
+          chat.state = "error";
+          chat.error = failure instanceof TypeError
+            ? "Connection to DuckInfer was interrupted. Send the message again to retry."
+            : failure.message;
+        }
       } finally {
-        sending = false;
-        send.disabled = false;
-        newChat.disabled = false;
-        model.readOnly = false;
-        prompt.readOnly = false;
-        prompt.placeholder = draftPlaceholder;
-        prompt.focus();
+        delete assistant.item.dataset.streaming;
+        chat.controller = null;
+        renderChat(chat);
       }
     });
+
+    addChat(defaultModel);
   </script>
 </body>
 </html>

@@ -15,7 +15,8 @@ class EngineProcess {
 
     explicit EngineProcess(const std::optional<std::string> & model_source = std::nullopt,
                            model::DeviceSpec                  device       = {},
-                           bool                               log_kv_cache = false);
+                           bool                               log_kv_cache = false,
+                           bool                               verbose      = false);
     ~EngineProcess();
 
     const std::string & endpoint() const;

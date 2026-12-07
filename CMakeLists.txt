@@ -95,7 +95,6 @@ endif()
 add_library(duckinfer_kv_cache STATIC src/engine/kv_cache/kv_cache_manager.cpp)
 target_include_directories(duckinfer_kv_cache PUBLIC src)
 target_compile_features(duckinfer_kv_cache PUBLIC cxx_std_20)
-target_link_libraries(duckinfer_kv_cache PRIVATE nlohmann_json::nlohmann_json)
 
 add_library(duckinfer_sampling STATIC
     src/sampling/sampling_json.cpp
