@@ -165,7 +165,8 @@ DenseLayerTensors require_layer_tensors(const LlamaConfig & config, const Tensor
 }  // namespace
 
 LlamaConfig read_config(const Json & json) {
-    if (json.at("model_type") != LlamaConfig::MODEL_TYPE) {
+    const auto * model_type = json.at("model_type").get_ptr<const std::string *>();
+    if (model_type == nullptr || std::string_view(*model_type) != LlamaConfig::MODEL_TYPE) {
         throw std::invalid_argument("Expected a llama checkpoint config");
     }
 

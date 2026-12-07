@@ -31,6 +31,7 @@ using duckinfer::HttpStatus;
 using duckinfer::SamplingConfig;
 using duckinfer::protocol::EngineRequestId;
 using duckinfer::protocol::Generated;
+using duckinfer::protocol::GenerationFailure;
 using duckinfer::test::expect;
 using duckinfer::test::Json;
 using duckinfer::test::TemporaryDirectory;
@@ -101,6 +102,8 @@ void test_chat_completions(const std::filesystem::path & fixture) {
     expect(message.at("role") == "assistant" && message.at("content") == "Hi!", "Unexpected decoded reply");
     expect(payload.at("choices").at(0).at("finish_reason") == "length",
            "A full token budget did not finish with length");
+    const Json expected_usage{ { "prompt_tokens", 5 }, { "completion_tokens", 1 }, { "total_tokens", 6 } };
+    expect(payload.at("usage") == expected_usage, "Usage did not count the template tokens passed to generation");
     expect(Json::parse(reply_now(chat, TINY_REQUEST, generate).body).at("id") != payload.at("id"),
            "Completion IDs were reused");
 
@@ -163,9 +166,13 @@ void serve_gated_chat_stream(const std::filesystem::path & fixture) {
                 respond({ HttpStatus::Ok, Json{ { "status", status } }.dump() });
                 return;
             }
-            if (action == "finish") {
+            if (action == "finish" || action == "fail") {
                 expect(pending && !pending->cancelled->load(), "Expected a live gated generation request");
-                pending->finish(Generated{ EngineRequestId("gated"), { 4 }, false });
+                if (action == "fail") {
+                    pending->finish(GenerationFailure{ EngineRequestId("gated"), false, "Gated generation failed" });
+                } else {
+                    pending->finish(Generated{ EngineRequestId("gated"), { 4 }, false });
+                }
                 pending.reset();
                 respond({ HttpStatus::Ok, "{}" });
                 return;

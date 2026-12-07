@@ -154,7 +154,8 @@ DenseLayerTensors require_layer_tensors(const Qwen2Config & config, const Tensor
 }  // namespace
 
 Qwen2Config read_config(const Json & json) {
-    if (json.at("model_type") != Qwen2Config::MODEL_TYPE) {
+    const auto * model_type = json.at("model_type").get_ptr<const std::string *>();
+    if (model_type == nullptr || std::string_view(*model_type) != Qwen2Config::MODEL_TYPE) {
         throw std::invalid_argument("Expected a qwen2 checkpoint config");
     }
     const auto  vocab_size = read_positive_dimension(json, "vocab_size");

@@ -22,6 +22,8 @@ The arrows show the intended dependencies within each process. Scheduling and mo
 
 For `stream: true`, the gateway detokenizes each update with the request’s decoder state, which buffers partial UTF-8 characters. It sends `text/event-stream` on the original HTTP connection. Each completion chunk uses the same completion ID and creation time. A connection close releases the HTTP stream state and stops the worker from waiting for further updates. The engine can detect the lost peer at its next send. [HTTP streaming issue #65](https://github.com/ducnguyen67201/DuckInfer/issues/65)
 
+The gateway computes usage from the size of the encoded prompt and the generated token IDs in the final engine reply. JSON replies always include these totals on success. Streams send them when the client requests `stream_options.include_usage`. [Request options and usage fields](/README.md#http-chat-completions)
+
 The engine owns the prepared decoder for the server’s lifetime. Each HTTP request gets its own token position and working KV buffers. The gateway loads the model’s tokenizer and template once at startup. Verified with the pinned Qwen2 checkpoint on Apple silicon.
 
 ## Engine process

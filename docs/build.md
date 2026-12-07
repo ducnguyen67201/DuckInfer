@@ -2,7 +2,9 @@
 
 ## Build on Windows
 
-Use a Visual Studio developer PowerShell with MSVC, CMake, and vcpkg. Install [Rust and Cargo](https://rustup.rs/) with the MSVC toolchain for the same architecture as your C++ build. Set `VCPKG_ROOT` to your vcpkg checkout and run these commands from the DuckInfer repository root. [Microsoft's vcpkg setup guide](https://learn.microsoft.com/en-us/vcpkg/get_started/get-started)
+Install MSVC and the Windows SDK through Visual Studio or the standalone Microsoft C++ Build Tools. Open an x64 Developer PowerShell with CMake and vcpkg available. Install [Rust and Cargo](https://rustup.rs/) with the MSVC toolchain for the same architecture as your C++ build. Set `VCPKG_ROOT` to your vcpkg checkout and run these commands from the DuckInfer repository root. [Microsoft's command-line build tools guide](https://learn.microsoft.com/en-us/cpp/build/building-on-the-command-line?view=msvc-170) · [Microsoft's vcpkg setup guide](https://learn.microsoft.com/en-us/vcpkg/get_started/get-started)
+
+The Windows examples use the Visual Studio 2022 generator. For Visual Studio 2026 or its Build Tools, use `-G "Visual Studio 18 2026"` with CMake 4.2 or newer. [CMake generator documentation](https://cmake.org/cmake/help/v4.2/generator/Visual%20Studio%2018%202026.html)
 
 ```powershell
 & "$env:VCPKG_ROOT/vcpkg.exe" install --triplet x64-windows boost-beast cppzmq curl libuv nlohmann-json
@@ -17,7 +19,7 @@ For faster CPU prefill, optionally install OpenBLAS with the same vcpkg triplet 
 & "$env:VCPKG_ROOT/vcpkg.exe" install --triplet x64-windows openblas
 ```
 
-The Windows CI job checks that CMake selected OpenBLAS and runs the native prefill and cached decode fixture. The Windows x64 projection passed a cross-build and link check. Native Windows execution still needs verification.
+The Windows CI job uses the Visual Studio 2026 toolchain on the `windows-2025` runner. It checks that CMake selected OpenBLAS and runs the native prefill and cached decode fixture. The Windows x64 projection passed a cross-build and link check. Full-checkpoint Windows verification is tracked in [#41](https://github.com/ducnguyen67201/DuckInfer/issues/41).
 
 ## Build with CUDA
 
