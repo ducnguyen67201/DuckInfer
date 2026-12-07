@@ -3,6 +3,7 @@
 #include "engine/model_runner.hpp"
 #include "model/checkpoint.hpp"
 #include "model/decoder_model.hpp"
+#include "model/device.hpp"
 #include "model/family_config.hpp"
 #include "model/llama/llama_config.hpp"
 #include "model/llama/llama_model.hpp"
@@ -22,6 +23,7 @@
 #include <filesystem>
 #include <initializer_list>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <span>
 #include <stdexcept>
@@ -229,6 +231,47 @@ void test_backend_embedding_without_cpu_decoder() {
     }
 }
 
+void test_decoder_construction(Family family) {
+    namespace model = duckinfer::model;
+    const duckinfer::test::TemporaryDirectory directory;
+    write_checkpoint(directory.path(), family);
+
+    auto       checkpoint = std::make_unique<model::Checkpoint>(directory.path());
+    const auto cpu_runner = duckinfer::ModelRunner::for_generation(std::make_unique<EmbeddingBackend>(), *checkpoint,
+                                                                   { .kind = model::DeviceKind::Cpu });
+    const duckinfer::ModelRunner auto_runner(*checkpoint, { .kind = model::DeviceKind::Auto });
+    checkpoint.reset();
+
+    constexpr std::array<std::uint32_t, 2> PROMPT{ 0, 0 };
+    // The tied Qwen2 head picks 0. Llama's separate head gives token 2 twice the score.
+    const std::uint32_t                    expected_token = family == Family::Qwen2 ? 0 : 2;
+    expect(cpu_runner.has_embedding_weights(), "The CPU generation runner did not prepare its backend embedding");
+    expect(cpu_runner.generate(PROMPT, 1) == std::vector{ expected_token },
+           "The CPU generation runner used the wrong decoder weights");
+    expect(auto_runner.generate(PROMPT, 1) == std::vector{ expected_token },
+           "The automatically selected decoder used the wrong decoder weights");
+}
+
+void test_explicit_unavailable_cuda() {
+    namespace model = duckinfer::model;
+    const duckinfer::test::TemporaryDirectory directory;
+    write_checkpoint(directory.path(), Family::Qwen2);
+    const model::Checkpoint checkpoint(directory.path());
+
+    constexpr model::DeviceSpec UNAVAILABLE_CUDA{
+        .kind  = model::DeviceKind::Cuda,
+        .index = std::numeric_limits<std::uint32_t>::max(),
+    };
+    try {
+        const duckinfer::ModelRunner runner(checkpoint, UNAVAILABLE_CUDA);
+    } catch (const std::runtime_error & error) {
+        expect(std::string_view(error.what()).starts_with("Device 'cuda:4294967295' is unavailable for inference"),
+               "The constructor did not report the unavailable CUDA device");
+        return;
+    }
+    throw std::runtime_error("The constructor accepted an unavailable CUDA device");
+}
+
 void test_runner_generation(Family family) {
     const duckinfer::test::TemporaryDirectory directory;
     write_checkpoint(directory.path(), family);
@@ -270,6 +313,12 @@ int main(int argc, char ** argv) {
         const std::span arguments(argv, static_cast<std::size_t>(argc));
         if (arguments.size() == 3 && std::string_view(arguments[1]) == "--write-chat-fixture") {
             write_checkpoint(std::filesystem::path(arguments[2]), Family::Qwen2);
+            return EXIT_SUCCESS;
+        }
+        if (arguments.size() == 2 && std::string_view(arguments[1]) == "--test-construction") {
+            test_decoder_construction(Family::Qwen2);
+            test_decoder_construction(Family::Llama);
+            test_explicit_unavailable_cuda();
             return EXIT_SUCCESS;
         }
         test_prefill_and_decode(Family::Qwen2);

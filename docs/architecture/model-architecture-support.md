@@ -8,7 +8,7 @@
 
 ## Decision
 
-DuckInfer loads original Hugging Face checkpoints into its native C++ runtime. The registry uses the config’s `model_type` to select a family parser. The parsed config gives the decoder its layer count, dimensions, and supported options. Family code binds named SafeTensors weights and defines the order of normalization, attention, residuals, and feed-forward operations.
+DuckInfer loads original Hugging Face checkpoints into its native C++ runtime. The registry uses the config’s `model_type` to select a family parser. The parsed config gives the decoder its layer count, dimensions, and supported options. Family code binds named SafeTensors weights and selects the layer implementation that matches the architecture.
 
 Duc asked to record this design in Codex on December 5, 2026. The agreed scope covers native checkpoint construction, architecture dispatch, decoder and request ownership, and the first compatibility cases. The first local implementation adds typed Qwen2 dispatch, CPU compatibility checks before weight loading, and greedy CPU generation. [Nonstreaming HTTP chat](/docs/architecture/cpp-module-design.md#http-chat-generation) uses the same runner as the CLI. Native execution is tracked in [#14](https://github.com/ducnguyen67201/DuckInfer/issues/14), with WebSocket token streaming in [#5](https://github.com/ducnguyen67201/DuckInfer/issues/5) and [#15](https://github.com/ducnguyen67201/DuckInfer/issues/15).
 
@@ -20,10 +20,11 @@ A universal block with switches for every architecture would accumulate interact
 
 | Stage | Owner | Contract |
 | --- | --- | --- |
+| Read the device selection | Execution caller | The CLI defaults to `--device auto`. Check explicit device availability before loading the checkpoint. |
 | Resolve the source | Checkpoint loader | Accept a local directory or Hugging Face model ID. Use one selected revision for config and weights. Reuse the cached revision. |
-| Parse and check the config | Checkpoint catalog and execution caller | Resolve `model_type` into typed family config. Before a remote weight request or local weight open, run the caller’s optional backend capability check. Checkpoint inspection uses family schema validation alone. |
+| Parse and check the config | Checkpoint catalog and execution caller | Resolve `model_type` into typed family config. Resolve a compatible inference device before opening or downloading weights. Checkpoint inspection uses family schema validation alone. |
 | Read and validate weights | Checkpoint loader and family handler | Verify required tensor names, shapes, and dtypes from file metadata. Apply the family’s tensor naming, bias, and tied-weight rules. Publish a downloaded snapshot after validation. The first CPU milestones use a single `model.safetensors` file. |
-| Build the decoder | CPU execution target | Select the constructor once. Bind embeddings, the configured number of blocks, final normalization, and output projection. Own the prepared weights or hold their backing storage for the decoder’s lifetime. |
+| Build the decoder | Decoder factory | Select the implementation for the requested device and checkpoint family. Bind embeddings, the configured number of blocks, final normalization, and output projection. Own the prepared weights or hold their backing storage for the decoder’s lifetime. |
 | Run a request | `ModelRunner` and `DecoderRequest` | Share immutable prepared weights. Each request owns its token position and per-layer KV cache. Prefill consumes the prompt and returns the last position’s logits. Decode appends tokens to that request’s cache. |
 
 The config check applies to the revision actually used, including a winning revision selected during concurrent cache publication. Report an unknown family, an unsupported backend option, and an invalid tensor or weight format as distinct errors. Treat Hub config and weight files as data and select execution code from the compiled catalog. [Checkpoint registry](/model-catalog/model_registry.cpp) · [Download and cache implementation](/src/model/hugging_face_checkpoint.cpp)
@@ -64,6 +65,48 @@ The CPU factory visits the typed config and calls the matching overload. The con
 
 To add a family, register its parser and tensor validator under its `model_type`, add its config to `FamilyConfig`, and add a CPU preflight and factory overload. The decoder and request implement the family’s forward pass and cache behavior. A new checkpoint within a supported family uses the same path when its options and tensor format match.
 
+### Decoder execution
+
+![The startup factory selects a decoder by model family and device. ModelRunner creates one DecoderRequest per generation, and the request owns its KV cache. CPU and CUDA use the shared dense layer order and their own projection kernels. The Qwen2 and Llama adapters supply the same dense input types to the shared CUDA constructor.](/docs/architecture/decoder-execution-class-diagram.svg)
+
+[Editable decoder execution diagram](/docs/architecture/decoder-execution-class-diagram.json)
+
+#### Decoder device selection
+
+Duc approved device selection in Codex on December 6, 2026. The approved scope covers selecting the decoder at startup by device and checkpoint family, keeping the existing model and request interfaces, and preparing for device-resident weights and per-request KV caches on CUDA and Metal. [Device-selection issue #44](https://github.com/ducnguyen67201/DuckInfer/issues/44)
+
+In the December 6, 2026 Codex discussion, Duc approved automatic device selection with GPU preference and CPU fallback. `serve` and `generate-tokens` default to `--device auto`. As soon as the checkpoint config is available, `resolve_decoder_device(config, requested)` chooses `cuda:0` when CUDA is built in, an NVIDIA device is visible, and its decoder supports the checkpoint. Otherwise the resolver validates the CPU path and selects it. An explicit device requires both an available backend and a supported checkpoint. The engine prints the resolved device after preparing the model. [Device resolution](/src/engine/model_runner.cpp) · [CUDA build instructions](/docs/build.md#build-with-cuda)
+
+The CPU decoder selects its projection kernel inside `cpu::project()`. On macOS the separate tensor upload path can prepare a Metal embedding buffer during startup while the selected CPU decoder handles generation. [Model runner](/src/engine/model_runner.cpp) · [Tensor storage](/docs/architecture/cpp-module-design.md#tensor-storage)
+
+#### Shared dense decoder layer
+
+Duc approved the shared dense decoder layer in Codex on December 6, 2026. The approved scope covers the common forward order and coarse CPU and CUDA operations. Qwen2 and Llama keep their family config and weight bindings. At approval, CPU ran both families and the CUDA path was specific to Qwen2.
+
+**Status** · Implemented in the working tree. `forward_dense_layer(input, operations)` applies the same six steps to each backend. Each backend manages its own weights, activations, kernels, and per-request KV cache. The operation boundaries allow each backend to fuse its kernels where appropriate. This keeps the layer order in one place while preserving device-local data. [Shared layer implementation](/src/model/dense_layer.hpp) · [CPU layer](/src/model/cpu/dense_layer.cpp) · [CUDA decoder](/src/model/cuda/cuda_dense_decoder_model.cpp)
+
+**Verification** · During the refactor, all 16 runnable CTest tests passed on macOS and on Ubuntu 24.04 ARM64 with CUDA 12.8 enabled. The pinned Qwen2 checkpoint reproduced the CPU token IDs `[271, 40, 1079]` on macOS. NVIDIA GPU parity remains pending. [Qwen2 CPU baseline](/docs/architecture/model-architecture-support.md#qwen2-cpu-baseline)
+
+#### CPU prefill projections
+
+Duc approved CPU prefill projections in Codex on December 5, 2026. The approved scope covers choosing the linear kernel inside the shared CPU projection for a single request.
+
+**Status** · Implemented. Verified on Apple silicon with Accelerate enabled and disabled, and in an Ubuntu 24.04 ARM64 container with OpenBLAS enabled and disabled. The Windows x64 OpenBLAS projection passed a cross-build and link check. The native Windows CI job is ready to run the decoder fixture.
+
+The CPU decoder passes the prompt rows to each layer during prefill and one token row during each decode step. The shared projection uses a single FP32 `cblas_sgemm` call when there are multiple rows and the dimensions fit BLAS. CMake enables that path with Apple Accelerate on macOS or OpenBLAS on Linux and Windows when it finds the corresponding library. Each output row receives the optional bias. Single-row calls, dimensions outside the BLAS path, and builds without either library use portable dot products. The decoder request owns the per-layer KV cache and token position. [Projection implementation](/src/model/cpu/cpu_ops.cpp)
+
+#### CUDA prefill and decode
+
+The optional CUDA decoder for compatible Qwen2 and Llama checkpoints uploads weights once and allocates a GPU KV cache for each request. During prefill it passes the prompt rows through the shared dense layer. cuBLAS handles the linear projections. CUDA kernels handle embedding, RMSNorm, RoPE, causal grouped-query attention, SwiGLU, and residuals. Each subsequent decode step appends one token’s keys and values and attends over the valid cache prefix. Each forward pass copies input token IDs to the GPU and returns only the last row’s logits to the host sampler. [CUDA decoder](/src/model/cuda/cuda_dense_decoder_model.cpp) · [Build with CUDA](/docs/build.md#build-with-cuda)
+
+The CUDA decoder uses FP32 throughout. The shared decoder compiled and linked on Ubuntu 24.04 ARM64 with CUDA 12.8. Small Qwen2 and Llama fixtures verified tensor binding, CPU fallback, and the error when CUDA was explicitly requested on a host without an NVIDIA GPU. NVIDIA runtime verification will compare prefill, cached decode, chunked prefill, and independent request state with CPU for both families. Performance measurements are pending.
+
+##### Shared CUDA decoder construction
+
+Duc approved shared CUDA decoder construction in Codex on December 6, 2026. The approved scope covers moving `DenseDecoderConfig` and `DenseModelTensors` out of the CPU namespace, binding checkpoint tensors in the family adapters, and constructing one CUDA decoder from those shared inputs. The dense decoder covers RMSNorm, standard RoPE, and SwiGLU. Tensor bindings can include Q/K/V biases for Qwen2 or leave them empty for Llama.
+
+**Status** · Implemented in the working tree. The factory selects the family adapter to check config options and bind named weights. It passes the shared config, bound tensor views, and device ordinal to `CudaDenseDecoderModel`. The CUDA backend checks its own device availability and dense execution limits. A compatible new family can supply the same inputs through its adapter and qualify for CUDA after prefill and cached decode verification. A family with different block operations can use a separate decoder and reuse applicable CUDA kernels. [Shared decoder inputs](/src/model/dense_decoder_config.hpp) · [CUDA constructor](/src/model/cuda/cuda_dense_decoder_model.hpp)
+
 ## Milestones and verification
 
 | Work | What it verifies |
@@ -83,9 +126,7 @@ CPU remains the reference for backend parity. The first Windows target is native
 
 **Metal on Apple silicon.** Extend the existing tensor upload path to run one complete prefill and two cached decode steps on the GPU. Place the weights and request KV state on the device. Check greedy IDs and logits against the CPU reference for the pinned Qwen2 checkpoint. Record the device, dtype, and parity tolerance. [Metal tensor upload #12](https://github.com/ducnguyen67201/DuckInfer/issues/12)
 
-**CUDA on NVIDIA GPUs.** Add the optional tensor upload backend on Linux and verify that same upload path on native Windows. Follow with device-resident prefill and cached decode on Linux, then run the equivalent generation check on native Windows. Record GPU, driver, toolkit, and dtype for each verified setup. [CUDA upload #25](https://github.com/ducnguyen67201/DuckInfer/issues/25) · [Windows CUDA upload #26](https://github.com/ducnguyen67201/DuckInfer/issues/26)
-
-Metal and CUDA are future full-inference backends. They can reuse the checkpoint validation and `DecoderModel` request contract, with backend-specific kernels, prepared weights, and request cache storage. Build the CPU path without requiring a GPU SDK.
+**CUDA on NVIDIA GPUs.** Compare the pinned Qwen2 and TinyLlama checkpoints with the CPU reference on Linux and Windows. Record GPU, driver, toolkit, dtype, and logits tolerance. [CUDA upload #25](https://github.com/ducnguyen67201/DuckInfer/issues/25) · [Windows CUDA upload #26](https://github.com/ducnguyen67201/DuckInfer/issues/26)
 
 ## Qwen2 CPU baseline
 
@@ -94,7 +135,7 @@ The first CPU decoder supports full attention, standard RoPE, default head width
 On Apple silicon, `generate-tokens` was verified with the [original BF16 checkpoint at revision `7ae5576`](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct/tree/7ae557604adf67be50417f59c2c2f167def9a775). With prompt `[9707]`, CPU FP32 eager execution in Transformers 4.57.3 and PyTorch 2.14.0 matched DuckInfer’s `[271, 40, 1079]` for prefill and two cached steps. The largest absolute difference across the logits at those steps was below `7.5e-4`.
 
 ```sh
-./build/duckinfer generate-tokens --model Qwen/Qwen2.5-0.5B-Instruct 3 9707 --temperature 0 --repetition-penalty 1
+./build/duckinfer generate-tokens --model Qwen/Qwen2.5-0.5B-Instruct 3 9707 --device cpu --temperature 0 --repetition-penalty 1
 ctest --test-dir build --output-on-failure -R 'native_cpu_decoder|hugging_face_checkpoint'
 ```
 
@@ -103,7 +144,7 @@ ctest --test-dir build --output-on-failure -R 'native_cpu_decoder|hugging_face_c
 On Apple silicon, the [pinned TinyLlama checkpoint at revision `fe8a4ea`](https://huggingface.co/TinyLlama/TinyLlama-1.1B-Chat-v1.0/tree/fe8a4ea1ffedaf415f4da2f062534de366a451e6) inspected as 22 blocks and 201 tensors, with a separate output head. CPU FP32 eager execution in Transformers 4.57.3 and PyTorch 2.14.0 matched DuckInfer’s `[29991, 13, 13]` across prefill and two cached decode steps. The largest absolute difference across all logits was below `1.2e-4`. The initial Llama CPU path supports bias-free dense blocks and standard, unscaled RoPE.
 
 ```sh
-./build/duckinfer generate-tokens --model TinyLlama/TinyLlama-1.1B-Chat-v1.0 3 1 15043 3186
+./build/duckinfer generate-tokens --model TinyLlama/TinyLlama-1.1B-Chat-v1.0 3 1 15043 3186 --device cpu
 ```
 
 For a pinned local run, pass the downloaded snapshot directory with `--model`. The normal model-ID path reuses the pinned revision in DuckInfer’s cache.

@@ -30,7 +30,9 @@ On Ubuntu 24.04, install the development packages.
 sudo apt-get install cppzmq-dev libboost-dev libcurl4-openssl-dev libuv1-dev nlohmann-json3-dev pkg-config
 ```
 
-For Windows, see the [Windows build instructions](/docs/build.md).
+For faster CPU prefill on Ubuntu, optionally install `libopenblas-dev` before configuring CMake.
+
+For Windows dependencies and optional CUDA builds, see the [platform build instructions](/docs/build.md).
 
 ```sh
 cmake -S . -B build
@@ -53,15 +55,15 @@ Wait for `Gateway ready`. In Postman, open a WebSocket connection to `ws://127.0
 
 The current build sends the fixed text `DuckInfer engine reply` in a `delta` message, followed by `finished`. Both carry `request-1`. Press Ctrl+C to stop DuckInfer.
 
-Pass a model ID to load a native CPU decoder for HTTP chat.
+Pass a model ID to load a native decoder for HTTP chat.
 
 ```sh
 ./build/duckinfer serve --model Qwen/Qwen2.5-0.5B-Instruct
 ```
 
-DuckInfer reuses the checkpoint cache and loads the model in the engine before the gateway accepts requests. On macOS, startup also prepares the embedding tensor in Metal memory and prints `Metal tensor ready` with the engine PID. The CPU decoder runs HTTP chat requests.
+DuckInfer reuses the checkpoint cache and loads the model in the engine before the gateway accepts requests. On macOS, startup also prepares the embedding tensor in Metal memory and prints `Metal tensor ready` with the engine PID.
 
-Place `--model` and `--port` before or after `serve`, in either order. Run `./build/duckinfer --help` for option descriptions and the default port.
+The default `--device auto` selects `cuda:0` when the build includes CUDA, an NVIDIA GPU is visible, and the Qwen2 or Llama checkpoint supports the CUDA decoder. Otherwise it selects CPU. Startup prints the resolved device. Set `--device cpu` or `--device cuda:0` to choose explicitly. Place `--model`, `--device`, and `--port` before or after `serve`. [CUDA compatibility and build instructions](/docs/build.md#build-with-cuda)
 
 ### Browser chat
 
@@ -110,10 +112,10 @@ The first run fetches the config and single SafeTensors weights file from Huggin
 ### Generate tokens on CPU
 
 ```sh
-./build/duckinfer generate-tokens --model Qwen/Qwen2.5-0.5B-Instruct 3 9707 --temperature 0 --repetition-penalty 1
+./build/duckinfer generate-tokens --model Qwen/Qwen2.5-0.5B-Instruct 3 9707 --device cpu --temperature 0 --repetition-penalty 1
 ```
 
-Pass a model ID or local checkpoint directory with `--model`, followed by the maximum number of new tokens and the prompt token IDs. The positional form `generate-tokens <model> <max-new-tokens> <token-id> ...` is also supported.
+Pass a model ID or local checkpoint directory with `--model`, followed by the maximum number of new tokens and the prompt token IDs. `generate-tokens` uses the same automatic device selection as `serve` when you omit `--device`. The positional form `generate-tokens <model> <max-new-tokens> <token-id> ...` is also supported.
 
 The example prints `{"token_ids":[271,40,1079]}` for the pinned Qwen2.5-0.5B-Instruct checkpoint. CPU generation was verified on Apple silicon for [Qwen2](/docs/architecture/model-architecture-support.md#qwen2-cpu-baseline) and [TinyLlama](/docs/architecture/model-architecture-support.md#tinyllama-cpu-verification).
 

@@ -1,5 +1,6 @@
 #include "model/qwen2/qwen2_checkpoint.hpp"
 
+#include "model/dense_decoder_config.hpp"
 #include "model/qwen2/qwen2_config.hpp"
 #include "model/safetensors.hpp"
 
@@ -128,7 +129,7 @@ TensorIndex index_tensors(std::span<const TensorView> weights) {
     return tensors;
 }
 
-LayerTensors require_layer_tensors(const Qwen2Config & config, const TensorIndex & tensors, std::size_t index) {
+DenseLayerTensors require_layer_tensors(const Qwen2Config & config, const TensorIndex & tensors, std::size_t index) {
     const auto        hidden       = config.hidden_size;
     const auto        intermediate = config.intermediate_size;
     const auto        kv_width     = hidden / config.num_attention_heads * config.num_key_value_heads;
@@ -138,15 +139,15 @@ LayerTensors require_layer_tensors(const Qwen2Config & config, const TensorIndex
         .input_norm          = require_tensor(tensors, prefix + "input_layernorm.weight", { hidden }),
         .post_attention_norm = require_tensor(tensors, prefix + "post_attention_layernorm.weight", { hidden }),
         .query_weight        = require_tensor(tensors, prefix + "self_attn.q_proj.weight", { hidden, hidden }),
-        .query_bias          = require_tensor(tensors, prefix + "self_attn.q_proj.bias", { hidden }),
         .key_weight          = require_tensor(tensors, prefix + "self_attn.k_proj.weight", { kv_width, hidden }),
-        .key_bias            = require_tensor(tensors, prefix + "self_attn.k_proj.bias", { kv_width }),
         .value_weight        = require_tensor(tensors, prefix + "self_attn.v_proj.weight", { kv_width, hidden }),
-        .value_bias          = require_tensor(tensors, prefix + "self_attn.v_proj.bias", { kv_width }),
         .attention_output    = require_tensor(tensors, prefix + "self_attn.o_proj.weight", { hidden, hidden }),
         .mlp_gate            = require_tensor(tensors, prefix + "mlp.gate_proj.weight", { intermediate, hidden }),
         .mlp_up              = require_tensor(tensors, prefix + "mlp.up_proj.weight", { intermediate, hidden }),
         .mlp_down            = require_tensor(tensors, prefix + "mlp.down_proj.weight", { hidden, intermediate }),
+        .query_bias          = &require_tensor(tensors, prefix + "self_attn.q_proj.bias", { hidden }),
+        .key_bias            = &require_tensor(tensors, prefix + "self_attn.k_proj.bias", { kv_width }),
+        .value_bias          = &require_tensor(tensors, prefix + "self_attn.v_proj.bias", { kv_width }),
     };
 }
 
@@ -190,17 +191,17 @@ Qwen2Config read_config(const Json & json) {
     return config;
 }
 
-ModelTensors bind_model_tensors(const Qwen2Config & config, std::span<const TensorView> weights) {
+DenseModelTensors bind_model_tensors(const Qwen2Config & config, std::span<const TensorView> weights) {
     const std::size_t shared_tensors = config.tie_word_embeddings ? 2 : 3;
     if (config.num_hidden_layers > weights.size() / TENSORS_PER_LAYER ||
         weights.size() - (config.num_hidden_layers * TENSORS_PER_LAYER) != shared_tensors) {
         throw std::runtime_error("Checkpoint tensor count does not match config.json");
     }
 
-    const auto   tensors   = index_tensors(weights);
-    const auto   hidden    = config.hidden_size;
-    const auto & embedding = require_tensor(tensors, "model.embed_tokens.weight", { config.vocab_size, hidden });
-    ModelTensors bound{
+    const auto        tensors   = index_tensors(weights);
+    const auto        hidden    = config.hidden_size;
+    const auto &      embedding = require_tensor(tensors, "model.embed_tokens.weight", { config.vocab_size, hidden });
+    DenseModelTensors bound{
         .token_embedding = embedding,
         .output_norm     = require_tensor(tensors, "model.norm.weight", { hidden }),
         .output_head     = config.tie_word_embeddings ?

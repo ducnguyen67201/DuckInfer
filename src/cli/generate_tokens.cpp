@@ -3,6 +3,7 @@
 #include "arguments.hpp"
 #include "checkpoint_source.hpp"
 #include "engine/model_runner.hpp"
+#include "model/device.hpp"
 #include "sampling/sampling_config.hpp"
 
 #include <algorithm>
@@ -49,73 +50,86 @@ double read_real(std::string_view text, const char * diagnostic) {
     return value;
 }
 
-struct SamplingOption {
+struct GenerationOptions {
+    SamplingConfig    sampling;
+    model::DeviceSpec device{ .kind = model::DeviceKind::Auto };
+};
+
+struct GenerationOption {
     std::string_view name;
-    void (*apply)(SamplingConfig & sampling, std::string_view value);
+    void (*apply)(GenerationOptions & options, std::string_view value);
 };
 
-constexpr std::array SAMPLING_OPTIONS{
-    SamplingOption{
+constexpr std::array GENERATION_OPTIONS{
+    GenerationOption{
+        DEVICE_OPTION,
+        [](GenerationOptions & options, std::string_view value) {
+            options.device = parse_device(value);
+        },
+    },
+    GenerationOption{
         "--temperature",
-        [](SamplingConfig & sampling, std::string_view value) {
-            sampling.temperature = read_real(value, "--temperature expects a finite number");
+        [](GenerationOptions & options, std::string_view value) {
+            options.sampling.temperature = read_real(value, "--temperature expects a finite number");
         },
     },
-    SamplingOption{
+    GenerationOption{
         "--top-k",
-        [](SamplingConfig & sampling, std::string_view value) {
-            sampling.top_k = read_unsigned<std::uint32_t>(value, "--top-k expects an integer from 0 to 4294967295");
+        [](GenerationOptions & options, std::string_view value) {
+            options.sampling.top_k =
+                read_unsigned<std::uint32_t>(value, "--top-k expects an integer from 0 to 4294967295");
         },
     },
-    SamplingOption{
+    GenerationOption{
         "--min-p",
-        [](SamplingConfig & sampling, std::string_view value) {
-            sampling.min_p = read_real(value, "--min-p expects a finite number");
+        [](GenerationOptions & options, std::string_view value) {
+            options.sampling.min_p = read_real(value, "--min-p expects a finite number");
         },
     },
-    SamplingOption{
+    GenerationOption{
         "--top-p",
-        [](SamplingConfig & sampling, std::string_view value) {
-            sampling.top_p = read_real(value, "--top-p expects a finite number");
+        [](GenerationOptions & options, std::string_view value) {
+            options.sampling.top_p = read_real(value, "--top-p expects a finite number");
         },
     },
-    SamplingOption{
+    GenerationOption{
         "--repetition-penalty",
-        [](SamplingConfig & sampling, std::string_view value) {
-            sampling.repetition_penalty = read_real(value, "--repetition-penalty expects a finite positive number");
+        [](GenerationOptions & options, std::string_view value) {
+            options.sampling.repetition_penalty =
+                read_real(value, "--repetition-penalty expects a finite positive number");
         },
     },
-    SamplingOption{
+    GenerationOption{
         "--seed",
-        [](SamplingConfig & sampling, std::string_view value) {
-            sampling.seed = read_unsigned<std::uint64_t>(value, "--seed expects an unsigned 64-bit integer");
+        [](GenerationOptions & options, std::string_view value) {
+            options.sampling.seed = read_unsigned<std::uint64_t>(value, "--seed expects an unsigned 64-bit integer");
         },
     },
 };
 
-SamplingConfig parse_sampling_options(std::span<const char * const> arguments) {
-    SamplingConfig                            sampling;
-    std::array<bool, SAMPLING_OPTIONS.size()> seen{};
+GenerationOptions parse_generation_options(std::span<const char * const> arguments) {
+    GenerationOptions                           options{};
+    std::array<bool, GENERATION_OPTIONS.size()> seen{};
     while (!arguments.empty()) {
-        const std::string_view                           name{ arguments.front() };
-        const decltype(SAMPLING_OPTIONS)::const_iterator option =
-            std::ranges::find(SAMPLING_OPTIONS, name, &SamplingOption::name);
-        if (option == SAMPLING_OPTIONS.end()) {
-            throw std::invalid_argument("Unknown sampling option '" + std::string(name) + "'");
+        const std::string_view                             name{ arguments.front() };
+        const decltype(GENERATION_OPTIONS)::const_iterator option =
+            std::ranges::find(GENERATION_OPTIONS, name, &GenerationOption::name);
+        if (option == GENERATION_OPTIONS.end()) {
+            throw std::invalid_argument("Unknown generate-tokens option '" + std::string(name) + "'");
         }
-        const auto index = static_cast<std::size_t>(option - SAMPLING_OPTIONS.begin());
+        const auto index = static_cast<std::size_t>(option - GENERATION_OPTIONS.begin());
         if (seen[index]) {
             throw std::invalid_argument("Specify " + std::string(name) + " only once");
         }
         if (arguments.size() < 2 || !is_option_value(arguments[1])) {
             throw std::invalid_argument(std::string(name) + " expects a value");
         }
-        option->apply(sampling, arguments[1]);
+        option->apply(options, arguments[1]);
         seen[index] = true;
         arguments   = arguments.subspan(2);
     }
-    validate_sampling_config(sampling);
-    return sampling;
+    validate_sampling_config(options.sampling);
+    return options;
 }
 
 }  // namespace
@@ -151,15 +165,20 @@ bool generate_tokens(std::span<const char * const> arguments, std::ostream & out
         remaining = remaining.subspan(1);
     }
     if (prompt.empty()) {
-        throw std::invalid_argument("generate-tokens needs at least one token ID before sampling options");
+        throw std::invalid_argument("generate-tokens needs at least one token ID before options");
     }
-    const auto sampling = parse_sampling_options(remaining);
+    const auto options = parse_generation_options(remaining);
 
-    auto checkpoint = load_generation_checkpoint(std::filesystem::path{ arguments[0] }, require_cpu_support);
-    const ModelRunner runner(*checkpoint);
+    require_decoder_device(options.device);
+    auto       selected_device = options.device;
+    const auto check_config    = [&](const model::FamilyConfig & config) {
+        selected_device = resolve_decoder_device(config, options.device);
+    };
+    auto              checkpoint = load_generation_checkpoint(std::filesystem::path{ arguments[0] }, check_config);
+    const ModelRunner runner(*checkpoint, selected_device);
     checkpoint.reset();
     const auto result = nlohmann::json::object({
-        { "token_ids", runner.generate(prompt, token_budget, sampling) },
+        { "token_ids", runner.generate(prompt, token_budget, options.sampling) },
     });
     out << result.dump() << '\n';
     return true;

@@ -4,6 +4,7 @@
 #include "backend/execution_backend.hpp"
 #include "model/checkpoint.hpp"
 #include "model/decoder_model.hpp"
+#include "model/device.hpp"
 #include "sampling/sampling_config.hpp"
 
 #include <cstddef>
@@ -16,7 +17,9 @@
 
 namespace duckinfer {
 
-void require_cpu_support(const model::FamilyConfig & config);
+void              require_cpu_support(const model::FamilyConfig & config);
+void              require_decoder_device(model::DeviceSpec device);
+model::DeviceSpec resolve_decoder_device(const model::FamilyConfig & config, model::DeviceSpec requested);
 
 class ModelRunner {
   public:
@@ -24,10 +27,11 @@ class ModelRunner {
     using TokenHandler = std::function<bool(std::uint32_t)>;
 
     ModelRunner(std::unique_ptr<ExecutionBackend> backend, const model::Checkpoint & checkpoint);
-    explicit ModelRunner(const model::Checkpoint & checkpoint);
+    explicit ModelRunner(const model::Checkpoint & checkpoint, model::DeviceSpec device = {});
 
-    static ModelRunner for_cpu_generation(std::unique_ptr<ExecutionBackend> embedding_backend,
-                                          const model::Checkpoint &         checkpoint);
+    static ModelRunner for_generation(std::unique_ptr<ExecutionBackend> embedding_backend,
+                                      const model::Checkpoint &         checkpoint,
+                                      model::DeviceSpec                 device = {});
 
     std::unique_ptr<model::DecoderRequest> start_request() const;
     std::vector<std::uint32_t>             generate(std::span<const std::uint32_t> prompt,

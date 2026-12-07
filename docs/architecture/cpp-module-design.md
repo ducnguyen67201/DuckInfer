@@ -26,7 +26,7 @@ The engine owns the prepared decoder for the server’s lifetime. Each HTTP requ
 
 ## Engine process
 
-`Engine` owns the `EngineEndpoint`, which binds a ZMQ ROUTER socket. The ZMQ routing identity selects the destination connection. The request ID ties the reply to its request. Server startup creates a CPU `ModelRunner` for the selected checkpoint. The HTTP and CLI paths use the native Qwen2 or Llama decoder for prefill and decode. [`@/src/engine/engine.hpp`](/src/engine/engine.hpp) · [`@/src/engine/model_runner.hpp`](/src/engine/model_runner.hpp)
+`Engine` owns the `EngineEndpoint`, which binds a ZMQ ROUTER socket. The ZMQ routing identity selects the destination connection. The request ID ties the reply to its request. At startup, `ModelRunner` gets its decoder from the device factory. By default the engine selects CUDA for a compatible Qwen2 or Llama checkpoint when CUDA is available, and the CPU decoder otherwise. [Decoder device selection](/docs/architecture/model-architecture-support.md#decoder-device-selection) · [`@/src/engine/engine.hpp`](/src/engine/engine.hpp) · [`@/src/engine/model_runner.hpp`](/src/engine/model_runner.hpp)
 
 ### Token selection
 
@@ -54,6 +54,8 @@ The checkpoint and tokenizer loaders share the cache module for revision lookup 
 
 The model adapter passes the normalization kind and config epsilon to the CPU decoder. During construction, `build_norm()` selects the CPU kernel and prepares the scale and any bias from checkpoint tensors. The decoder calls the prepared operation wherever the architecture requires normalization. Qwen2 and Llama use RMSNorm at their attention and feed-forward inputs and before the output projection. The builder also supports LayerNorm for future model adapters. [`@/src/model/cpu/normalization.cpp`](/src/model/cpu/normalization.cpp)
 
+The CPU and CUDA decoders for Qwen2 and Llama call `forward_dense_layer`. The family adapters handle config checks and weight bindings. Both adapters can supply the shared config and tensors to `CudaDenseDecoderModel`. Each decoder holds its prepared weights and supplies the operations for its device. Each request owns its KV state on that device. [Shared dense decoder layer design](/docs/architecture/model-architecture-support.md#shared-dense-decoder-layer)
+
 Host loading was verified on macOS with Qwen2.5-0.5B-Instruct in BF16 and with FP16, FP32, and mixed-dtype fixtures. [Verify checkpoint loading](/CONTRIBUTING.md#verify-checkpoint-loading)
 
 ## Tokenizer
@@ -66,11 +68,11 @@ Host loading was verified on macOS with Qwen2.5-0.5B-Instruct in BF16 and with F
 
 `ExecutionBackend` prepares a `BackendTensor` from a checkpoint `TensorView`. The tensor carries its shape, dtype, and logical byte size. `MetalBackend` copies the host bytes into an owned shared Metal buffer on macOS. Readback uses a GPU copy into a second shared buffer and waits for completion before returning the tensor bytes. [`@/src/backend/execution_backend.hpp`](/src/backend/execution_backend.hpp) · [`@/src/backend/metal_backend.cpp`](/src/backend/metal_backend.cpp) · [Issue #12](https://github.com/ducnguyen67201/DuckInfer/issues/12)
 
-`serve --model` resolves a local directory or Hugging Face model ID through the same checkpoint loader as `inspect-checkpoint`. The engine prepares the CPU decoder, releases the host checkpoint, and signals readiness before the gateway starts. On macOS, it also holds the Metal embedding tensor until shutdown. [Run the server](/README.md#run-the-server) · [Generate tokens on CPU](/README.md#generate-tokens-on-cpu)
+`serve --model` resolves a local directory or Hugging Face model ID through the same checkpoint loader as `inspect-checkpoint`. The engine prepares the selected decoder, releases the host checkpoint, and signals readiness before the gateway starts. On macOS, it also holds the Metal embedding tensor until shutdown. [Run the server](/README.md#run-the-server) · [Decoder device selection](/docs/architecture/model-architecture-support.md#decoder-device-selection)
 
 ## Cross-platform local startup
 
-The launcher starts the engine with a system-assigned loopback ZeroMQ port. When a model is selected, startup waits for checkpoint loading and the Metal allocation. After the engine reports readiness, the launcher passes its resolved address to the gateway. It terminates and reaps the child on shutdown. [`@/src/server/engine_process.cpp`](/src/server/engine_process.cpp)
+The launcher starts the engine with a system-assigned loopback ZeroMQ port. When a model is selected, startup waits for device validation and model preparation. After the engine reports readiness, the launcher passes its resolved address to the gateway. It terminates and reaps the child on shutdown. [`@/src/server/engine_process.cpp`](/src/server/engine_process.cpp)
 
 The default transport uses loopback TCP on macOS, Linux, and Windows. This avoids creating a temporary socket directory and lets the OS choose a free port. Direct filesystem-backed IPC remains available on ZeroMQ builds that support it. [Issue #4](https://github.com/ducnguyen67201/DuckInfer/issues/4) · [ZeroMQ local TCP addresses](https://libzmq.readthedocs.io/en/latest/zmq_tcp.html#assigning-a-local-address-to-a-socket)
 

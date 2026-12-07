@@ -3,6 +3,7 @@
 #include "backend/execution_backend.hpp"
 #include "model/checkpoint.hpp"
 #include "model/decoder_model.hpp"
+#include "model/device.hpp"
 #include "model/family_config.hpp"
 #include "model/llama/llama_config.hpp"
 #include "model/llama/llama_model.hpp"
@@ -11,6 +12,12 @@
 #include "model/safetensors.hpp"
 #include "sampling/sampling_config.hpp"
 #include "sampling/token_sampler.hpp"
+
+#ifdef DUCKINFER_HAS_CUDA
+#    include "model/cuda/cuda_dense_decoder_model.hpp"
+#    include "model/llama/llama_checkpoint.hpp"
+#    include "model/qwen2/qwen2_checkpoint.hpp"
+#endif
 
 #include <algorithm>
 #include <cstddef>
@@ -56,7 +63,74 @@ std::unique_ptr<model::DecoderModel> make_cpu_decoder(const model::Checkpoint & 
     return std::visit(build_from_config, family_config);
 }
 
+#ifdef DUCKINFER_HAS_CUDA
+void require_cuda_model_support(const model::FamilyConfig & config) {
+    const auto check_config = [](const auto & settings) {
+        model::cuda::require_cuda_support(require_dense_config(settings, "CUDA"));
+    };
+    std::visit(check_config, config);
+}
+
+std::unique_ptr<model::DecoderModel> make_cuda_decoder(const model::Checkpoint & checkpoint, int ordinal) {
+    const auto tensors           = checkpoint.tensors();
+    const auto build_from_config = [tensors, ordinal](const auto & config) {
+        // The family checks its architecture and binds its checkpoint tensor names.
+        const auto dense_config  = require_dense_config(config, "CUDA");
+        const auto dense_tensors = bind_model_tensors(config, tensors);
+        return std::make_unique<model::cuda::CudaDenseDecoderModel>(dense_config, dense_tensors, ordinal);
+    };
+    return std::visit(build_from_config, checkpoint.family_config());
+}
+
+bool can_select_cuda(const model::FamilyConfig & config, model::DeviceSpec device) {
+    try {
+        require_cuda_model_support(config);
+        static_cast<void>(model::cuda::require_device(device));
+        return true;
+    } catch (const std::invalid_argument &) {
+        return false;
+    } catch (const std::runtime_error &) {
+        return false;
+    }
+}
+#endif
+
+std::unique_ptr<model::DecoderModel> make_decoder(const model::Checkpoint & checkpoint, model::DeviceSpec device) {
+    if (device.kind == model::DeviceKind::Auto) {
+        device = resolve_decoder_device(checkpoint.family_config(), device);
+    }
+#ifdef DUCKINFER_HAS_CUDA
+    if (device.kind == model::DeviceKind::Cuda) {
+        const auto ordinal = model::cuda::require_device(device);
+        return make_cuda_decoder(checkpoint, ordinal);
+    }
+#endif
+    require_decoder_device(device);
+    return make_cpu_decoder(checkpoint);
+}
+
 }  // namespace
+
+void require_decoder_device(model::DeviceSpec device) {
+    if (device.kind == model::DeviceKind::Auto) {
+        if (device.index) {
+            throw std::invalid_argument("Automatic device selection does not take an index");
+        }
+        return;
+    }
+#ifdef DUCKINFER_HAS_CUDA
+    if (device.kind == model::DeviceKind::Cuda) {
+        static_cast<void>(model::cuda::require_device(device));
+        return;
+    }
+#endif
+    if (device.kind != model::DeviceKind::Cpu) {
+        throw std::runtime_error("Device '" + model::format_device(device) + "' is unavailable for inference");
+    }
+    if (device.index) {
+        throw std::invalid_argument("The CPU device does not take an index");
+    }
+}
 
 void require_cpu_support(const model::FamilyConfig & config) {
     std::visit(
@@ -64,6 +138,22 @@ void require_cpu_support(const model::FamilyConfig & config) {
             check_cpu_config(settings);
         },
         config);
+}
+
+model::DeviceSpec resolve_decoder_device(const model::FamilyConfig & config, model::DeviceSpec requested) {
+    require_decoder_device(requested);
+#ifdef DUCKINFER_HAS_CUDA
+    if (requested.kind == model::DeviceKind::Cuda) {
+        require_cuda_model_support(config);
+        return { .kind = model::DeviceKind::Cuda, .index = requested.index.value_or(0) };
+    }
+    constexpr model::DeviceSpec FIRST_CUDA_DEVICE{ .kind = model::DeviceKind::Cuda, .index = 0 };
+    if (requested.kind == model::DeviceKind::Auto && can_select_cuda(config, FIRST_CUDA_DEVICE)) {
+        return FIRST_CUDA_DEVICE;
+    }
+#endif
+    require_cpu_support(config);
+    return { .kind = model::DeviceKind::Cpu };
 }
 
 ModelRunner::ModelRunner(std::unique_ptr<ExecutionBackend> backend, const model::Checkpoint & checkpoint) :
@@ -81,14 +171,16 @@ ModelRunner::ModelRunner(std::unique_ptr<ExecutionBackend> backend, const model:
     embedding_weights_ = backend_->prepare_tensor(*weights);
 }
 
-ModelRunner::ModelRunner(const model::Checkpoint & checkpoint) :
-    decoder_(make_cpu_decoder(checkpoint)),
+ModelRunner::ModelRunner(const model::Checkpoint & checkpoint, model::DeviceSpec device) :
+    decoder_(make_decoder(checkpoint, device)),
     model_sampling_defaults_(checkpoint.generation_defaults()) {}
 
-ModelRunner ModelRunner::for_cpu_generation(std::unique_ptr<ExecutionBackend> embedding_backend,
-                                            const model::Checkpoint &         checkpoint) {
+ModelRunner ModelRunner::for_generation(std::unique_ptr<ExecutionBackend> embedding_backend,
+                                        const model::Checkpoint &         checkpoint,
+                                        model::DeviceSpec                 device) {
+    auto        decoder = make_decoder(checkpoint, device);
     ModelRunner runner(std::move(embedding_backend), checkpoint);
-    runner.decoder_ = make_cpu_decoder(checkpoint);
+    runner.decoder_ = std::move(decoder);
     return runner;
 }
 

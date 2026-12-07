@@ -29,15 +29,23 @@ constexpr std::string_view SERVE_COMMAND           = "serve";
 constexpr std::string_view PORT_OPTION             = "--port";
 constexpr std::string_view PRINT_SUBMIT_OPTION     = "--print-submit";
 constexpr std::string_view DECODE_OPTION           = "--decode";
+constexpr std::string_view DEVICE_LABEL            = "auto | cpu | cuda[:index] | metal[:index]";
+constexpr std::string_view DEVICE_DESCRIPTION =
+    "Defaults to auto, which selects CUDA when supported and CPU otherwise.";
 
 void print_generate_tokens_syntax(std::ostream & out, const Palette & palette) {
     out << "duckinfer " << palette.apply(Style::Accent, "generate-tokens") << ' '
         << palette.apply(Style::Accent, MODEL_OPTION)
-        << " <directory | owner/model> <max-new-tokens> <token-id> [token-id ...] [sampling options]";
+        << " <directory | owner/model> <max-new-tokens> <token-id> [token-id ...] ["
+        << palette.apply(Style::Accent, DEVICE_OPTION) << " <" << DEVICE_LABEL << ">] [sampling options]";
 }
 
 void read_model(ServeArguments & arguments, std::string_view value) {
     arguments.model = value;
+}
+
+void read_device(ServeArguments & arguments, std::string_view value) {
+    arguments.device = parse_device(value);
 }
 
 void read_port(ServeArguments & arguments, std::string_view value) {
@@ -61,7 +69,30 @@ struct ServeOption {
 constexpr std::array SERVE_OPTIONS{
     ServeOption{ MODEL_OPTION, "directory | owner/model", "Load a checkpoint from disk or Hugging Face.", read_model },
     ServeOption{ PORT_OPTION, "port", "Set the WebSocket port. Use 0 to let the OS choose.", read_port },
+    ServeOption{ DEVICE_OPTION, DEVICE_LABEL, DEVICE_DESCRIPTION, read_device },
 };
+
+std::optional<EngineArguments> parse_automatic_engine_arguments(std::span<const char * const> arguments) {
+    EngineArguments result{ .endpoint = std::nullopt, .print_submit = false, .model = std::nullopt };
+    bool            device_seen = false;
+    while (!arguments.empty()) {
+        if (arguments.size() < 2 || !is_option_value(arguments[1])) {
+            return std::nullopt;
+        }
+
+        const std::string_view option = arguments[0];
+        if (option == MODEL_OPTION && !result.model) {
+            result.model = arguments[1];
+        } else if (option == DEVICE_OPTION && !device_seen) {
+            result.device = parse_device(arguments[1]);
+            device_seen   = true;
+        } else {
+            return std::nullopt;
+        }
+        arguments = arguments.subspan(2);
+    }
+    return result;
+}
 
 std::chrono::milliseconds parse_timeout(std::string_view argument) {
     int          milliseconds = 0;
@@ -120,6 +151,41 @@ void print_generate_tokens_usage(std::ostream & out, const Palette & palette) {
     out << palette.apply(Style::Heading, "Usage:") << ' ';
     print_generate_tokens_syntax(out, palette);
     out << '\n';
+}
+
+model::DeviceSpec parse_device(std::string_view value) {
+    if (value == "auto") {
+        return { .kind = model::DeviceKind::Auto };
+    }
+    if (value == "cpu") {
+        return { .kind = model::DeviceKind::Cpu };
+    }
+
+    const auto        separator   = value.find(':');
+    const auto        device_name = value.substr(0, separator);
+    model::DeviceSpec device;
+    if (device_name == "cuda") {
+        device.kind = model::DeviceKind::Cuda;
+    } else if (device_name == "metal") {
+        device.kind = model::DeviceKind::Metal;
+    } else {
+        throw std::invalid_argument(std::string(DEVICE_OPTION) + " expects <" + std::string(DEVICE_LABEL) + ">");
+    }
+
+    if (separator == std::string_view::npos) {
+        return device;
+    }
+
+    const auto    index_text = value.substr(separator + 1);
+    const auto *  begin      = index_text.data();
+    const auto *  end        = begin + index_text.size();
+    std::uint32_t index      = 0;
+    const auto [next, error] = std::from_chars(begin, end, index);
+    if (error != std::errc{} || next != end) {
+        throw std::invalid_argument(std::string(DEVICE_OPTION) + " expects an index from 0 to 4294967295");
+    }
+    device.index = index;
+    return device;
 }
 
 std::optional<TokenizeArguments> parse_tokenize_arguments(std::span<const char * const> arguments) {
@@ -193,14 +259,7 @@ std::optional<EngineArguments> parse_engine_arguments(std::span<const char * con
 
     const std::string_view endpoint = arguments.front();
     if (endpoint == "--automatic") {
-        if (arguments.size() == 1) {
-            return EngineArguments{ .endpoint = std::nullopt, .print_submit = false, .model = std::nullopt };
-        }
-        if (arguments.size() != 3 || std::string_view{ arguments[1] } != MODEL_OPTION ||
-            !is_option_value(arguments[2])) {
-            return std::nullopt;
-        }
-        return EngineArguments{ .endpoint = std::nullopt, .print_submit = false, .model = arguments[2] };
+        return parse_automatic_engine_arguments(arguments.subspan(1));
     }
 
     if (arguments.size() > 2 || !is_option_value(endpoint)) {

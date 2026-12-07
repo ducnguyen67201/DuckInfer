@@ -1,0 +1,259 @@
+{
+  "schema_version": 1,
+  "diagram_type": "class",
+  "meta": {
+    "title": "DuckInfer decoder execution",
+    "subtitle": "Startup, per-request prefill and decode, and shared CPU and CUDA execution.",
+    "locale": "en",
+    "output": "decoder-execution-class-diagram.html",
+    "quality_profile": "showcase",
+    "feedback_links": false,
+    "repository": {
+      "url": "https://github.com/ducnguyen67201/DuckInfer.git",
+      "revision": "7b0635b1e06cb266d183e331e93f951a2993ead0"
+    }
+  },
+  "layout": {
+    "mode": "grid",
+    "typeW": 262,
+    "typeMaxW": 316,
+    "gapX": 85,
+    "gapY": 57
+  },
+  "types": [
+    {
+      "id": "runner",
+      "label": "ModelRunner",
+      "kind": "class",
+      "row": 0,
+      "col": 0,
+      "attributes": [
+        { "name": "Owns one DecoderModel" },
+        { "name": "Forwards tokens and samples logits" }
+      ],
+      "sources": [
+        { "path": "src/engine/model_runner.hpp", "line": 26, "end_line": 49, "label": "Model ownership" },
+        { "path": "src/engine/model_runner.cpp", "line": 121, "end_line": 139, "label": "Prefill and decode calls" }
+      ]
+    },
+    {
+      "id": "factory",
+      "label": "make_decoder()",
+      "kind": "class",
+      "row": 0,
+      "col": 1,
+      "attributes": [
+        { "name": "CLI defaults to --device auto" },
+        { "name": "Eligible CUDA, then CPU fallback" },
+        { "name": "Explicit device takes precedence" },
+        { "name": "Metal inference planned" }
+      ],
+      "sources": [
+        { "path": "src/engine/model_runner.cpp", "line": 37, "end_line": 57, "label": "CPU family dispatch at pinned revision" }
+      ]
+    },
+    {
+      "id": "cuda_constructor",
+      "label": "CudaDenseDecoderModel",
+      "kind": "class",
+      "row": 0,
+      "col": 2,
+      "emphasis": true,
+      "attributes": [
+        { "name": "Implemented · GPU parity pending" },
+        { "name": "Qwen2 and Llama adapters bind" },
+        { "name": "DenseDecoderConfig + DenseModelTensors" },
+        { "name": "One CUDA dense constructor" }
+      ],
+      "sources": [
+        { "path": "src/model/cpu/dense_decoder.hpp", "line": 17, "end_line": 49, "label": "Dense input types before the refactor" }
+      ]
+    },
+    {
+      "id": "request",
+      "label": "DecoderRequest",
+      "kind": "interface",
+      "row": 1,
+      "col": 0,
+      "attributes": [
+        { "name": "Prefill · all prompt rows" },
+        { "name": "Decode · one new token" },
+        { "name": "Owns position and per-layer KV" }
+      ],
+      "sources": [
+        { "path": "src/model/decoder_model.hpp", "line": 18, "end_line": 24, "label": "Request forward contract" },
+        { "path": "src/model/cpu/dense_decoder.cpp", "line": 88, "end_line": 126, "label": "Request appends to its own KV cache" }
+      ]
+    },
+    {
+      "id": "model",
+      "label": "DecoderModel",
+      "kind": "interface",
+      "row": 1,
+      "col": 1,
+      "attributes": [
+        { "name": "CPU · Qwen2 and Llama" },
+        { "name": "CUDA · Qwen2 and Llama FP32" },
+        { "name": "Owns prepared model weights" }
+      ],
+      "sources": [
+        { "path": "src/model/decoder_model.hpp", "line": 26, "end_line": 32, "label": "Existing decoder model contract" },
+        { "path": "src/model/qwen2/qwen2_model.cpp", "line": 18, "end_line": 44, "label": "Qwen2 CPU checkpoint binding" },
+        { "path": "src/model/llama/llama_model.cpp", "line": 18, "end_line": 41, "label": "Llama CPU checkpoint binding" }
+      ]
+    },
+    {
+      "id": "cpu",
+      "label": "cpu::project()",
+      "kind": "class",
+      "row": 2,
+      "col": 0,
+      "attributes": [
+        { "name": "Multi-row FP32 matrix multiply" },
+        { "name": "macOS · Accelerate" },
+        { "name": "Linux and Windows · OpenBLAS" },
+        { "name": "One row or no BLAS · dot products" }
+      ],
+      "sources": [
+        { "path": "src/model/cpu/cpu_ops.cpp", "line": 42, "end_line": 60, "label": "Portable projection at pinned revision" }
+      ]
+    },
+    {
+      "id": "forward",
+      "label": "forward_dense_layer()",
+      "kind": "class",
+      "row": 2,
+      "col": 1,
+      "attributes": [
+        { "name": "Shared dense layer sequence" },
+        { "name": "RMSNorm → attention → residual" },
+        { "name": "RMSNorm → SwiGLU MLP → residual" }
+      ],
+      "sources": [
+        { "path": "src/model/cpu/dense_layer.cpp", "line": 163, "end_line": 194, "label": "Dense CPU layer order at pinned revision" }
+      ]
+    },
+    {
+      "id": "cuda",
+      "label": "CUDA layer operations",
+      "kind": "class",
+      "row": 2,
+      "col": 2,
+      "attributes": [
+        { "name": "Qwen2 and Llama FP32" },
+        { "name": "cuBLAS projections + CUDA kernels" },
+        { "name": "Weights, activations and KV on GPU" }
+      ]
+    }
+  ],
+  "relationships": [
+    {
+      "id": "runner_build",
+      "from": "runner",
+      "to": "factory",
+      "kind": "dependency",
+      "label": "startup",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "id": "factory_model",
+      "from": "factory",
+      "to": "model",
+      "kind": "dependency",
+      "label": "builds selected decoder",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "factory_cuda_constructor",
+      "from": "factory",
+      "to": "cuda_constructor",
+      "kind": "dependency",
+      "label": "constructs",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "id": "model_request",
+      "from": "model",
+      "to": "request",
+      "kind": "dependency",
+      "label": "starts",
+      "fromSide": "left",
+      "toSide": "right"
+    },
+    {
+      "id": "runner_request",
+      "from": "runner",
+      "to": "request",
+      "kind": "dependency",
+      "label": "forwards token IDs",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "request_forward",
+      "from": "request",
+      "to": "forward",
+      "kind": "dependency",
+      "label": "runs each layer",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "forward_cpu",
+      "from": "forward",
+      "to": "cpu",
+      "kind": "dependency",
+      "label": "CPU ops",
+      "fromSide": "left",
+      "toSide": "right"
+    },
+    {
+      "id": "forward_cuda",
+      "from": "forward",
+      "to": "cuda",
+      "kind": "dependency",
+      "label": "CUDA ops",
+      "fromSide": "right",
+      "toSide": "left"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "violet",
+      "title": "Startup selection",
+      "items": [
+        "serve and generate-tokens default to --device auto. After reading the checkpoint config and before loading weights, the resolver chooses cuda:0 when CUDA is built in, a device is visible, and the CUDA decoder supports the Qwen2 or Llama config. Otherwise it selects the CPU path.",
+        "An explicit device takes precedence. An unavailable explicit device or unsupported checkpoint returns an error. Serve logs the selected device."
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Model and request state",
+      "items": [
+        "The checkpoint catalog chooses its family by model_type. Family adapters bind named tensors and check the supported family options. CPU and optional FP32 CUDA execution accept compatible Qwen2 and Llama checkpoints.",
+        "The decoder owns prepared weights. Each request owns its token position and per-layer KV cache. Prefill consumes the prompt with causal attention. Each subsequent call appends one generated token and reuses past keys and values."
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Shared layer and backend kernels",
+      "items": [
+        "The current CPU and CUDA paths call forward_dense_layer for the same operation order. Each backend supplies operations and owns buffers on its device.",
+        "For multiple rows and supported dimensions, cpu::project uses FP32 BLAS through Accelerate or OpenBLAS. Single-row calls, unsupported dimensions, and builds without BLAS use portable dot products.",
+        "CUDA uses cuBLAS and CUDA kernels for execution. Weights, activations, and the request KV cache stay on the GPU."
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Shared CUDA constructor",
+      "items": [
+        "Duc approved this construction in Codex on December 6, 2026. In the implementation, Qwen2 and Llama adapters bind DenseDecoderConfig and DenseModelTensors with optional Q/K/V bias. The factory passes those inputs and the device ordinal to CudaDenseDecoderModel.",
+        "The shared inputs live in src/model/dense_decoder_config.hpp. The CUDA backend checks its device and execution limits for the dense RMSNorm, standard RoPE, and SwiGLU path.",
+        "NVIDIA GPU runtime parity remains pending for both families."
+      ]
+    }
+  ]
+}

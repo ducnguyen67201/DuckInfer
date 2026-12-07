@@ -1,6 +1,8 @@
 #include "model/cpu/normalization.hpp"
 
 #include "model/cpu/cpu_ops.hpp"
+#include "model/dense_decoder_config.hpp"
+#include "model/safetensors.hpp"
 
 #include <cmath>
 #include <cstddef>

@@ -3,15 +3,18 @@
 
 #include "model/cpu/dense_decoder.hpp"
 #include "model/decoder_model.hpp"
+#include "model/dense_decoder_config.hpp"
 #include "model/qwen2/qwen2_config.hpp"
 #include "model/safetensors.hpp"
 
 #include <memory>
 #include <span>
+#include <string_view>
 
 namespace duckinfer::model::qwen2 {
 
-void require_cpu_support(const Qwen2Config & config);
+void               require_cpu_support(const Qwen2Config & config);
+DenseDecoderConfig require_dense_config(const Qwen2Config & config, std::string_view device);
 
 class Qwen2Model final : public DecoderModel {
   public:

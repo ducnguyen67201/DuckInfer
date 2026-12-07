@@ -3,6 +3,7 @@
 
 #include "../protocol/messages.hpp"
 #include "../terminal_color.hpp"
+#include "model/device.hpp"
 
 #include <chrono>
 #include <cstdint>
@@ -14,7 +15,8 @@
 
 namespace duckinfer::cli {
 
-inline constexpr std::string_view MODEL_OPTION = "--model";
+inline constexpr std::string_view DEVICE_OPTION = "--device";
+inline constexpr std::string_view MODEL_OPTION  = "--model";
 
 constexpr bool is_option_value(std::string_view value) {
     return !value.empty() && !value.starts_with("--");
@@ -23,12 +25,14 @@ constexpr bool is_option_value(std::string_view value) {
 struct ServeArguments {
     std::uint16_t              port;
     std::optional<std::string> model;
+    model::DeviceSpec          device{ .kind = model::DeviceKind::Auto };
 };
 
 struct EngineArguments {
     std::optional<std::string> endpoint;
     bool                       print_submit;
     std::optional<std::string> model;
+    model::DeviceSpec          device{ .kind = model::DeviceKind::Auto };
 };
 
 struct GatewayArguments {
@@ -48,6 +52,7 @@ struct TokenizeArguments {
 void print_usage(std::ostream & out, const terminal_color::Palette & palette);
 void print_generate_tokens_usage(std::ostream & out, const terminal_color::Palette & palette);
 
+model::DeviceSpec                parse_device(std::string_view value);
 std::optional<TokenizeArguments> parse_tokenize_arguments(std::span<const char * const> arguments);
 
 // Returns nullopt for other commands and reports invalid serve options by name.

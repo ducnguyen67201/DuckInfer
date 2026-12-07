@@ -1,9 +1,11 @@
 #include "checkpoint_fixture.hpp"
+#include "cli/arguments.hpp"
 #include "engine/engine.hpp"
 #include "engine/model_runner.hpp"
 #include "gateway/engine_client.hpp"
 #include "gateway/engine_worker.hpp"
 #include "model/checkpoint.hpp"
+#include "model/device.hpp"
 #include "protocol/messages.hpp"
 #include "server/engine_process.hpp"
 
@@ -203,11 +205,15 @@ void test_gateway_results(std::string checkpoint_source) {
 int main(int argc, char ** argv) {
     try {
         const std::span args(argv, static_cast<std::size_t>(argc));
-        if (args.size() == 5 && std::string_view(args[1]) == "engine" && std::string_view(args[2]) == "--automatic" &&
-            std::string_view(args[3]) == "--model") {
-            const duckinfer::model::Checkpoint checkpoint{ std::filesystem::path(args[4]),
+        if (args.size() > 2 && std::string_view(args[1]) == "engine") {
+            const auto options = duckinfer::cli::parse_engine_arguments(args.subspan(2));
+            if (!options || !options->model || options->endpoint) {
+                throw std::invalid_argument("Expected a supervised engine with a model");
+            }
+            expect(options->device.kind == duckinfer::model::DeviceKind::Cpu, "Expected the CPU engine device");
+            const duckinfer::model::Checkpoint checkpoint{ std::filesystem::path(*options->model),
                                                            duckinfer::require_cpu_support };
-            duckinfer::Engine::run_supervised(duckinfer::ModelRunner(checkpoint));
+            duckinfer::Engine::run_supervised(duckinfer::ModelRunner(checkpoint, options->device));
             return EXIT_SUCCESS;
         }
         if (args.size() != 2) {
