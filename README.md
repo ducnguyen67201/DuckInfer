@@ -97,7 +97,11 @@ curl -N -sS http://127.0.0.1:8080/v1/chat/completions \
   -d '{"model":"Qwen/Qwen2.5-0.5B-Instruct","messages":[{"role":"user","content":"What is 2 + 2?"}],"max_tokens":8,"stream":true}'
 ```
 
-The `data:` events contain `chat.completion.chunk` JSON. Text arrives in `choices[0].delta.content`. The final chunk carries a finish reason of `stop` or `length`, followed by `data: [DONE]`.
+The `data:` events contain `chat.completion.chunk` JSON. Text arrives in `choices[0].delta.content`. A finish-reason chunk reports `stop` or `length`. A successful stream ends with `data: [DONE]`.
+
+Successful nonstreaming replies include `usage.prompt_tokens`, `usage.completion_tokens`, and `usage.total_tokens`. Prompt counts include all tokens from the chat template, including any reused by the KV prefix cache. Completion counts include the terminal EOS token when the engine generates one. EOS remains hidden from the response text.
+
+For streamed usage, add `"stream_options":{"include_usage":true}` to the request with `"stream":true`. Normal chunks carry `"usage":null`. After the finish reason, the server sends one chunk with the usage totals and `"choices":[]`, then `data: [DONE]`. If generation fails or the client disconnects before completion, the server omits the usage totals.
 
 Add `temperature`, `top_k`, `min_p`, `top_p`, `repetition_penalty`, or `seed` to the JSON request to configure [token sampling](#token-sampling).
 

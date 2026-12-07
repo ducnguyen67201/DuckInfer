@@ -64,18 +64,25 @@ def check_sse_headers(response):
     assert response.chunked, response.headers
 
 
-def check_sse_completion(response, model, text, finish_reason, prefix=()):
+def check_sse_completion(response, model, text, finish_reason, prefix=(), *, usage=None):
     events = list(prefix)
     while (event := read_sse_event(response)) != b"[DONE]":
         events.append(json.loads(event))
     assert response.read() == b"", "The stream sent data after [DONE]"
-    assert len(events) >= 2, events
+    assert len(events) >= (2 if usage is None else 3), events
 
     completion_id = events[0]["id"]
     assert completion_id.startswith("chatcmpl-"), events[0]
     for event in events:
         assert event["object"] == "chat.completion.chunk" and event["model"] == str(model), event
         assert event["id"] == completion_id and event["created"] == events[0]["created"], event
+    if usage is None:
+        assert all("usage" not in event for event in events), events
+    else:
+        usage_event = events.pop()
+        assert usage_event["choices"] == [] and usage_event["usage"] == usage, usage_event
+        assert all(event["usage"] is None for event in events), events
+    assert all(len(event["choices"]) == 1 for event in events), events
     choices = [event["choices"][0] for event in events]
     assert choices[0]["delta"]["role"] == "assistant", choices
     assert all(choice["index"] == 0 and choice["finish_reason"] is None for choice in choices[:-1]), choices
@@ -84,37 +91,45 @@ def check_sse_completion(response, model, text, finish_reason, prefix=()):
 
 
 def check_replies(port, model):
-    status, payload = complete(port, model, "Hello", 2, temperature=0)
-    assert status == HTTPStatus.OK, payload
-    assert payload["object"] == "chat.completion" and payload["model"] == str(model), payload
-    choice, = payload["choices"]
-    assert choice["message"] == {"role": "assistant", "content": "Hello Hello"}, payload
-    assert choice["finish_reason"] == "length", payload
+    length_request = chat_body(model, "Hello", 2, temperature=0)
+    length_request["messages"].insert(0, {"role": "system", "content": "Hello"})
+    stop_request = chat_body(model, "Stop", 2, temperature=0)
+    cases = (
+        (length_request, "Hello Hello", "length", 2, 2),
+        (stop_request, "", "stop", 1, 1),
+    )
+    for request, text, reason, prompt_tokens, completion_tokens in cases:
+        with post_chat(port, request) as response:
+            assert response.status == HTTPStatus.OK, response.status
+            payload = json.load(response)
+        assert payload["object"] == "chat.completion" and payload["model"] == str(model), payload
+        choice, = payload["choices"]
+        assert choice["message"] == {"role": "assistant", "content": text}, payload
+        assert choice["finish_reason"] == reason, payload
+        usage = {
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": prompt_tokens + completion_tokens,
+        }
+        assert payload["usage"] == usage, payload
+        with post_chat(port, {**request, "stream": True, "stream_options": {"include_usage": True}}) as response:
+            check_sse_headers(response)
+            check_sse_completion(response, model, text, reason, usage=usage)
 
-    status, error = complete(port, model, "Hello", 8)
-    assert status == HTTPStatus.BAD_REQUEST and error["error"]["type"] == "invalid_request_error", error
-
-    status, payload = complete(port, model, "Stop", 2)
-    assert status == HTTPStatus.OK, payload
-    choice, = payload["choices"]
-    assert choice["message"]["content"] == "" and choice["finish_reason"] == "stop", payload
-
-    status, error = complete(port, model, "Hello", 1, stream="true")
-    assert status == HTTPStatus.BAD_REQUEST and error["error"]["type"] == "invalid_request_error", error
-
-    streamed = chat_body(model, "Hello", 2, stream=True, temperature=0)
-    streamed["messages"].insert(0, {"role": "system", "content": "Hello"})
-    with post_chat(port, streamed) as response:
-        check_sse_headers(response)
-        check_sse_completion(response, model, "Hello Hello", "length")
-
-    with post_chat(port, chat_body(model, "Stop", 2, stream=True, temperature=0)) as response:
-        check_sse_headers(response)
-        check_sse_completion(response, model, "", "stop")
-
-    with post_chat(port, chat_body(model, "Hello", 8, stream=True)) as response:
-        assert response.status == HTTPStatus.BAD_REQUEST and response.getheader("Content-Type") == "application/json"
-        assert json.load(response)["error"]["type"] == "invalid_request_error"
+    invalid_requests = (
+        chat_body(model, "Hello", 8),
+        chat_body(model, "Hello", 8, stream=True, stream_options={"include_usage": True}),
+        chat_body(model, "Hello", 1, stream="true"),
+        chat_body(model, "Hello", 1, stream_options={"include_usage": True}),
+        chat_body(model, "Hello", 1, stream=True, stream_options=[]),
+        chat_body(model, "Hello", 1, stream=True, stream_options={"include_usage": 1}),
+        chat_body(model, "Hello", 1, stream=True, stream_options={"unexpected": True}),
+    )
+    for request in invalid_requests:
+        with post_chat(port, request) as response:
+            assert response.status == HTTPStatus.BAD_REQUEST and response.getheader("Content-Type") == "application/json"
+            payload = json.load(response)
+            assert payload["error"]["type"] == "invalid_request_error" and "usage" not in payload, payload
 
     status, payload = complete(port, model, "Hello", 1, stream=False, temperature=0)
     assert status == HTTPStatus.OK and payload["choices"][0]["message"]["content"] == "Hello", payload
@@ -299,18 +314,27 @@ def wait_for_fixture_status(port, expected):
 
 def check_gated_stream(port):
     model = "test-model"
-    abandoned = http.client.HTTPConnection("127.0.0.1", port, timeout=8)
-    try:
-        abandoned.request(
-            "POST", "/v1/chat/completions", json.dumps(chat_body(model, "Hello", 1, stream=True)),
-            {"Content-Type": "application/json"},
-        )
+    usage_request = chat_body(model, "Hello", 2, stream=True, stream_options={"include_usage": True})
+    with post_chat(port, usage_request) as response:
+        check_sse_headers(response)
+        assert json.loads(read_sse_event(response))["usage"] is None
+        assert json.loads(read_sse_event(response))["usage"] is None
         wait_for_fixture_status(port, "waiting")
-    finally:
-        abandoned.close()
     wait_for_fixture_status(port, "cancelled")
 
-    with post_chat(port, chat_body(model, "Hello", 2, stream=True)) as response:
+    with post_chat(port, usage_request) as response:
+        check_sse_headers(response)
+        assert json.loads(read_sse_event(response))["usage"] is None
+        assert json.loads(read_sse_event(response))["usage"] is None
+        with post_chat(port, {"fixture_action": "fail"}) as control:
+            assert control.status == HTTPStatus.OK
+            control.read()
+        error = json.loads(read_sse_event(response))
+        assert error["error"]["message"] == "Gated generation failed" and "usage" not in error, error
+        assert response.read() == b"", "The failed stream sent data after its error"
+
+    opt_out = chat_body(model, "Hello", 2, stream=True, stream_options={"include_usage": False})
+    with post_chat(port, opt_out) as response:
         check_sse_headers(response)
         role = json.loads(read_sse_event(response))
         text = json.loads(read_sse_event(response))
@@ -387,7 +411,7 @@ def main():
 
         write_chat_model(args.fixture_writer, model)
         disabled_logs = check_server(args.binary, model, env={**os.environ, PREFIX_CACHE_MIB: "0"}, device="cpu")
-        check_prefix_cache_logs(disabled_logs, [("disabled", length, 0, "n/a") for length in (1, 1, 2, 1, 1)])
+        check_prefix_cache_logs(disabled_logs, [("disabled", length, 0, "n/a") for length in (2, 2, 1, 1, 1)])
         check_prefix_cache(args.binary, args.fixture_writer, prefix_model, "cpu", check_layout=True)
 
         gated_fixture = model / "gated"
