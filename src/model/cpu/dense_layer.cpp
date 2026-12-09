@@ -7,14 +7,19 @@
 #include "model/safetensors.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <span>
 #include <stdexcept>
 #include <vector>
 
 namespace duckinfer::model::cpu {
 namespace {
+
+constexpr std::size_t ATTENTION_QUERY_TILE = 4;
+constexpr std::size_t ATTENTION_KV_TILE    = 64;
 
 std::vector<float> rotary_frequencies(const DenseLayerConfig & config) {
     const auto         head_width = config.hidden_size / config.num_attention_heads;
@@ -55,31 +60,82 @@ void rotate_positions(std::span<float>       projected,
 }
 
 struct AttentionHead {
-    std::span<const float> query;
+    std::span<const float> queries;
     std::span<const float> keys;
     std::span<const float> values;
     std::span<float>       output;
+    std::size_t            width;
+    std::size_t            query_stride;
+    std::size_t            kv_stride;
+    float                  scale;
 };
 
-void attend_head(const AttentionHead & head, std::size_t kv_row_width, std::span<float> scores) {
-    const auto width = head.query.size();
-    const auto scale = 1.0F / std::sqrt(static_cast<float>(width));
+struct OnlineSoftmax {
+    float maximum = std::numeric_limits<float>::lowest();
+    float sum     = 0.0F;
+};
 
-    for (std::size_t position = 0; position < scores.size(); ++position) {
-        scores[position] = dot_product(head.query, head.keys.subspan(position * kv_row_width, width)) * scale;
-    }
-    const auto largest_score = std::ranges::max(scores);
-    float      total         = 0;
-    for (auto & score : scores) {
-        score = std::exp(score - largest_score);
-        total += score;
+struct KVTile {
+    std::size_t first_position;
+    std::size_t key_count;
+};
+
+void attend_tile(const AttentionHead & head, std::size_t query_index, KVTile tile, OnlineSoftmax & softmax) {
+    const auto                           query  = head.queries.subspan(query_index * head.query_stride, head.width);
+    const auto                           output = head.output.subspan(query_index * head.query_stride, head.width);
+    std::array<float, ATTENTION_KV_TILE> score_tile;
+    const auto                           scores = std::span(score_tile).first(tile.key_count);
+    for (std::size_t index = 0; index < tile.key_count; ++index) {
+        const auto key = head.keys.subspan((tile.first_position + index) * head.kv_stride, head.width);
+        scores[index]  = dot_product(query, key) * head.scale;
     }
 
-    for (std::size_t position = 0; position < scores.size(); ++position) {
-        const auto probability = scores[position] / total;
-        const auto value       = head.values.subspan(position * kv_row_width, width);
-        for (std::size_t feature = 0; feature < width; ++feature) {
-            head.output[feature] += probability * value[feature];
+    const auto maximum = std::ranges::max(scores);
+    if (maximum > softmax.maximum) {
+        // Bring earlier tiles into the new exponential scale.
+        const auto rescale = std::exp(softmax.maximum - maximum);
+        softmax.sum *= rescale;
+        for (auto & feature : output) {
+            feature *= rescale;
+        }
+        softmax.maximum = maximum;
+    }
+
+    for (std::size_t index = 0; index < tile.key_count; ++index) {
+        const auto weight = std::exp(scores[index] - softmax.maximum);
+        const auto value  = head.values.subspan((tile.first_position + index) * head.kv_stride, head.width);
+        softmax.sum += weight;
+        for (std::size_t feature = 0; feature < head.width; ++feature) {
+            output[feature] += weight * value[feature];
+        }
+    }
+}
+
+void attend_head(const AttentionHead & head, std::size_t first_position, std::size_t query_count) {
+    std::array<OnlineSoftmax, ATTENTION_QUERY_TILE> softmax{};
+    const auto                                      visible_keys = first_position + query_count;
+
+    // Visit the same K/V tile for neighboring queries before advancing through the cache.
+    for (std::size_t first_key = 0; first_key < visible_keys;) {
+        const auto key_count = std::min(ATTENTION_KV_TILE, visible_keys - first_key);
+        for (std::size_t query_index = 0; query_index < query_count; ++query_index) {
+            const auto query_end = first_position + query_index + 1;
+            if (query_end > first_key) {
+                const KVTile tile{
+                    .first_position = first_key,
+                    .key_count      = std::min(key_count, query_end - first_key),
+                };
+                attend_tile(head, query_index, tile, softmax[query_index]);
+            }
+        }
+        first_key += key_count;
+    }
+
+    for (std::size_t query_index = 0; query_index < query_count; ++query_index) {
+        const auto output  = head.output.subspan(query_index * head.query_stride, head.width);
+        const auto inv_sum = 1.0F / softmax[query_index].sum;
+        for (auto & feature : output) {
+            feature *= inv_sum;
         }
     }
 }
@@ -87,26 +143,31 @@ void attend_head(const AttentionHead & head, std::size_t kv_row_width, std::span
 void causal_attention(std::span<const float>     queries,
                       const DenseLayerSequence & sequence,
                       std::span<float>           output,
-                      const DenseLayerConfig &   config,
-                      std::span<float>           scores) {
+                      const DenseLayerConfig &   config) {
     const auto query_row_width     = config.hidden_size;
     const auto head_width          = query_row_width / config.num_attention_heads;
     const auto kv_row_width        = config.num_key_value_heads * head_width;
     const auto queries_per_kv_head = config.num_attention_heads / config.num_key_value_heads;
+    const auto scale               = 1.0F / std::sqrt(static_cast<float>(head_width));
 
-    for (std::size_t token = 0; token < sequence.token_count; ++token) {
-        const auto visible_scores = scores.first(sequence.start_position + token + 1);
+    for (std::size_t first_query = 0; first_query < sequence.token_count;) {
+        const auto query_count = std::min(ATTENTION_QUERY_TILE, sequence.token_count - first_query);
         for (std::size_t head = 0; head < config.num_attention_heads; ++head) {
-            const auto          offset    = (token * query_row_width) + (head * head_width);
+            const auto          offset    = (first_query * query_row_width) + (head * head_width);
             const auto          kv_offset = (head / queries_per_kv_head) * head_width;
             const AttentionHead attention_head{
-                .query  = queries.subspan(offset, head_width),
-                .keys   = std::span(sequence.cache.keys).subspan(kv_offset),
-                .values = std::span(sequence.cache.values).subspan(kv_offset),
-                .output = output.subspan(offset, head_width),
+                .queries      = queries.subspan(offset),
+                .keys         = std::span(sequence.cache.keys).subspan(kv_offset),
+                .values       = std::span(sequence.cache.values).subspan(kv_offset),
+                .output       = output.subspan(offset),
+                .width        = head_width,
+                .query_stride = query_row_width,
+                .kv_stride    = kv_row_width,
+                .scale        = scale,
             };
-            attend_head(attention_head, kv_row_width, visible_scores);
+            attend_head(attention_head, sequence.start_position + first_query, query_count);
         }
+        first_query += query_count;
     }
 }
 
@@ -175,8 +236,7 @@ std::vector<float> DenseLayer::attention(std::span<const float>              nor
     const auto value = project(normalized, width, { .weights = weights_.value, .bias = weights_.value_bias });
 
     std::vector<float> attended(query.size(), 0.0F);
-    const auto         kv_width = (width / config_.num_attention_heads) * config_.num_key_value_heads;
-    std::vector<float> scores;
+    const auto         kv_width     = (width / config_.num_attention_heads) * config_.num_key_value_heads;
     std::size_t        token_offset = 0;
     for (const auto & sequence : sequences) {
         const auto query_rows = std::span(query).subspan(token_offset * width, sequence.token_count * width);
@@ -190,8 +250,7 @@ std::vector<float> DenseLayer::attention(std::span<const float>              nor
         cache.values.insert(cache.values.end(), value_rows.begin(), value_rows.end());
 
         const auto output = std::span(attended).subspan(token_offset * width, sequence.token_count * width);
-        scores.resize(std::max(scores.size(), sequence.start_position + sequence.token_count));
-        causal_attention(query_rows, sequence, output, config_, scores);
+        causal_attention(query_rows, sequence, output, config_);
         token_offset += sequence.token_count;
     }
     return project(attended, width, { .weights = weights_.attention_output, .bias = {} });
