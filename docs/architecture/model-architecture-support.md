@@ -95,6 +95,14 @@ Duc approved CPU prefill projections in Codex on December 5, 2026. The approved 
 
 The CPU decoder passes the prompt rows to each layer during prefill. During single-request decode it passes one token row. [CPU decode batching](/docs/architecture/cpp-module-design.md#cpu-decode-batching) uses the same projection for rows from multiple requests. The shared projection uses a single FP32 `cblas_sgemm` call when there are multiple rows and the dimensions fit BLAS. CMake enables that path with Apple Accelerate on macOS or OpenBLAS on Linux and Windows when it finds the corresponding library. Each output row receives the optional bias. Single-row calls, dimensions outside the BLAS path, and builds without either library use portable dot products. The decoder request owns the per-layer KV cache and token position. [Projection implementation](/src/model/cpu/cpu_ops.cpp)
 
+#### CPU tiled attention
+
+On December 8, 2026, Duc approved implementing FlashAttention-style tiling for the CPU decoder. The shared Qwen2 and Llama layer takes up to four neighboring queries and visits its request’s keys and values in tiles of up to 64 positions. Each query tracks a running maximum, softmax denominator, and weighted value sum. The fixed score buffer replaces the previous buffer sized to the visible context. RoPE, grouped-query head mapping, and the causal limit use each request’s own sequence positions. [CPU implementation](/src/model/cpu/dense_layer.cpp) · [FlashAttention paper](https://arxiv.org/abs/2205.14135) · [Attention optimization issue #81](https://github.com/ducnguyen67201/DuckInfer/issues/81)
+
+The tiled kernel reads the request’s contiguous working KV. Direct reads through a request’s page table are tracked in [paged KV issue #88](https://github.com/ducnguyen67201/DuckInfer/issues/88).
+
+Local verification on macOS arm64 with Accelerate compared full prefill, chunked prefill, and token-by-token decode for Qwen2 and Llama fixtures against scalar reference logits across tile boundaries. A pinned Qwen2.5-0.5B-Instruct checkpoint also reproduced the same greedy HTTP stream output as the previous kernel.
+
 #### CUDA prefill and decode
 
 The optional CUDA decoder for compatible Qwen2 and Llama checkpoints uploads weights once and allocates a GPU KV cache for each request. During prefill it passes the prompt rows through the shared dense layer. cuBLAS handles the linear projections. CUDA kernels handle embedding, RMSNorm, RoPE, causal grouped-query attention, SwiGLU, and residuals. Each subsequent decode step appends one token’s keys and values and attends over the valid cache prefix. Each forward pass copies input token IDs to the GPU and returns only the last row’s logits to the host sampler. [CUDA decoder](/src/model/cuda/cuda_dense_decoder_model.cpp) · [Build with CUDA](/docs/build.md#build-with-cuda)

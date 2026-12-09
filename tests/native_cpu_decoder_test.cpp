@@ -64,10 +64,15 @@ struct CheckpointOptions {
     std::string_view omitted_tensor;
     bool             position_dependent_attention = false;
     bool             nonfinite_decode_embedding   = false;
+    std::size_t      context_length               = 8;
+    std::size_t      layer_count                  = 1;
 };
 
 void write_checkpoint(const std::filesystem::path & directory, Family family, CheckpointOptions options = {}) {
-    duckinfer::test::write_file(directory / "config.json", decoder_config(family).dump());
+    auto config                       = decoder_config(family);
+    config["max_position_embeddings"] = options.context_length;
+    config["num_hidden_layers"]       = options.layer_count;
+    duckinfer::test::write_file(directory / "config.json", config.dump());
 
     auto        header = Json::object();
     std::string payload;
@@ -90,26 +95,32 @@ void write_checkpoint(const std::filesystem::path & directory, Family family, Ch
         options.nonfinite_decode_embedding ? std::numeric_limits<float>::quiet_NaN() : -1.0F;
     add_tensor("model.embed_tokens.weight", { 3, 2 }, { 1, 0, 0, 1, token_2_embedding, 0 });
     add_tensor("model.norm.weight", { 2 }, { 1, 1 });
-    add_tensor("model.layers.0.input_layernorm.weight", { 2 }, { 1, 1 });
-    add_tensor("model.layers.0.post_attention_layernorm.weight", { 2 }, { 1, 1 });
-    if (family == Family::Qwen2) {
-        for (const auto * name : { "q_proj", "k_proj", "v_proj" }) {
-            add_tensor(std::string("model.layers.0.self_attn.") + name + ".bias", { 2 }, { 0, 0 });
+    if (family == Family::Llama) {
+        if (options.nonfinite_decode_embedding) {
+            // Prompt 1 picks the nonfinite embedding, while prompt 0 keeps picking 0.
+            add_tensor("lm_head.weight", { 3, 2 }, { 1, 0, 0, 0, 0, 1 });
+        } else {
+            add_tensor("lm_head.weight", { 3, 2 }, { 1, 0, 0, 1, 2, 0 });
         }
-    } else if (options.nonfinite_decode_embedding) {
-        // Prompt 1 picks the nonfinite embedding, while prompt 0 keeps picking 0.
-        add_tensor("lm_head.weight", { 3, 2 }, { 1, 0, 0, 0, 0, 1 });
-    } else {
-        add_tensor("lm_head.weight", { 3, 2 }, { 1, 0, 0, 1, 2, 0 });
     }
     const float qk_scale = options.position_dependent_attention ? 1.0F : 0.0F;
-    add_tensor("model.layers.0.self_attn.q_proj.weight", { 2, 2 }, { qk_scale, 0, 0, qk_scale });
-    add_tensor("model.layers.0.self_attn.k_proj.weight", { 2, 2 }, { qk_scale, 0, 0, qk_scale });
-    add_tensor("model.layers.0.self_attn.v_proj.weight", { 2, 2 }, { 1, 0, 0, 1 });
-    add_tensor("model.layers.0.self_attn.o_proj.weight", { 2, 2 }, { 1, 0, 0, 1 });
-    add_tensor("model.layers.0.mlp.gate_proj.weight", { 1, 2 }, { 0, 0 });
-    add_tensor("model.layers.0.mlp.up_proj.weight", { 1, 2 }, { 0, 0 });
-    add_tensor("model.layers.0.mlp.down_proj.weight", { 2, 1 }, { 0, 0 });
+    for (std::size_t layer = 0; layer < options.layer_count; ++layer) {
+        const auto prefix = "model.layers." + std::to_string(layer) + ".";
+        add_tensor(prefix + "input_layernorm.weight", { 2 }, { 1, 1 });
+        add_tensor(prefix + "post_attention_layernorm.weight", { 2 }, { 1, 1 });
+        if (family == Family::Qwen2) {
+            for (const auto * name : { "q_proj", "k_proj", "v_proj" }) {
+                add_tensor(prefix + "self_attn." + name + ".bias", { 2 }, { 0, 0 });
+            }
+        }
+        add_tensor(prefix + "self_attn.q_proj.weight", { 2, 2 }, { qk_scale, 0, 0, qk_scale });
+        add_tensor(prefix + "self_attn.k_proj.weight", { 2, 2 }, { qk_scale, 0, 0, qk_scale });
+        add_tensor(prefix + "self_attn.v_proj.weight", { 2, 2 }, { 1, 0, 0, 1 });
+        add_tensor(prefix + "self_attn.o_proj.weight", { 2, 2 }, { 1, 0, 0, 1 });
+        add_tensor(prefix + "mlp.gate_proj.weight", { 1, 2 }, { 0, 0 });
+        add_tensor(prefix + "mlp.up_proj.weight", { 1, 2 }, { 0, 0 });
+        add_tensor(prefix + "mlp.down_proj.weight", { 2, 1 }, { 0, 0 });
+    }
 
     const auto  metadata = header.dump();
     std::string file;
@@ -173,6 +184,51 @@ void test_prefill_and_decode(Family family) {
     auto &       restored_request = dynamic_cast<CacheableDecoderRequest &>(*restored);
     restored_request.restore_kv_block(*source.copy_kv_block(0, first_token.size()), first_token.size());
     expect_logits(restored->forward(next_token), expected);
+}
+
+void test_long_context_attention(Family family) {
+    constexpr std::array<std::size_t, 3>      PREFIX_LENGTHS{ 69, 134, 197 };
+    constexpr std::size_t                     TOKEN_RUN             = 64;
+    constexpr std::size_t                     TOKEN_CHANGE_INTERVAL = 5;
+    constexpr std::uint32_t                   VOCABULARY_SIZE       = 3;
+    // A second layer makes causal masking errors on earlier queries visible in the final token's logits.
+    const duckinfer::test::TemporaryDirectory directory;
+    write_checkpoint(
+        directory.path(), family,
+        { .position_dependent_attention = true, .context_length = PREFIX_LENGTHS.back(), .layer_count = 2 });
+    const auto model      = load_decoder(directory.path(), family);
+    const auto chunked    = model->start_request();
+    const auto sequential = model->start_request();
+
+    std::array<std::uint32_t, PREFIX_LENGTHS.back()> prompt{};
+    for (std::size_t position = 0; position < prompt.size(); ++position) {
+        const auto run_token = static_cast<std::uint32_t>((position / TOKEN_RUN) % VOCABULARY_SIZE);
+        prompt[position]     = position % TOKEN_CHANGE_INTERVAL == 0 ? (run_token + 1) % VOCABULARY_SIZE : run_token;
+    }
+
+    // Reference final normalized features from FP64 scalar causal softmax over each prefix.
+    constexpr std::array REFERENCE{
+        std::array{ 1.08889596F, 0.90238856F },
+        std::array{ 0.03423971F, 1.41379839F },
+        std::array{ 1.03638169F, 0.96224315F },
+    };
+    const auto  head_scale = family == Family::Qwen2 ? -1.0F : 2.0F;
+    std::size_t start      = 0;
+    for (std::size_t index = 0; index < PREFIX_LENGTHS.size(); ++index) {
+        const auto end     = PREFIX_LENGTHS[index];
+        const auto segment = std::span(prompt).subspan(start, end - start);
+        for (const auto & token : segment.first(segment.size() - 1)) {
+            static_cast<void>(sequential->forward(std::span{ &token, 1 }));
+        }
+
+        const auto [x, y] = REFERENCE[index];
+        const std::array expected{ x, y, head_scale * x };
+        const auto       actual = chunked->forward(segment);
+        expect_logits(actual, sequential->forward(segment.last(1)));
+        expect_logits(actual, expected);
+        expect_logits(model->start_request()->forward(std::span(prompt).first(end)), expected);
+        start = end;
+    }
 }
 
 template <class Exception>
@@ -439,6 +495,8 @@ int main(int argc, char ** argv) {
         }
         test_prefill_and_decode(Family::Qwen2);
         test_prefill_and_decode(Family::Llama);
+        test_long_context_attention(Family::Qwen2);
+        test_long_context_attention(Family::Llama);
         test_decode_batch(Family::Qwen2);
         test_decode_batch(Family::Llama);
         test_decode_batch_sampling_failure();
