@@ -1,7 +1,7 @@
 """Exercise JSON and SSE chat completions through the loopback HTTP route."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from functools import partial
 import http.client
 from http import HTTPStatus
@@ -14,7 +14,7 @@ import signal
 import subprocess
 import sys
 import tempfile
-from threading import Thread
+from threading import Event, Thread
 import time
 
 
@@ -32,12 +32,14 @@ def chat_body(model, prompt, budget, **settings):
 
 
 @contextmanager
-def post_chat(port, body):
+def post_chat(port, body, *, on_submit=None):
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=8)
     try:
         connection.request(
             "POST", "/v1/chat/completions", json.dumps(body), {"Content-Type": "application/json"}
         )
+        if on_submit is not None:
+            on_submit()
         with connection.getresponse() as response:
             yield response
     finally:
@@ -62,7 +64,7 @@ def check_sse_headers(response):
     assert response.chunked, response.headers
 
 
-def check_sse_completion(response, model, text, finish_reason, prefix=(), *, usage=None):
+def read_sse_completion(response, model, prefix=(), *, usage=None):
     events = list(prefix)
     while (event := read_sse_event(response)) != b"[DONE]":
         events.append(json.loads(event))
@@ -84,8 +86,28 @@ def check_sse_completion(response, model, text, finish_reason, prefix=(), *, usa
     choices = [event["choices"][0] for event in events]
     assert choices[0]["delta"]["role"] == "assistant", choices
     assert all(choice["index"] == 0 and choice["finish_reason"] is None for choice in choices[:-1]), choices
-    assert choices[-1]["index"] == 0 and choices[-1]["finish_reason"] == finish_reason, choices
-    assert "".join(choice["delta"].get("content", "") for choice in choices) == text, choices
+    assert choices[-1]["index"] == 0 and choices[-1]["finish_reason"] in ("stop", "length"), choices
+    chunks = [choice["delta"]["content"] for choice in choices if "content" in choice["delta"]]
+    return completion_id, chunks, choices[-1]["finish_reason"]
+
+
+def check_sse_completion(response, model, text, finish_reason, prefix=(), *, usage=None):
+    _, chunks, reason = read_sse_completion(response, model, prefix, usage=usage)
+    assert reason == finish_reason and "".join(chunks) == text, (chunks, reason)
+
+
+def read_through_first_text(response):
+    check_sse_headers(response)
+    prefix = []
+    while True:
+        raw = read_sse_event(response)
+        assert raw != b"[DONE]", "The stream ended before yielding text"
+        event = json.loads(raw)
+        choice, = event["choices"]
+        assert choice["finish_reason"] is None, "The stream finished before yielding text"
+        prefix.append(event)
+        if choice["delta"].get("content"):
+            return prefix
 
 
 def check_replies(port, model):
@@ -169,7 +191,7 @@ def check_prefix_cache_replies(port, model, *, extended=False):
         assert choice["finish_reason"] == "length", payload
 
 
-def check_endpoint(command, ready_pattern, check, *, env=None):
+def check_endpoint(command, ready_pattern, check, *, env=None, on_log=None):
     with subprocess.Popen(
         command, stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT, text=True, start_new_session=True, env=env,
@@ -180,6 +202,8 @@ def check_endpoint(command, ready_pattern, check, *, env=None):
         def read_logs():
             for line in server.stdout:
                 logs.append(line)
+                if on_log is not None:
+                    on_log(line)
                 ready = re.search(ready_pattern, line)
                 if ready:
                     port.put(int(ready[1]))
@@ -206,7 +230,8 @@ def check_endpoint(command, ready_pattern, check, *, env=None):
         return logs
 
 
-def check_server(binary, model, check=check_replies, *, env=None, device=None, log_kv_cache=True, verbose=False):
+def check_server(binary, model, check=check_replies, *, env=None, device=None, log_kv_cache=True, verbose=False,
+                 on_log=None):
     command = [binary, "serve", "--port", "0", "--model", model]
     if device is not None:
         command.extend(["--device", device])
@@ -219,6 +244,7 @@ def check_server(binary, model, check=check_replies, *, env=None, device=None, l
         r"ws://127\.0\.0\.1:(\d+)/generate",
         lambda port: check(port, model),
         env=env,
+        on_log=on_log,
     )
 
 
@@ -353,13 +379,103 @@ def check_prefix_cache(binary, fixture_writer, model, device, *, extended=False)
     return summaries
 
 
+def check_decode_batching(binary, model, *, two_slots):
+    requests = [
+        chat_body(model, "Print the integers from 1 through 300, in order, one per line. Keep counting.",
+                  128, stream=True, temperature=0, repetition_penalty=1),
+        chat_body(model, "List twenty fruits with a short description of each.",
+                  12, stream=True, temperature=0, repetition_penalty=1),
+    ]
+    if two_slots:
+        requests.append(chat_body(model, "Write a short haiku about a sparrow.",
+                                  8, stream=True, temperature=0, repetition_penalty=1))
+
+    b_finished = Event()
+
+    def observe_log(line):
+        if line.endswith("Chat completed request_id=chat-2\n"):
+            b_finished.set()
+
+    def check_c_submission():
+        assert not b_finished.is_set(), "B finished before the client submitted C"
+
+    def check_streams(port, model):
+        with post_chat(port, requests[0]) as a:
+            a_prefix = read_through_first_text(a)
+            with post_chat(port, requests[1]) as b:
+                b_prefix = read_through_first_text(b)
+                if two_slots:
+                    with post_chat(port, requests[2], on_submit=check_c_submission) as c:
+                        check_sse_headers(c)
+                        c_result = read_sse_completion(c, model)
+                b_result = read_sse_completion(b, model, b_prefix)
+            a_result = read_sse_completion(a, model, a_prefix)
+
+        results = [a_result, b_result]
+        if two_slots:
+            results.append(c_result)
+        assert len({result[0] for result in results}) == len(requests), results
+        for request, (_, chunks, reason) in zip(requests, results):
+            with post_chat(port, request) as response:
+                check_sse_headers(response)
+                _, solo_chunks, solo_reason = read_sse_completion(response, model)
+                assert (chunks, reason) == (solo_chunks, solo_reason), (chunks, solo_chunks)
+
+        with ExitStack() as keep_b_open:
+            with post_chat(port, requests[0]) as a:
+                read_through_first_text(a)
+                b = keep_b_open.enter_context(post_chat(port, requests[1]))
+                b_prefix = read_through_first_text(b)
+            _, chunks, reason = read_sse_completion(b, model, b_prefix)
+            assert (chunks, reason) == b_result[1:], (chunks, reason)
+
+    logs = check_server(binary, model, check_streams, device="cpu", verbose=True, on_log=observe_log)
+    lifecycle = {}
+    first_batch = None
+    for index, line in enumerate(logs):
+        if batch := re.fullmatch(r"\(Engine pid=\d+\) INFO: CPU decode batch size=(\d+) request_ids=(.+)\n", line):
+            request_ids = batch[2].split(",")
+            assert int(batch[1]) == len(request_ids) == len(set(request_ids)), line
+            if first_batch is None and {"chat-1", "chat-2"}.issubset(request_ids):
+                first_batch = index
+        if event := re.fullmatch(r"\(Engine pid=\d+\) INFO: Chat (\w+) request_id=(chat-\d+)\n", line):
+            lifecycle[(event[2], event[1])] = index
+
+    a_end = lifecycle["chat-1", "completed"]
+    b_end = lifecycle["chat-2", "completed"]
+    assert first_batch is not None, "A and B never shared a model forward"
+    assert lifecycle["chat-2", "admitted"] < first_batch < min(a_end, b_end), logs[first_batch]
+    sys.stdout.write(logs[first_batch])
+
+    if two_slots:
+        c_start = lifecycle["chat-3", "admitted"]
+        assert b_end < c_start < a_end, [(index, logs[index].strip()) for index in (b_end, c_start, a_end)]
+        sys.stdout.writelines(logs[index] for index in (b_end, c_start, a_end))
+
+    cancel_a = f"chat-{2 * len(requests) + 1}"
+    cancel_b = f"chat-{2 * len(requests) + 2}"
+    a_cancel = lifecycle[cancel_a, "cancelled"]
+    assert a_cancel < lifecycle[cancel_b, "completed"] and (cancel_a, "completed") not in lifecycle, lifecycle
+    sys.stdout.writelines(logs[index] for index in (a_cancel, lifecycle[cancel_b, "completed"]))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary")
-    parser.add_argument("fixture_writer")
+    parser.add_argument("fixture_writer", nargs="?")
     parser.add_argument("gated_server", nargs="?")
     parser.add_argument("--prefix-cache-device", help="Run only the prefix cache test on cpu or cuda[:index].")
+    parser.add_argument("--decode-batching-model", help="Use a local Qwen2.5-0.5B-Instruct checkpoint to test CPU batching.")
+    parser.add_argument("--check-two-slot-admission", action="store_true", help="Also verify queue admission with a two-slot build.")
     args = parser.parse_args()
+    if args.decode_batching_model is not None:
+        check_decode_batching(args.binary, str(Path(args.decode_batching_model).resolve()),
+                              two_slots=args.check_two_slot_admission)
+        return
+    if args.check_two_slot_admission:
+        parser.error("--check-two-slot-admission requires --decode-batching-model")
+    if args.fixture_writer is None:
+        parser.error("fixture_writer is required for checkpoint fixture tests")
     if args.prefix_cache_device is not None:
         if not re.fullmatch(r"cpu|cuda(?::[0-9]+)?", args.prefix_cache_device):
             parser.error("--prefix-cache-device must be cpu or cuda[:index]")

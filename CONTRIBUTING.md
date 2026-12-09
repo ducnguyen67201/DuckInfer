@@ -84,6 +84,17 @@ Repeat the run and press Ctrl+C in A’s terminal after both streams emit text. 
 
 For the same check in the browser, use the prompts above in separate chats. After both replies start, switch back to A and select **Stop reply**, press **Esc**, or delete A’s chat. B should keep streaming. [Browser setup](/README.md#browser-chat) · [Concurrent stream design](/docs/architecture/cpp-module-design.md#concurrent-http-chat-streams)
 
+## Verify CPU decode batching
+
+Point the HTTP round-trip test at a local [Qwen2.5-0.5B-Instruct checkpoint with tokenizer files](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct/tree/7ae557604adf67be50417f59c2c2f167def9a775). The test starts a CPU server on a free loopback port, sends B after A starts streaming, and checks for a successful model forward listing both request IDs. It compares each stream's ordered text chunks and finish reason with its standalone result, checks for one terminal event and `[DONE]` per stream, and disconnects A in a second overlapping run while B completes.
+
+```sh
+python3 tests/chat_cpu_roundtrip_test.py ./build/duckinfer \
+  --decode-batching-model /path/to/qwen2.5-0.5b-instruct
+```
+
+For the two-slot admission check, make a temporary source copy, set `MAX_ACTIVE_GENERATIONS` to `2` in [`@/src/protocol/messages.hpp`](/src/protocol/messages.hpp), and build that copy. Point the same command at the two-slot binary and add `--check-two-slot-admission`. It submits C after B yields text and before the test sees B complete. The engine trace must show B completing, C entering the engine, and A completing, in that order. [CPU decode batching design](/docs/architecture/cpp-module-design.md#cpu-decode-batching)
+
 ## Verify checkpoint loading
 
 After building DuckInfer, run the following commands from the repository root in a POSIX shell. The verifier compares DuckInfer's config metadata and tensor samples with Python SafeTensors. The pinned Qwen2.5-0.5B-Instruct weights are about 988 MB. [Checkpoint files](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct/tree/7ae557604adf67be50417f59c2c2f167def9a775)

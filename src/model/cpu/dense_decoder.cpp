@@ -59,8 +59,7 @@ struct DenseDecoder::Weights {
     }
 
     std::vector<float> logits(std::span<const float> hidden) const {
-        const auto   last_token = hidden.last(config_.layer.hidden_size);
-        const auto   normalized = output_norm_.apply(last_token);
+        const auto   normalized = output_norm_.apply(hidden);
         const auto & projection = config_.tie_word_embeddings ? token_embedding_ : output_head_;
         return project(normalized, config_.layer.hidden_size, { .weights = projection, .bias = {} });
     }
@@ -84,15 +83,7 @@ class DenseDecoder::Request final : public CacheableDecoderRequest {
         layer_caches_(weights_->layers().size()) {}
 
     std::vector<float> forward(std::span<const std::uint32_t> token_ids) override {
-        const auto & config = weights_->config();
-        if (token_ids.empty() || token_ids.size() > config.layer.max_position_embeddings - position_) {
-            throw std::invalid_argument("Decoder request must append a nonempty sequence within the context length");
-        }
-        if (std::ranges::any_of(token_ids, [&](std::uint32_t id) {
-                return id >= config.vocab_size;
-            })) {
-            throw std::out_of_range("Decoder request token ID is outside the model vocabulary");
-        }
+        validate_append(token_ids);
 
         auto       hidden        = weights_->embed(token_ids);
         const auto cached_values = layer_caches_.front().keys.size();
@@ -101,7 +92,7 @@ class DenseDecoder::Request final : public CacheableDecoderRequest {
             for (std::size_t layer = 0; layer < layers.size(); ++layer) {
                 hidden = layers[layer].forward(hidden, position_, layer_caches_[layer]);
             }
-            auto logits = weights_->logits(hidden);
+            auto logits = weights_->logits(std::span(hidden).last(weights_->config().layer.hidden_size));
             position_ += token_ids.size();
             return logits;
         } catch (...) {
@@ -161,6 +152,20 @@ class DenseDecoder::Request final : public CacheableDecoderRequest {
     }
 
   private:
+    friend class DenseDecoder;
+
+    void validate_append(std::span<const std::uint32_t> token_ids) const {
+        const auto & config = weights_->config();
+        if (token_ids.empty() || token_ids.size() > config.layer.max_position_embeddings - position_) {
+            throw std::invalid_argument("Decoder request must append a nonempty sequence within the context length");
+        }
+        if (std::ranges::any_of(token_ids, [&](std::uint32_t id) {
+                return id >= config.vocab_size;
+            })) {
+            throw std::out_of_range("Decoder request token ID is outside the model vocabulary");
+        }
+    }
+
     std::size_t kv_row_width() const {
         const auto & config = weights_->config().layer;
         return (config.hidden_size / config.num_attention_heads) * config.num_key_value_heads;
@@ -188,6 +193,55 @@ DecoderLimits DenseDecoder::limits() const {
 
 std::unique_ptr<DecoderRequest> DenseDecoder::start_request() const {
     return std::make_unique<Request>(weights_);
+}
+
+std::vector<float> DenseDecoder::forward_decode_batch(std::span<const DecodeBatchRow> rows) const {
+    if (rows.empty()) {
+        throw std::invalid_argument("CPU decode batch must contain at least one request");
+    }
+
+    std::vector<Request *>     requests;
+    std::vector<std::uint32_t> tokens;
+    requests.reserve(rows.size());
+    tokens.reserve(rows.size());
+    for (const auto & row : rows) {
+        auto * request = dynamic_cast<Request *>(&row.request);
+        if (request == nullptr || request->weights_ != weights_) {
+            throw std::invalid_argument("CPU decode batch request belongs to a different decoder");
+        }
+        if (std::ranges::find(requests, request) != requests.end()) {
+            throw std::invalid_argument("CPU decode batch cannot append twice to the same request");
+        }
+        request->validate_append(std::span{ &row.previous_token, 1 });
+        requests.push_back(request);
+        tokens.push_back(row.previous_token);
+    }
+
+    auto                            hidden = weights_->embed(tokens);
+    std::vector<DenseLayerSequence> sequences;
+    sequences.reserve(requests.size());
+    try {
+        const auto layers = weights_->layers();
+        for (std::size_t layer = 0; layer < layers.size(); ++layer) {
+            sequences.clear();
+            for (auto * request : requests) {
+                sequences.push_back({ request->position_, 1, request->layer_caches_[layer] });
+            }
+            hidden = layers[layer].forward(hidden, sequences);
+        }
+
+        auto logits = weights_->logits(hidden);
+        for (auto * request : requests) {
+            ++request->position_;
+        }
+        return logits;
+    } catch (...) {
+        // Commit positions only after every row has logits so failure can roll back all KV appends.
+        for (auto * request : requests) {
+            request->truncate_layer_caches(request->position_ * request->kv_row_width());
+        }
+        throw;
+    }
 }
 
 }  // namespace duckinfer::model::cpu

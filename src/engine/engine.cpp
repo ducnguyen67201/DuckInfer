@@ -24,12 +24,14 @@
 #include <limits>
 #include <list>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <utility>
 #include <variant>
+#include <vector>
 #include <zmq.hpp>
 #include <zmq_addon.hpp>
 
@@ -153,18 +155,24 @@ class GenerationManager {
         std::uint32_t                          sequence = 0;
     };
 
-    std::list<ActiveGeneration>::iterator find(std::string_view                  routing_identity,
-                                               const protocol::EngineRequestId & request_id);
-    bool                                  send_event(std::string_view routing_identity, const auto & event);
-    ModelRunner::Generation               prefill(ActiveGeneration & active) const;
-    void                                  log_cache_memory(const ActiveGeneration & active) const;
-    bool                                  advance_request(ActiveGeneration & active);
+    using ActiveIterator = std::list<ActiveGeneration>::iterator;
+
+    ActiveIterator          find(std::string_view routing_identity, const protocol::EngineRequestId & request_id);
+    bool                    send_event(std::string_view routing_identity, const auto & event);
+    ModelRunner::Generation prefill(ActiveGeneration & active) const;
+    void                    log_cache_memory(const ActiveGeneration & active) const;
+    void                    fail_generation(const ActiveGeneration & active, bool invalid_request, std::string message);
+    void publish_step(ActiveIterator entry, ModelRunner::Generation & generation, ModelRunner::GenerationStep step);
+    void advance_one(ActiveIterator generation);
+    void advance_ready();
+    void log_decode_batch(std::span<const ActiveIterator> batch) const;
 
     zmq::socket_t &             socket_;
     const ModelRunner *         model_runner_;
     KVCacheManager *            kv_cache_;
     KVCacheLogging              cache_logging_;
     std::list<ActiveGeneration> active_;
+    bool                        prefill_next_ = true;
 };
 
 GenerationManager::GenerationManager(zmq::socket_t &     socket,
@@ -232,53 +240,133 @@ ModelRunner::Generation GenerationManager::prefill(ActiveGeneration & active) co
     return model_runner_->start_generation(prompt, request.max_new_tokens, request.sampling, on_prefill, kv_cache_);
 }
 
-// Returns true when this generation needs another turn.
-bool GenerationManager::advance_request(ActiveGeneration & active) {
+void GenerationManager::fail_generation(const ActiveGeneration & active, bool invalid_request, std::string message) {
+    const auto & request_id = active.request.request_id;
+    log_chat_event("failed", request_id.value());
+    send_event(active.routing_identity, protocol::GenerationFailure{ request_id, invalid_request, std::move(message) });
+}
+
+void GenerationManager::publish_step(ActiveIterator              entry,
+                                     ModelRunner::Generation &   generation,
+                                     ModelRunner::GenerationStep step) {
+    const auto & active  = *entry;
     const auto & request = active.request;
-    const auto   fail    = [&](bool invalid_request, std::string message) {
-        log_chat_event("failed", request.request_id.value());
-        send_event(active.routing_identity,
-                        protocol::GenerationFailure{ request.request_id, invalid_request, std::move(message) });
-        return false;
+    if (request.stream && !step.reached_eos) {
+        const protocol::GeneratedToken token{ request.request_id, ++entry->sequence, step.token_id };
+        if (!send_event(active.routing_identity, token)) {
+            active_.erase(entry);
+            return;
+        }
+    }
+    if (!step.finished) {
+        active_.splice(active_.end(), active_, entry);
+        return;
+    }
+
+    log_chat_event("completed", request.request_id.value());
+    log_cache_memory(active);
+    const protocol::Generated result{
+        request.request_id,
+        std::move(generation).take_tokens(),
+        step.reached_eos,
     };
+    send_event(active.routing_identity, result);
+    active_.erase(entry);
+}
+
+void GenerationManager::advance_one(ActiveIterator generation) {
+    auto & active = *generation;
     try {
         if (!active.generation) {
             active.generation.emplace(prefill(active));
         }
-
-        const auto step = active.generation->advance();
-        if (request.stream && !step.reached_eos) {
-            const protocol::GeneratedToken token{ request.request_id, ++active.sequence, step.token_id };
-            if (!send_event(active.routing_identity, token)) {
-                return false;
-            }
-        }
-        if (!step.finished) {
-            return true;
-        }
-
-        log_chat_event("completed", request.request_id.value());
-        log_cache_memory(active);
-        send_event(
-            active.routing_identity,
-            protocol::Generated{ request.request_id, std::move(*active.generation).take_tokens(), step.reached_eos });
+        auto & state = *active.generation;
+        publish_step(generation, state, state.advance());
+        return;
     } catch (const std::invalid_argument & error) {
-        return fail(true, error.what());
+        fail_generation(active, true, error.what());
     } catch (const std::out_of_range & error) {
-        return fail(true, error.what());
+        fail_generation(active, true, error.what());
     } catch (const zmq::error_t &) {
         throw;
     } catch (const std::exception & error) {
         const Palette diagnostics(stderr);
         std::cerr << diagnostics.apply(Style::Error, "Model generation failed:") << ' ' << error.what() << '\n';
-        return fail(false, "Model generation failed");
+        fail_generation(active, false, "Model generation failed");
     }
-    return false;
+    active_.erase(generation);
 }
 
-std::list<GenerationManager::ActiveGeneration>::iterator GenerationManager::find(
-    std::string_view                  routing_identity,
-    const protocol::EngineRequestId & request_id) {
+void GenerationManager::log_decode_batch(std::span<const ActiveIterator> batch) const {
+    if (cache_logging_ != KVCacheLogging::Verbose) {
+        return;
+    }
+    std::string request_ids;
+    for (const auto generation : batch) {
+        const auto & request_id = generation->request.request_id.value();
+        if (is_chat_request_id(request_id)) {
+            if (!request_ids.empty()) {
+                request_ids += ',';
+            }
+            request_ids += request_id;
+        }
+    }
+    if (!request_ids.empty()) {
+        std::fprintf(stderr, "(Engine pid=%d) INFO: CPU decode batch size=%zu request_ids=%s\n",
+                     static_cast<int>(uv_os_getpid()), batch.size(), request_ids.c_str());
+    }
+}
+
+void GenerationManager::advance_ready() {
+    std::array<ActiveIterator, protocol::MAX_ACTIVE_GENERATIONS>            selected;
+    std::array<ModelRunner::Generation *, protocol::MAX_ACTIVE_GENERATIONS> rows;
+    std::size_t                                                             count = 0;
+    for (auto generation = active_.begin(); generation != active_.end(); ++generation) {
+        if (generation->generation) {
+            selected[count] = generation;
+            rows[count]     = &*generation->generation;
+            ++count;
+        }
+    }
+    if (count == 1) {
+        advance_one(selected.front());
+        return;
+    }
+
+    const auto                                  batch = std::span(selected).first(count);
+    std::vector<ModelRunner::DecodeBatchResult> results;
+    try {
+        results = model_runner_->advance_decode_batch(std::span(rows).first(count));
+    } catch (const std::exception & error) {
+        const Palette diagnostics(stderr);
+        std::cerr << diagnostics.apply(Style::Error, "CPU decode batch failed:") << ' ' << error.what() << '\n';
+        for (const auto generation : batch) {
+            fail_generation(*generation, false, "Model generation failed");
+            active_.erase(generation);
+        }
+        return;
+    }
+    log_decode_batch(batch);
+    for (std::size_t row = 0; row < batch.size(); ++row) {
+        const auto generation = batch[row];
+        try {
+            if (const auto * error = std::get_if<std::exception_ptr>(&results[row])) {
+                std::rethrow_exception(*error);
+            }
+            publish_step(generation, *rows[row], std::get<ModelRunner::GenerationStep>(results[row]));
+        } catch (const zmq::error_t &) {
+            throw;
+        } catch (const std::exception & error) {
+            const Palette diagnostics(stderr);
+            std::cerr << diagnostics.apply(Style::Error, "Model generation failed:") << ' ' << error.what() << '\n';
+            fail_generation(*generation, false, "Model generation failed");
+            active_.erase(generation);
+        }
+    }
+}
+
+GenerationManager::ActiveIterator GenerationManager::find(std::string_view                  routing_identity,
+                                                          const protocol::EngineRequestId & request_id) {
     return std::ranges::find_if(active_, [&](const ActiveGeneration & generation) {
         return generation.routing_identity == routing_identity && generation.request.request_id == request_id;
     });
@@ -316,12 +404,26 @@ void GenerationManager::advance() {
     if (active_.empty()) {
         return;
     }
-    const auto generation = active_.begin();
-    if (advance_request(*generation)) {
-        active_.splice(active_.end(), active_, generation);
-    } else {
-        active_.erase(generation);
+    if (!model_runner_->supports_decode_batch()) {
+        advance_one(active_.begin());
+        return;
     }
+
+    const auto pending      = std::ranges::find_if(active_, [](const ActiveGeneration & active) {
+        return !active.generation;
+    });
+    const bool decode_ready = std::ranges::any_of(active_, [](const ActiveGeneration & active) {
+        return active.generation.has_value();
+    });
+    // Give both whole-prompt prefill and ongoing decodes a turn while both are ready.
+    if (pending != active_.end() && (prefill_next_ || !decode_ready)) {
+        prefill_next_ = false;
+        advance_one(pending);
+        return;
+    }
+
+    prefill_next_ = true;
+    advance_ready();
 }
 
 void reply_to_submit(zmq::socket_t &          socket,

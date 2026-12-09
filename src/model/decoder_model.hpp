@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -23,12 +24,24 @@ class DecoderRequest {
     virtual std::vector<float> forward(std::span<const std::uint32_t> token_ids) = 0;
 };
 
+struct DecodeBatchRow {
+    DecoderRequest & request;
+    std::uint32_t    previous_token;
+};
+
 class DecoderModel {
   public:
     virtual ~DecoderModel() = default;
 
     virtual DecoderLimits                   limits() const        = 0;
     virtual std::unique_ptr<DecoderRequest> start_request() const = 0;
+
+    virtual bool supports_decode_batch() const noexcept { return false; }
+
+    // Appends one token to each request and returns vocabulary logits in row order.
+    virtual std::optional<std::vector<float>> forward_decode_batch(std::span<const DecodeBatchRow> /*rows*/) const {
+        return std::nullopt;
+    }
 };
 
 }  // namespace duckinfer::model

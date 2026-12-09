@@ -8,10 +8,12 @@
 #include "model/safetensors.hpp"
 
 #include <memory>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace duckinfer::model::llama {
 namespace {
@@ -51,6 +53,10 @@ DecoderLimits LlamaModel::limits() const {
 
 std::unique_ptr<DecoderRequest> LlamaModel::start_request() const {
     return decoder_.start_request();
+}
+
+std::optional<std::vector<float>> LlamaModel::forward_decode_batch(std::span<const DecodeBatchRow> rows) const {
+    return decoder_.forward_decode_batch(rows);
 }
 
 }  // namespace duckinfer::model::llama
