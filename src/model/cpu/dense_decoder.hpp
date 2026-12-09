@@ -5,6 +5,8 @@
 #include "model/dense_decoder_config.hpp"
 
 #include <memory>
+#include <span>
+#include <vector>
 
 namespace duckinfer::model::cpu {
 
@@ -15,6 +17,7 @@ class DenseDecoder {
 
     DecoderLimits                   limits() const;
     std::unique_ptr<DecoderRequest> start_request() const;
+    std::vector<float>              forward_decode_batch(std::span<const DecodeBatchRow> rows) const;
 
   private:
     struct Weights;

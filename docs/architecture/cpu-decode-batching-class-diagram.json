@@ -1,0 +1,176 @@
+{
+  "schema_version": 1,
+  "diagram_type": "class",
+  "meta": {
+    "title": "DuckInfer #9 · Proposed engine-side UML",
+    "output": "cpu-decode-batching-class-diagram.html",
+    "quality_profile": "showcase",
+    "locale": "en",
+    "repository": {
+      "url": "https://github.com/ducnguyen67201/DuckInfer.git",
+      "revision": "ae0d62a710bed89e7ae601c84948d2e0357a43b7"
+    }
+  },
+  "layout": { "mode": "grid", "typeW": 200, "typeMaxW": 268, "gapX": 92, "gapY": 76 },
+  "types": [
+    {
+      "id": "engine-endpoint",
+      "label": "EngineEndpoint",
+      "kind": "class",
+      "sublabel": "Engine-side ZeroMQ endpoint",
+      "row": 0, "col": 0,
+      "methods": [
+        { "name": "serve", "visibility": "public" }
+      ],
+      "sources": [
+        { "path": "src/engine/engine.hpp", "line": 17, "end_line": 34, "label": "ROUTER socket and serve entry" },
+        { "path": "src/engine/engine.cpp", "line": 392, "end_line": 417, "label": "Creates the loop-scoped manager" }
+      ]
+    },
+    {
+      "id": "engine",
+      "label": "Engine",
+      "kind": "class",
+      "sublabel": "One engine instance per child PID",
+      "row": 0, "col": 1,
+      "sources": [
+        { "path": "src/engine/engine.hpp", "line": 37, "end_line": 49, "label": "Engine ownership" },
+        { "path": "src/engine/engine.cpp", "line": 430, "end_line": 448, "label": "One model-backed serving loop" },
+        { "path": "src/main.cpp", "line": 130, "end_line": 138, "label": "Starts the engine child" }
+      ]
+    },
+    {
+      "id": "model-runner",
+      "label": "ModelRunner",
+      "kind": "class",
+      "sublabel": "#9 adds batched decode execution",
+      "row": 0, "col": 2,
+      "methods": [
+        { "name": "start_generation", "parameters": "prompt, …", "returns": "Generation", "visibility": "public" },
+        { "name": "advance_decode_batch", "parameters": "Generation&[]", "returns": "GenerationStep[]", "visibility": "public", "change": "added" }
+      ],
+      "sources": [
+        { "path": "src/engine/model_runner.hpp", "line": 71, "end_line": 95, "label": "Runner owns one decoder" },
+        { "path": "src/engine/model_runner.cpp", "line": 229, "end_line": 240, "label": "Current sampling and decode entry" }
+      ]
+    },
+    {
+      "id": "generation-manager",
+      "label": "GenerationManager",
+      "kind": "class",
+      "sublabel": "Engine scheduler · #9 selects a batch",
+      "row": 1, "col": 0,
+      "methods": [
+        { "name": "admit", "parameters": "route, request", "visibility": "public" },
+        { "name": "cancel", "parameters": "route, request_id", "visibility": "public" },
+        { "name": "advance", "visibility": "public", "change": "modified" }
+      ],
+      "sources": [
+        { "path": "src/engine/engine.cpp", "line": 134, "end_line": 168, "label": "Current manager and borrowed runner" },
+        { "path": "src/engine/engine.cpp", "line": 287, "end_line": 325, "label": "Admission, cancellation and rotation" },
+        { "path": "src/protocol/messages.hpp", "line": 15, "end_line": 18, "label": "Five active slots today" }
+      ]
+    },
+    {
+      "id": "decoder-model",
+      "label": "DecoderModel",
+      "kind": "interface",
+      "sublabel": "Loaded backend · optional CPU batch",
+      "row": 1, "col": 2,
+      "methods": [
+        { "name": "start_request", "returns": "unique_ptr<DecoderRequest>", "visibility": "public", "abstract": true },
+        { "name": "forward_decode_batch", "parameters": "DecodeBatchRow[]", "returns": "optional<LogitsRows>", "visibility": "public", "change": "added" }
+      ],
+      "sources": [
+        { "path": "src/model/decoder_model.hpp", "line": 18, "end_line": 32, "label": "Current backend interfaces" },
+        { "path": "src/model/qwen2/qwen2_model.cpp", "line": 42, "end_line": 50, "label": "CPU adapter delegates to DenseDecoder" }
+      ]
+    },
+    {
+      "id": "active-generation",
+      "label": "ActiveGeneration",
+      "kind": "record",
+      "sublabel": "One record per admitted request",
+      "row": 2, "col": 0,
+      "attributes": [
+        { "name": "request", "type": "Generate", "visibility": "public" },
+        { "name": "routing_identity", "type": "string", "visibility": "public" },
+        { "name": "sequence", "type": "uint32", "visibility": "public" },
+        { "name": "generation", "type": "optional<Generation>", "visibility": "public" }
+      ],
+      "sources": [
+        { "path": "src/engine/engine.cpp", "line": 148, "end_line": 154, "label": "Admitted request record" },
+        { "path": "src/engine/engine.cpp", "line": 244, "end_line": 251, "label": "Generation appears at prefill" }
+      ]
+    },
+    {
+      "id": "generation",
+      "label": "ModelRunner::Generation",
+      "kind": "class",
+      "sublabel": "Per-chat token and sampling state",
+      "row": 2, "col": 1,
+      "attributes": [
+        { "name": "sampler_", "type": "TokenSampler", "visibility": "private" },
+        { "name": "tokens_", "type": "TokenId[]", "visibility": "private" }
+      ],
+      "methods": [
+        { "name": "sample_step", "parameters": "logits", "returns": "GenerationStep", "visibility": "private", "change": "added" }
+      ],
+      "sources": [
+        { "path": "src/engine/model_runner.hpp", "line": 41, "end_line": 61, "label": "Generation owns sampler and request" },
+        { "path": "src/engine/model_runner.cpp", "line": 229, "end_line": 240, "label": "Prefill logits supply first token" }
+      ]
+    },
+    {
+      "id": "decoder-request",
+      "label": "DecoderRequest",
+      "kind": "interface",
+      "sublabel": "Backend owns this chat’s working KV",
+      "row": 2, "col": 2,
+      "methods": [
+        { "name": "forward", "parameters": "token_ids", "returns": "Logits", "visibility": "public", "abstract": true }
+      ],
+      "sources": [
+        { "path": "src/model/decoder_model.hpp", "line": 18, "end_line": 24, "label": "Single-request forward contract" },
+        { "path": "src/model/cpu/dense_decoder.cpp", "line": 169, "end_line": 190, "label": "CPU request owns KV and position" }
+      ]
+    }
+  ],
+  "relationships": [
+    { "id": "engine-owns-endpoint", "from": "engine", "to": "engine-endpoint", "kind": "composition", "label": "1 endpoint" },
+    { "id": "engine-owns-runner", "from": "engine", "to": "model-runner", "kind": "composition", "label": "0..1 runner" },
+    { "id": "endpoint-creates-manager", "from": "engine-endpoint", "to": "generation-manager", "kind": "dependency", "label": "Creates 1 per serve loop" },
+    { "id": "manager-borrows-runner", "from": "generation-manager", "to": "model-runner", "kind": "association", "label": "Borrows runner for batch", "emphasis": true },
+    { "id": "manager-owns-records", "from": "generation-manager", "to": "active-generation", "kind": "composition", "label": "0..5 active records" },
+    { "id": "record-owns-generation", "from": "active-generation", "to": "generation", "kind": "composition", "label": "0..1" },
+    { "id": "runner-owns-model", "from": "model-runner", "to": "decoder-model", "kind": "composition", "label": "1 loaded backend" },
+    { "id": "generation-owns-request", "from": "generation", "to": "decoder-request", "kind": "composition", "label": "1 private request" },
+    { "id": "model-creates-request", "from": "decoder-model", "to": "decoder-request", "kind": "dependency", "label": "Creates via start_request" }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Process boundary",
+      "items": [
+        "The gateway’s EngineWorker sends commands over ZeroMQ. The classes shown here live inside the engine child.",
+        "One loaded ModelRunner serves multiple active generation records."
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "One temporary batch",
+      "items": [
+        "A proposed DecodeBatchRow borrows the DecoderRequest and carries its last sampled token.",
+        "ModelRunner passes each logits row to that Generation’s proposed sample_step operation."
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "First slice",
+      "items": [
+        "The scheduler runs each whole prefill separately and batches only decode-ready requests.",
+        "The single-request forward remains the entry point for prefill, CLI generation and backends with single-request decode."
+      ]
+    }
+  ]
+}

@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <limits>
 #include <memory>
 #include <new>
@@ -232,6 +233,10 @@ ModelRunner::GenerationStep ModelRunner::Generation::advance() {
     }
     const auto logits =
         tokens_.empty() ? std::move(prefill_logits_) : request_->forward(std::span{ &tokens_.back(), 1 });
+    return sample_step(logits);
+}
+
+ModelRunner::GenerationStep ModelRunner::Generation::sample_step(std::span<const float> logits) {
     const auto token_id = sampler_.select(logits, limits_.vocabulary_size);
     tokens_.push_back(token_id);
 
@@ -290,6 +295,51 @@ ModelRunner::Generation ModelRunner::start_generation(std::span<const std::uint3
                                      prefill_with_cache(*cache_request, prompt, reused_tokens.value_or(0), *kv_cache) :
                                      request->forward(prompt);
     return generation;
+}
+
+bool ModelRunner::supports_decode_batch() const noexcept {
+    return decoder_ && decoder_->supports_decode_batch();
+}
+
+std::vector<ModelRunner::DecodeBatchResult> ModelRunner::advance_decode_batch(
+    std::span<Generation * const> generations) const {
+    if (generations.empty()) {
+        return {};
+    }
+
+    std::vector<model::DecodeBatchRow> rows;
+    rows.reserve(generations.size());
+    for (const auto * generation : generations) {
+        if (generation == nullptr || !generation->request_ || generation->finished_ || generation->tokens_.empty()) {
+            throw std::logic_error("A generation in the batch is not ready for decode");
+        }
+        rows.push_back({ *generation->request_, generation->tokens_.back() });
+    }
+
+    const auto                     vocabulary_size = decoder().limits().vocabulary_size;
+    std::vector<DecodeBatchResult> results;
+    results.reserve(generations.size());
+    const auto logits = decoder().forward_decode_batch(rows);
+    if (!logits) {
+        throw std::logic_error("The decoder does not support batched decode");
+    }
+    if (vocabulary_size == 0 || logits->size() / vocabulary_size != rows.size() ||
+        logits->size() % vocabulary_size != 0) {
+        throw std::runtime_error("Decoder produced invalid batched logits");
+    }
+
+    const auto logits_rows = std::span<const float>(*logits);
+    for (std::size_t row = 0; row < generations.size(); ++row) {
+        auto &     generation = *generations[row];
+        const auto row_logits = logits_rows.subspan(row * vocabulary_size, vocabulary_size);
+        try {
+            results.emplace_back(generation.sample_step(row_logits));
+        } catch (const std::exception &) {
+            generation.finished_ = true;
+            results.emplace_back(std::current_exception());
+        }
+    }
+    return results;
 }
 
 std::vector<std::uint32_t> ModelRunner::generate(std::span<const std::uint32_t> prompt,

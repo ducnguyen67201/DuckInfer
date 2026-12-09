@@ -2,11 +2,11 @@
 
 [Back to the system overview](/docs/architecture/README.md#system-overview) · [Editable diagram source](/docs/architecture/cpp-module-design.json)
 
-**Status** · CPU and CUDA generation for HTTP chat with JSON and SSE responses · Up to five active HTTP chat generations per engine · Fixed replies on WebSocket `/generate`. `duckinfer serve` starts the engine in a separate process and opens the loopback gateway. [Run the server](/README.md#run-the-server) · [HTTP chat completions](/README.md#http-chat-completions)
+**Status** · Native CPU and CUDA inference for HTTP chat with JSON and SSE responses · Fixed replies on WebSocket `/generate`. `duckinfer serve` starts the engine in a separate process and opens the loopback gateway. [Run the server](/README.md#run-the-server) · [HTTP chat completions](/README.md#http-chat-completions)
 
 ![Proposed C++ class structure. Gateway handles the client side and uses a RequestStreamRouter to deliver replies. Engine coordinates inference using a Scheduler to choose work and a ModelRunner to execute it.](/docs/architecture/cpp-module-design.svg)
 
-The arrows show the intended dependencies within each process. The [concurrent HTTP chat diagram](#concurrent-http-chat-streams) details the current gateway and engine scheduling path.
+The arrows show the intended dependencies within each process. The [concurrent streams section](#concurrent-http-chat-streams) describes gateway routing, and the [CPU decode batching section](#cpu-decode-batching) describes current CPU scheduling.
 
 ## Gateway process
 
@@ -28,21 +28,35 @@ The engine owns the prepared decoder for the server’s lifetime. The gateway lo
 
 #### Concurrent HTTP chat streams
 
-![Two HTTP clients illustrate overlapping requests. One ZeroMQ connection carries generation commands, cancellations, and replies. The engine rotates through active requests, each with its own working KV buffers and access to the shared prompt prefix cache.](/docs/architecture/concurrent-http-chat-architecture.svg)
+![Approved issue #78 design. Two HTTP clients use one ZeroMQ connection for generation commands, cancellations, and replies. The original engine design rotated individual decode turns across active requests.](/docs/architecture/concurrent-http-chat-architecture.svg)
 
 On December 7, 2026, Duc approved the two-stream design in the Codex discussion for [issue #78](https://github.com/ducnguyen67201/DuckInfer/issues/78). That approval covered two active generations, alternating individual decode turns, routing by the existing request ID, and request-scoped cancellation. Alternating turns lets the second stream produce output while the first is active and reuses the decoder’s single-request operations. [Rendered architecture](/docs/architecture/concurrent-http-chat-architecture.svg) · [Editable architecture](/docs/architecture/concurrent-http-chat-architecture.json)
 
-The current implementation sets the limit to five active HTTP chat generations per engine. A single decode turn still advances one request. Running tokens from multiple requests in one model step is the [continuous batching follow-up](https://github.com/ducnguyen67201/DuckInfer/issues/9).
-
-The gateway queues up to 64 waiting requests. One worker-owned DEALER socket carries generation commands and replies for all active requests through the engine’s ROUTER socket. The worker checks each request’s token sequence and routes events by internal request ID. An SSE disconnect or an active generation timeout sends a cancellation command on that connection. The engine matches the cancellation using the ROUTER identity and request ID together. [Gateway worker](/src/gateway/engine_worker.cpp) · [Engine endpoint](/src/engine/engine.cpp)
-
-The engine endpoint passes generation and cancellation commands to `GenerationManager`. The manager owns the active requests, prefills each admitted request, and advances one decode step per turn in round-robin order. Each generation owns its sampler, token position, output IDs, and working KV buffers. Completion, failure, or cancellation releases that state. Valid snapshots from prefill can stay in the shared [prompt prefix cache](#kv-prefix-cache). `ModelRunner::generate()` uses the same generation state to run one request to completion for the CLI.
+The gateway allows up to five active HTTP chat generations per engine and queues up to 64 waiting requests. One worker-owned DEALER socket carries generation commands and replies for all active requests through the engine’s ROUTER socket. The worker checks each request’s token sequence and routes events by internal request ID. An SSE disconnect or an active generation timeout sends a cancellation command on that connection. The engine matches the cancellation using the ROUTER identity and request ID together. [Gateway worker](/src/gateway/engine_worker.cpp) · [Engine endpoint](/src/engine/engine.cpp)
 
 The two-stream overlap and disconnect checks passed on macOS arm64 with the CPU backend and the pinned Qwen2.5-0.5B-Instruct checkpoint. Verification on CUDA, Linux, and Windows is pending. [Reproduce the checks](/CONTRIBUTING.md#verify-overlapping-http-chat-streams)
 
 ## Engine process
 
 `Engine` owns the `EngineEndpoint`, which binds a ZMQ ROUTER socket. The ZMQ routing identity selects the destination connection. The request ID ties the reply to its request. At startup, `ModelRunner` gets its decoder from the device factory. By default the engine selects CUDA for a compatible Qwen2 or Llama checkpoint when CUDA is available, and the CPU decoder otherwise. [Decoder device selection](/docs/architecture/model-architecture-support.md#decoder-device-selection) · [`@/src/engine/engine.hpp`](/src/engine/engine.hpp) · [`@/src/engine/model_runner.hpp`](/src/engine/model_runner.hpp)
+
+### CPU decode batching
+
+Duc approved the design below in the Codex discussion on December 7, 2026, for [issue #9](https://github.com/ducnguyen67201/DuckInfer/issues/9). The approval covers one gateway and one engine process on the same machine, an engine-side scheduler, and a shared CPU model forward for ready decode requests. Each prompt is prefilled as a separate action. CUDA retains the round-robin single-request path. [Issue #82](https://github.com/ducnguyen67201/DuckInfer/issues/82) tracks routing and autoscaling across GPU replicas on Kubernetes.
+
+The diagrams are snapshots of the approved design. Their source references point to the code that informed the proposal.
+
+1. [Process boundaries](/docs/architecture/cpu-decode-batching-architecture.svg) shows the gateway, the single engine process, and request-local KV state. [Editable architecture source](/docs/architecture/cpu-decode-batching-architecture.json)
+2. [One batch across the processes](/docs/architecture/cpu-decode-process-flow.svg) follows chats A and B from HTTP requests to a shared CPU forward and back to separate SSE streams. [Editable process flow source](/docs/architecture/cpu-decode-process-flow.json)
+3. [Engine classes](/docs/architecture/cpu-decode-batching-class-diagram.svg) shows which classes select work, run the batch, and own each request's state. [Editable class diagram source](/docs/architecture/cpu-decode-batching-class-diagram.json)
+
+`GenerationManager` owns the active requests and selects work inside the engine process. It alternates a whole-prompt prefill with a decode turn when both are available. Prefill samples the first output token. On a decode turn, each ready request contributes its most recently sampled token. The engine handles cancellation between model actions and releases a request’s sampler, position, output IDs, and working KV when it leaves the active set. Retained prompt blocks can stay in the shared [prefix cache](#kv-prefix-cache). [`@/src/engine/engine.cpp`](/src/engine/engine.cpp)
+
+`ModelRunner` submits the rows to the shared Qwen2 and Llama CPU decoder. The projection and feed-forward operations work on the batch's activation matrix and use matrix multiplication via Accelerate or OpenBLAS when available. Within each layer, the CPU visits the rows in sequence for position encoding and attention. A can attend to 100 previous KV positions while B attends to three, and each row appends to its own working KV state. The forward returns a separate logits row for each sampler. If sampling fails for one row, that request ends and the other rows can continue. The CLI uses the same generation state to run one request to completion. [`@/src/engine/model_runner.cpp`](/src/engine/model_runner.cpp) · [`@/src/model/cpu/dense_decoder.cpp`](/src/model/cpu/dense_decoder.cpp) · [`@/src/model/cpu/cpu_ops.cpp`](/src/model/cpu/cpu_ops.cpp)
+
+The previous round-robin design gave each chat regular turns at the cost of a separate forward for each ready request. Decode batching projects those requests together using the same model weights. Keeping full-prompt prefill separate limits this change to one token per ready request in a batch. Mixed batches and chunked prefill would also need a policy for allocating tokens between prompts and decoding requests.
+
+Local verification on macOS arm64 with Accelerate covered native CPU fixtures for both Qwen2 and Llama and real HTTP streams with Qwen2.5-0.5B-Instruct. The HTTP trace showed two request IDs in one forward. In the two-slot build, it showed B finishing, C entering, and A finishing in that order. CUDA, Linux, and Windows were outside this verification run. [Reproduce the CPU batching checks](/CONTRIBUTING.md#verify-cpu-decode-batching)
 
 ### KV prefix cache
 

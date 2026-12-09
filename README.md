@@ -103,9 +103,9 @@ Successful nonstreaming replies include `usage.prompt_tokens`, `usage.completion
 
 For streamed usage, add `"stream_options":{"include_usage":true}` to the request with `"stream":true`. Normal chunks carry `"usage":null`. After the finish reason, the server sends one chunk with the usage totals and `"choices":[]`, then `data: [DONE]`. If generation fails or the client disconnects before completion, the server omits the usage totals.
 
-Each engine can run up to five concurrent HTTP chat generations. Additional requests wait for a slot, and each streaming client receives its own events in order. [How concurrent streams work](/docs/architecture/cpp-module-design.md#concurrent-http-chat-streams) · [Try two overlapping streams](/CONTRIBUTING.md#verify-overlapping-http-chat-streams)
+Each engine can run up to five concurrent HTTP chat generations. Additional requests wait for a slot, and each streaming client receives its own events in order. With the CPU backend, requests that are ready to decode can advance together in one model forward. [How decode batching works](/docs/architecture/cpp-module-design.md#cpu-decode-batching) · [Try two overlapping streams](/CONTRIBUTING.md#verify-overlapping-http-chat-streams)
 
-The startup `HTTP chat` line shows the gateway PID. The engine logs admission, completion, cancellation, and generation errors with the chat request ID. Concurrent requests carry distinct IDs under the same engine PID.
+The startup `HTTP chat` line shows the gateway PID. The engine logs admission, completion, cancellation, and generation errors with the chat request ID. Concurrent requests carry distinct IDs under the same engine PID. With KV logging enabled, `-v` also logs the request IDs in each multi-request CPU decode batch.
 
 ```text
 (Engine pid=456) INFO: Chat admitted request_id=chat-1

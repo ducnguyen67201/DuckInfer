@@ -8,8 +8,10 @@
 #include "model/safetensors.hpp"
 
 #include <memory>
+#include <optional>
 #include <span>
 #include <string_view>
+#include <vector>
 
 namespace duckinfer::model::qwen2 {
 
@@ -22,6 +24,10 @@ class Qwen2Model final : public DecoderModel {
 
     DecoderLimits                   limits() const override;
     std::unique_ptr<DecoderRequest> start_request() const override;
+
+    bool supports_decode_batch() const noexcept override { return true; }
+
+    std::optional<std::vector<float>> forward_decode_batch(std::span<const DecodeBatchRow> rows) const override;
 
   private:
     cpu::DenseDecoder decoder_;

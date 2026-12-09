@@ -84,33 +84,30 @@ void attend_head(const AttentionHead & head, std::size_t kv_row_width, std::span
     }
 }
 
-std::vector<float> causal_attention(std::span<const float>   queries,
-                                    const DenseLayerCache &  cache,
-                                    const DenseLayerConfig & config,
-                                    std::size_t              start_position) {
-    const auto         query_row_width     = config.hidden_size;
-    const auto         head_width          = query_row_width / config.num_attention_heads;
-    const auto         kv_row_width        = config.num_key_value_heads * head_width;
-    const auto         queries_per_kv_head = config.num_attention_heads / config.num_key_value_heads;
-    const auto         token_count         = queries.size() / query_row_width;
-    std::vector<float> output(queries.size(), 0.0F);
-    std::vector<float> scores(start_position + token_count);
+void causal_attention(std::span<const float>     queries,
+                      const DenseLayerSequence & sequence,
+                      std::span<float>           output,
+                      const DenseLayerConfig &   config,
+                      std::span<float>           scores) {
+    const auto query_row_width     = config.hidden_size;
+    const auto head_width          = query_row_width / config.num_attention_heads;
+    const auto kv_row_width        = config.num_key_value_heads * head_width;
+    const auto queries_per_kv_head = config.num_attention_heads / config.num_key_value_heads;
 
-    for (std::size_t token = 0; token < token_count; ++token) {
-        const auto visible_scores = std::span(scores).first(start_position + token + 1);
+    for (std::size_t token = 0; token < sequence.token_count; ++token) {
+        const auto visible_scores = scores.first(sequence.start_position + token + 1);
         for (std::size_t head = 0; head < config.num_attention_heads; ++head) {
             const auto          offset    = (token * query_row_width) + (head * head_width);
             const auto          kv_offset = (head / queries_per_kv_head) * head_width;
             const AttentionHead attention_head{
                 .query  = queries.subspan(offset, head_width),
-                .keys   = std::span(cache.keys).subspan(kv_offset),
-                .values = std::span(cache.values).subspan(kv_offset),
-                .output = std::span(output).subspan(offset, head_width),
+                .keys   = std::span(sequence.cache.keys).subspan(kv_offset),
+                .values = std::span(sequence.cache.values).subspan(kv_offset),
+                .output = output.subspan(offset, head_width),
             };
             attend_head(attention_head, kv_row_width, visible_scores);
         }
     }
-    return output;
 }
 
 std::vector<float> read_optional_floats(const TensorView * tensor) {
@@ -120,23 +117,21 @@ std::vector<float> read_optional_floats(const TensorView * tensor) {
 }  // namespace
 
 struct DenseLayer::ForwardOperations {
-    const DenseLayer & layer;
-    std::size_t        start_position;
-    DenseLayerCache &  cache;
+    ForwardOperations(const DenseLayer & layer, std::span<const DenseLayerSequence> sequences) :
+        layer_(layer),
+        sequences_(sequences) {}
 
     std::vector<float> normalize_attention_input(std::span<const float> input) const {
-        return layer.weights_.input_norm.apply(input);
+        return layer_.weights_.input_norm.apply(input);
     }
 
-    std::vector<float> attention(std::span<const float> input) const {
-        return layer.attention(input, start_position, cache);
-    }
+    std::vector<float> attention(std::span<const float> input) const { return layer_.attention(input, sequences_); }
 
     std::vector<float> normalize_mlp_input(std::span<const float> input) const {
-        return layer.weights_.post_attention_norm.apply(input);
+        return layer_.weights_.post_attention_norm.apply(input);
     }
 
-    std::vector<float> feed_forward(std::span<const float> input) const { return layer.feed_forward(input); }
+    std::vector<float> feed_forward(std::span<const float> input) const { return layer_.feed_forward(input); }
 
     static std::vector<float> add_residual(std::span<const float> residual, std::vector<float> output) {
         for (std::size_t index = 0; index < output.size(); ++index) {
@@ -144,6 +139,10 @@ struct DenseLayer::ForwardOperations {
         }
         return output;
     }
+
+  private:
+    const DenseLayer &                  layer_;
+    std::span<const DenseLayerSequence> sequences_;
 };
 
 DenseLayer::DenseLayer(const DenseLayerConfig & config, const DenseLayerTensors & tensors) :
@@ -168,18 +167,33 @@ DenseLayer::Weights DenseLayer::load_weights(NormConfig normalization, const Den
     };
 }
 
-std::vector<float> DenseLayer::attention(std::span<const float> normalized,
-                                         std::size_t            start_position,
-                                         DenseLayerCache &      cache) const {
+std::vector<float> DenseLayer::attention(std::span<const float>              normalized,
+                                         std::span<const DenseLayerSequence> sequences) const {
     const auto width = config_.hidden_size;
     auto       query = project(normalized, width, { .weights = weights_.query, .bias = weights_.query_bias });
     auto       key   = project(normalized, width, { .weights = weights_.key, .bias = weights_.key_bias });
     const auto value = project(normalized, width, { .weights = weights_.value, .bias = weights_.value_bias });
-    rotate_positions(query, config_.num_attention_heads, rotary_frequencies_, start_position);
-    rotate_positions(key, config_.num_key_value_heads, rotary_frequencies_, start_position);
-    cache.keys.insert(cache.keys.end(), key.begin(), key.end());
-    cache.values.insert(cache.values.end(), value.begin(), value.end());
-    const auto attended = causal_attention(query, cache, config_, start_position);
+
+    std::vector<float> attended(query.size(), 0.0F);
+    const auto         kv_width = (width / config_.num_attention_heads) * config_.num_key_value_heads;
+    std::vector<float> scores;
+    std::size_t        token_offset = 0;
+    for (const auto & sequence : sequences) {
+        const auto query_rows = std::span(query).subspan(token_offset * width, sequence.token_count * width);
+        const auto key_rows   = std::span(key).subspan(token_offset * kv_width, sequence.token_count * kv_width);
+        const auto value_rows = std::span(value).subspan(token_offset * kv_width, sequence.token_count * kv_width);
+        rotate_positions(query_rows, config_.num_attention_heads, rotary_frequencies_, sequence.start_position);
+        rotate_positions(key_rows, config_.num_key_value_heads, rotary_frequencies_, sequence.start_position);
+
+        auto & cache = sequence.cache;
+        cache.keys.insert(cache.keys.end(), key_rows.begin(), key_rows.end());
+        cache.values.insert(cache.values.end(), value_rows.begin(), value_rows.end());
+
+        const auto output = std::span(attended).subspan(token_offset * width, sequence.token_count * width);
+        scores.resize(std::max(scores.size(), sequence.start_position + sequence.token_count));
+        causal_attention(query_rows, sequence, output, config_, scores);
+        token_offset += sequence.token_count;
+    }
     return project(attended, width, { .weights = weights_.attention_output, .bias = {} });
 }
 
@@ -197,17 +211,34 @@ std::vector<float> DenseLayer::feed_forward(std::span<const float> normalized) c
 std::vector<float> DenseLayer::forward(std::span<const float> input,
                                        std::size_t            start_position,
                                        DenseLayerCache &      cache) const {
+    const DenseLayerSequence sequence{ start_position, input.size() / config_.hidden_size, cache };
+    return forward(input, std::span{ &sequence, 1 });
+}
+
+std::vector<float> DenseLayer::forward(std::span<const float>              input,
+                                       std::span<const DenseLayerSequence> sequences) const {
     const auto width = config_.hidden_size;
-    if (start_position > config_.max_position_embeddings || input.empty() || input.size() % width != 0 ||
-        input.size() / width > config_.max_position_embeddings - start_position) {
-        throw std::invalid_argument("CPU decoder input must be a nonempty sequence within the configured dimensions");
-    }
-    const auto kv_width = (width / config_.num_attention_heads) * config_.num_key_value_heads;
-    if (cache.keys.size() != cache.values.size() || cache.keys.size() != matrix_size(start_position, kv_width)) {
-        throw std::invalid_argument("CPU decoder layer cache does not match the start position");
+    if (input.empty() || input.size() % width != 0) {
+        throw std::invalid_argument("CPU decoder input must be a nonempty matrix within the configured dimensions");
     }
 
-    return forward_dense_layer(input, ForwardOperations{ *this, start_position, cache });
+    const auto kv_width         = (width / config_.num_attention_heads) * config_.num_key_value_heads;
+    auto       remaining_tokens = input.size() / width;
+    for (const auto & [start_position, token_count, cache] : sequences) {
+        if (start_position > config_.max_position_embeddings || token_count == 0 || token_count > remaining_tokens ||
+            token_count > config_.max_position_embeddings - start_position) {
+            throw std::invalid_argument("CPU decoder sequence must be within the input and context length");
+        }
+        if (cache.keys.size() != cache.values.size() || cache.keys.size() != matrix_size(start_position, kv_width)) {
+            throw std::invalid_argument("CPU decoder layer cache does not match the start position");
+        }
+        remaining_tokens -= token_count;
+    }
+    if (remaining_tokens != 0) {
+        throw std::invalid_argument("CPU decoder sequences must cover all input rows");
+    }
+
+    return forward_dense_layer(input, ForwardOperations{ *this, sequences });
 }
 
 }  // namespace duckinfer::model::cpu

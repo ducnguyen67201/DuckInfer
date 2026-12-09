@@ -11,6 +11,7 @@
 #include "model/qwen2/qwen2_config.hpp"
 #include "model/qwen2/qwen2_model.hpp"
 #include "model/safetensors.hpp"
+#include "sampling/token_sampler.hpp"
 
 #include <algorithm>
 #include <array>
@@ -30,6 +31,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -58,14 +60,20 @@ Json decoder_config(Family family) {
     return config;
 }
 
-void write_checkpoint(const std::filesystem::path & directory, Family family, std::string_view omitted_tensor = {}) {
+struct CheckpointOptions {
+    std::string_view omitted_tensor;
+    bool             position_dependent_attention = false;
+    bool             nonfinite_decode_embedding   = false;
+};
+
+void write_checkpoint(const std::filesystem::path & directory, Family family, CheckpointOptions options = {}) {
     duckinfer::test::write_file(directory / "config.json", decoder_config(family).dump());
 
     auto        header = Json::object();
     std::string payload;
     const auto  add_tensor = [&](std::string_view name, std::initializer_list<std::size_t> shape,
                                 std::initializer_list<float> data) {
-        if (name == omitted_tensor) {
+        if (name == options.omitted_tensor) {
             return;
         }
         const auto offset = payload.size();
@@ -78,7 +86,9 @@ void write_checkpoint(const std::filesystem::path & directory, Family family, st
             { "data_offsets", { offset, payload.size() } },
         };
     };
-    add_tensor("model.embed_tokens.weight", { 3, 2 }, { 1, 0, 0, 1, -1, 0 });
+    const float token_2_embedding =
+        options.nonfinite_decode_embedding ? std::numeric_limits<float>::quiet_NaN() : -1.0F;
+    add_tensor("model.embed_tokens.weight", { 3, 2 }, { 1, 0, 0, 1, token_2_embedding, 0 });
     add_tensor("model.norm.weight", { 2 }, { 1, 1 });
     add_tensor("model.layers.0.input_layernorm.weight", { 2 }, { 1, 1 });
     add_tensor("model.layers.0.post_attention_layernorm.weight", { 2 }, { 1, 1 });
@@ -86,11 +96,15 @@ void write_checkpoint(const std::filesystem::path & directory, Family family, st
         for (const auto * name : { "q_proj", "k_proj", "v_proj" }) {
             add_tensor(std::string("model.layers.0.self_attn.") + name + ".bias", { 2 }, { 0, 0 });
         }
+    } else if (options.nonfinite_decode_embedding) {
+        // Prompt 1 picks the nonfinite embedding, while prompt 0 keeps picking 0.
+        add_tensor("lm_head.weight", { 3, 2 }, { 1, 0, 0, 0, 0, 1 });
     } else {
         add_tensor("lm_head.weight", { 3, 2 }, { 1, 0, 0, 1, 2, 0 });
     }
-    add_tensor("model.layers.0.self_attn.q_proj.weight", { 2, 2 }, { 0, 0, 0, 0 });
-    add_tensor("model.layers.0.self_attn.k_proj.weight", { 2, 2 }, { 0, 0, 0, 0 });
+    const float qk_scale = options.position_dependent_attention ? 1.0F : 0.0F;
+    add_tensor("model.layers.0.self_attn.q_proj.weight", { 2, 2 }, { qk_scale, 0, 0, qk_scale });
+    add_tensor("model.layers.0.self_attn.k_proj.weight", { 2, 2 }, { qk_scale, 0, 0, qk_scale });
     add_tensor("model.layers.0.self_attn.v_proj.weight", { 2, 2 }, { 1, 0, 0, 1 });
     add_tensor("model.layers.0.self_attn.o_proj.weight", { 2, 2 }, { 1, 0, 0, 1 });
     add_tensor("model.layers.0.mlp.gate_proj.weight", { 1, 2 }, { 0, 0 });
@@ -159,6 +173,100 @@ void test_prefill_and_decode(Family family) {
     auto &       restored_request = dynamic_cast<CacheableDecoderRequest &>(*restored);
     restored_request.restore_kv_block(*source.copy_kv_block(0, first_token.size()), first_token.size());
     expect_logits(restored->forward(next_token), expected);
+}
+
+template <class Exception>
+void expect_rejected_batch(const duckinfer::model::DecoderModel &            model,
+                           std::span<const duckinfer::model::DecodeBatchRow> rows,
+                           const char *                                      message) {
+    try {
+        static_cast<void>(model.forward_decode_batch(rows));
+    } catch (const Exception &) {
+        return;
+    }
+    throw std::runtime_error(message);
+}
+
+void test_decode_batch(Family family) {
+    using duckinfer::model::DecodeBatchRow;
+
+    const duckinfer::test::TemporaryDirectory directory;
+    write_checkpoint(directory.path(), family, { .position_dependent_attention = true });
+    const auto model = load_decoder(directory.path(), family);
+    expect(model->supports_decode_batch(), "The CPU decoder did not advertise batched decode");
+
+    constexpr std::array<std::uint32_t, 5> PROMPT_A{ 0, 1, 2, 0, 1 };
+    constexpr std::array<std::uint32_t, 2> PROMPT_B{ 2, 0 };
+    const auto                             request_a    = model->start_request();
+    const auto                             request_b    = model->start_request();
+    const auto                             standalone_a = model->start_request();
+    const auto                             standalone_b = model->start_request();
+    static_cast<void>(request_a->forward(PROMPT_A));
+    static_cast<void>(request_b->forward(PROMPT_B));
+    static_cast<void>(standalone_a->forward(PROMPT_A));
+    static_cast<void>(standalone_b->forward(PROMPT_B));
+
+    const auto       vocabulary_size = model->limits().vocabulary_size;
+    const std::array rows{ DecodeBatchRow{ *request_a, 2 }, DecodeBatchRow{ *request_b, 0 } };
+    const std::array duplicate_rows{ rows[0], rows[0] };
+    expect_rejected_batch<std::invalid_argument>(*model, duplicate_rows, "Decode batch accepted a duplicate request");
+    const std::array invalid_rows{ rows[0], DecodeBatchRow{ *request_b, static_cast<std::uint32_t>(vocabulary_size) } };
+    expect_rejected_batch<std::out_of_range>(*model, invalid_rows, "Decode batch accepted an invalid token ID");
+
+    const auto logits = model->forward_decode_batch(rows);
+    if (!logits) {
+        throw std::runtime_error("The CPU decoder did not return batched logits");
+    }
+    expect(logits->size() == rows.size() * vocabulary_size, "Decode batch returned the wrong logits shape");
+    const auto actual_a   = std::span(*logits).first(vocabulary_size);
+    const auto actual_b   = std::span(*logits).last(vocabulary_size);
+    const auto expected_a = standalone_a->forward(std::span{ &rows[0].previous_token, 1 });
+    const auto expected_b = standalone_b->forward(std::span{ &rows[1].previous_token, 1 });
+    expect_logits(actual_a, expected_a);
+    expect_logits(actual_b, expected_b);
+
+    duckinfer::TokenSampler greedy({ .temperature = 0.0 });
+    const auto              token_a = greedy.select(expected_a, vocabulary_size);
+    const auto              token_b = greedy.select(expected_b, vocabulary_size);
+    expect(token_a != token_b, "The test needs requests with different greedy tokens");
+    expect(greedy.select(actual_a, vocabulary_size) == token_a && greedy.select(actual_b, vocabulary_size) == token_b,
+           "Decode batch changed a request's greedy token");
+
+    const auto next_a = std::span{ &token_a, 1 };
+    const auto next_b = std::span{ &token_b, 1 };
+    expect_logits(request_a->forward(next_a), standalone_a->forward(next_a));
+    expect_logits(request_b->forward(next_b), standalone_b->forward(next_b));
+}
+
+void test_decode_batch_sampling_failure() {
+    using duckinfer::ModelRunner;
+    const duckinfer::test::TemporaryDirectory directory;
+    write_checkpoint(directory.path(), Family::Llama, { .nonfinite_decode_embedding = true });
+    const ModelRunner runner{ duckinfer::model::Checkpoint(directory.path()),
+                              { .kind = duckinfer::model::DeviceKind::Cpu } };
+
+    constexpr std::array<std::uint32_t, 1> FAILING_PROMPT{ 1 };
+    constexpr std::array<std::uint32_t, 1> HEALTHY_PROMPT{ 0 };
+    auto                                   failing = runner.start_generation(FAILING_PROMPT, 3);
+    auto                                   healthy = runner.start_generation(HEALTHY_PROMPT, 3);
+    expect(failing.advance().token_id == 2, "The first row did not sample the nonfinite embedding");
+    expect(healthy.advance().token_id == 0, "The second row did not sample the healthy embedding");
+
+    const std::array rows{ &failing, &healthy };
+    const auto       results = runner.advance_decode_batch(rows);
+    expect(results.size() == rows.size(), "Decode batch dropped a sampling result");
+    const auto & failure = std::get<std::exception_ptr>(results[0]);
+    expect(static_cast<bool>(failure), "Decode batch lost the sampling failure");
+    try {
+        std::rethrow_exception(failure);
+    } catch (const std::runtime_error & error) {
+        expect(std::string_view(error.what()) == "Decoder produced invalid logits", "Unexpected sampling failure");
+    }
+
+    const auto & step = std::get<ModelRunner::GenerationStep>(results[1]);
+    expect(step.token_id == 0 && !step.finished, "A sampling failure interrupted another row");
+    expect(healthy.advance().finished, "The healthy row did not complete after the batch");
+    expect(std::move(healthy).take_tokens() == runner.generate(HEALTHY_PROMPT, 3), "The healthy row changed tokens");
 }
 
 Json scaled_llama_config() {
@@ -303,7 +411,7 @@ void test_runner_generation(Family family) {
 
 void test_llama_missing_output_head() {
     const duckinfer::test::TemporaryDirectory directory;
-    write_checkpoint(directory.path(), Family::Llama, "lm_head.weight");
+    write_checkpoint(directory.path(), Family::Llama, { .omitted_tensor = "lm_head.weight" });
     try {
         const duckinfer::model::Checkpoint checkpoint(directory.path());
     } catch (const std::runtime_error & error) {
@@ -331,6 +439,9 @@ int main(int argc, char ** argv) {
         }
         test_prefill_and_decode(Family::Qwen2);
         test_prefill_and_decode(Family::Llama);
+        test_decode_batch(Family::Qwen2);
+        test_decode_batch(Family::Llama);
+        test_decode_batch_sampling_failure();
         test_runner_generation(Family::Qwen2);
         test_runner_generation(Family::Llama);
         test_llama_preflight();

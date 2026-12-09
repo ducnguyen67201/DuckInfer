@@ -1,0 +1,145 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "DuckInfer #9 · CPU decode batching proposal",
+    "output": "cpu-decode-batching-architecture.html",
+    "quality_profile": "showcase",
+    "locale": "en",
+    "legend": { "entries": { "database": { "label": "In-memory state" } } },
+    "repository": {
+      "url": "https://github.com/ducnguyen67201/DuckInfer.git",
+      "revision": "ae0d62a710bed89e7ae601c84948d2e0357a43b7"
+    }
+  },
+  "layout": { "mode": "auto" },
+  "components": [
+    {
+      "id": "chat-clients",
+      "type": "external",
+      "label": "HTTP chats A, B, C",
+      "sublabel": "One SSE stream per request",
+      "sources": [
+        { "path": "docs/architecture/cpp-module-design.md", "line": 21, "end_line": 25, "label": "HTTP and SSE contract" }
+      ]
+    },
+    {
+      "id": "gateway-worker",
+      "type": "frontend",
+      "label": "Gateway and worker",
+      "sublabel": "Wait queue and SSE routing",
+      "tag": "Existing",
+      "sources": [
+        { "path": "src/main.cpp", "line": 130, "end_line": 138, "label": "Gateway starts the engine child" },
+        { "path": "src/gateway/engine_worker.cpp", "line": 200, "end_line": 221, "label": "Route events by request ID" },
+        { "path": "src/gateway/engine_worker.cpp", "line": 299, "end_line": 320, "label": "Submit work and cancellations" }
+      ]
+    },
+    {
+      "id": "engine-endpoint",
+      "type": "messagebus",
+      "label": "EngineEndpoint",
+      "sublabel": "ROUTER socket and dispatch",
+      "tag": "Existing IPC",
+      "sources": [
+        { "path": "src/engine/engine.cpp", "line": 345, "end_line": 367, "label": "Dispatch generation and cancel" },
+        { "path": "src/engine/engine.cpp", "line": 381, "end_line": 405, "label": "ROUTER binding and engine loop" }
+      ]
+    },
+    {
+      "id": "engine-scheduler",
+      "type": "backend",
+      "label": "Engine scheduler",
+      "sublabel": "Extend GenerationManager",
+      "tag": "#9 scheduling",
+      "explanation": "GenerationManager remains the owner of admitted requests. It chooses the next prefill or decode batch, and owns per-request retirement and event sequence numbers.",
+      "sources": [
+        { "path": "src/engine/engine.cpp", "line": 134, "end_line": 168, "label": "Existing active-request ownership" },
+        { "path": "src/engine/engine.cpp", "line": 287, "end_line": 325, "label": "Existing admission and turn selection" },
+        { "path": "src/engine/engine.cpp", "line": 235, "end_line": 267, "label": "Existing event publication" }
+      ]
+    },
+    {
+      "id": "model-runner",
+      "type": "backend",
+      "label": "ModelRunner",
+      "sublabel": "Prefill and per-chat sampling",
+      "tag": "#9 batch entry",
+      "sources": [
+        { "path": "src/engine/model_runner.cpp", "line": 218, "end_line": 240, "label": "Per-request sampling and decode today" },
+        { "path": "src/engine/model_runner.cpp", "line": 263, "end_line": 291, "label": "Whole prefill and prefix restore" },
+        { "path": "src/model/decoder_model.hpp", "line": 18, "end_line": 32, "label": "Current decoder interface" }
+      ]
+    },
+    {
+      "id": "cpu-decode",
+      "type": "backend",
+      "label": "CPU decode forward",
+      "sublabel": "Shared projections, per-row attention",
+      "tag": "#9 new batch path",
+      "explanation": "At each layer, normalize A and B as separate rows, project both rows together, then run RoPE and attention using the position and KV buffers of each request. Continue through the feed-forward block and return one logits row per request. CPU attention can start with a per-row loop inside each layer.",
+      "sources": [
+        { "path": "src/model/dense_layer.hpp", "line": 8, "end_line": 16, "label": "Existing shared layer order" },
+        { "path": "src/model/cpu/cpu_ops.cpp", "line": 54, "end_line": 69, "label": "Existing multi-row CPU projection" },
+        { "path": "src/model/cpu/dense_decoder.cpp", "line": 61, "end_line": 109, "label": "Single-context decoder to extend" }
+      ]
+    },
+    {
+      "id": "request-kv",
+      "type": "database",
+      "label": "Working KV by request",
+      "sublabel": "A has 100 positions, B has 3",
+      "tag": "Existing isolation",
+      "sources": [
+        { "path": "src/model/cpu/dense_decoder.cpp", "line": 80, "end_line": 109, "label": "Private caches and token position" },
+        { "path": "src/model/cpu/dense_layer.cpp", "line": 171, "end_line": 183, "label": "Append and read one request's KV" },
+        { "path": "docs/architecture/cpp-module-design.md", "line": 47, "end_line": 53, "label": "Retained prefix cache is separate" }
+      ]
+    }
+  ],
+  "boundaries": [
+    { "kind": "region", "label": "Gateway process · one PID", "wraps": ["gateway-worker"] },
+    { "kind": "region", "label": "Engine child process · one PID", "wraps": ["engine-endpoint", "engine-scheduler", "model-runner", "cpu-decode", "request-kv"] }
+  ],
+  "connections": [
+    { "id": "chat-post", "from": "chat-clients", "to": "gateway-worker", "label": "POST messages" },
+    { "id": "chat-sse", "from": "gateway-worker", "to": "chat-clients", "label": "SSE to matching chat" },
+    { "id": "ipc-submit", "from": "gateway-worker", "to": "engine-endpoint", "label": "ZMQ generate / cancel" },
+    { "id": "ipc-reply", "from": "engine-endpoint", "to": "gateway-worker", "label": "ZMQ token / terminal" },
+    { "id": "dispatch", "from": "engine-endpoint", "to": "engine-scheduler", "label": "Commands" },
+    { "id": "publish", "from": "engine-scheduler", "to": "engine-endpoint", "label": "Events by ID" },
+    { "id": "select-work", "from": "engine-scheduler", "to": "model-runner", "label": "Whole prefill or batch", "variant": "emphasis" },
+    { "id": "sampled-steps", "from": "model-runner", "to": "engine-scheduler", "label": "Sampled steps" },
+    { "id": "decode-input", "from": "model-runner", "to": "cpu-decode", "label": "One token per ready chat", "variant": "emphasis" },
+    { "id": "decode-output", "from": "cpu-decode", "to": "model-runner", "label": "One logits row per chat" },
+    { "id": "request-cache", "from": "cpu-decode", "to": "request-kv", "label": "Read and append own KV" }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Admissions and turns",
+      "items": [
+        "Keep the existing gateway wait queue and active generation cap.",
+        "When both kinds of work are ready, alternate one whole prefill and one ready decode batch.",
+        "C joins a later batch after an active slot opens and C samples its first token from prefill."
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "A and B in one CPU forward",
+      "items": [
+        "A and B each supply their last sampled token and decoder request.",
+        "Run RMSNorm, Q/K/V projections, attention, and the feed-forward block layer by layer.",
+        "Each row uses its own RoPE position and KV length. Sample from each row’s logits with its existing sampler."
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Completion and cancellation",
+      "items": [
+        "Handle cancels at step boundaries. The gateway drops late events for closed streams.",
+        "Release the request’s active slot and working KV on retirement. Prefill snapshots follow their existing cache budget."
+      ]
+    }
+  ]
+}

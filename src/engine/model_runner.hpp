@@ -10,11 +10,13 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 namespace duckinfer {
@@ -38,6 +40,8 @@ class ModelRunner {
         bool          finished;
     };
 
+    using DecodeBatchResult = std::variant<GenerationStep, std::exception_ptr>;
+
     class Generation {
       public:
         // Selects one token. The first step uses prefill logits.
@@ -51,6 +55,7 @@ class ModelRunner {
                    TokenSampler                           sampler,
                    model::DecoderLimits                   limits,
                    std::size_t                            max_new_tokens);
+        GenerationStep sample_step(std::span<const float> logits);
 
         std::unique_ptr<model::DecoderRequest> request_;
         TokenSampler                           sampler_;
@@ -75,6 +80,10 @@ class ModelRunner {
                                                             const SamplingConfig &         sampling   = {},
                                                             const PrefillHandler &         on_prefill = {},
                                                             KVCacheManager *               kv_cache   = nullptr) const;
+    bool                                   supports_decode_batch() const noexcept;
+    // Advances unfinished generations that have each sampled their first token.
+    // A sampling error ends its row while the other generations continue.
+    std::vector<DecodeBatchResult>         advance_decode_batch(std::span<Generation * const> generations) const;
     std::vector<std::uint32_t>             generate(std::span<const std::uint32_t> prompt,
                                                     std::size_t                    max_new_tokens,
                                                     const SamplingConfig &         sampling   = {},
