@@ -214,6 +214,7 @@ Both commands use the same cache location as `inspect-checkpoint`. Set `DUCKINFE
 
 - [System overview](/docs/architecture/README.md)
 - [C++ module design](/docs/architecture/cpp-module-design.md)
+- [Streaming benchmark driver](/docs/benchmarking.md)
 - [Verify checkpoint loading](/CONTRIBUTING.md#verify-checkpoint-loading)
 - [Contributing](/CONTRIBUTING.md)
 
