@@ -1,0 +1,303 @@
+#include "model/cpu/paged_kv_cache.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdlib>
+#include <exception>
+#include <initializer_list>
+#include <iostream>
+#include <memory>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <vector>
+
+namespace {
+
+using duckinfer::model::cpu::KVPagePool;
+using duckinfer::model::cpu::KVRows;
+using duckinfer::model::cpu::PagedKVCache;
+
+static_assert(!std::is_copy_constructible_v<PagedKVCache>);
+static_assert(!std::is_move_constructible_v<PagedKVCache>);
+
+void expect(bool condition, std::string_view diagnostic) {
+    if (!condition) {
+        throw std::runtime_error(std::string(diagnostic));
+    }
+}
+
+template <typename Error, typename Operation> void expect_error(Operation operation, std::string_view diagnostic) {
+    try {
+        operation();
+    } catch (const Error &) {
+        return;
+    }
+    throw std::runtime_error(std::string(diagnostic));
+}
+
+void expect_rows(KVRows                 actual,
+                 std::span<const float> expected_keys,
+                 std::span<const float> expected_values,
+                 std::string_view       diagnostic) {
+    expect(std::ranges::equal(actual.keys, expected_keys) && std::ranges::equal(actual.values, expected_values),
+           diagnostic);
+}
+
+void test_rows_cross_page_boundary() {
+    constexpr std::size_t LAYERS      = 2;
+    constexpr std::size_t ROW_WIDTH   = 2;
+    constexpr std::size_t PAGE_TOKENS = 3;
+    const auto            pool        = std::make_shared<KVPagePool>(LAYERS, ROW_WIDTH, PAGE_TOKENS, 3);
+    PagedKVCache          cache(pool);
+    expect(pool->page_bytes() == 2 * LAYERS * ROW_WIDTH * PAGE_TOKENS * sizeof(float),
+           "Page payload size did not include keys and values for every layer");
+
+    constexpr std::array KEYS{ 1.0F, 2.0F, 3.0F, 4.0F, 5.0F, 6.0F, 7.0F, 8.0F, 9.0F, 10.0F };
+    constexpr std::array VALUES{ 11.0F, 12.0F, 13.0F, 14.0F, 15.0F, 16.0F, 17.0F, 18.0F, 19.0F, 20.0F };
+    const std::span      keys(KEYS);
+    const std::span      values(VALUES);
+
+    cache.reserve(2);
+    cache.append(0, 0, keys.first(4), values.first(4));
+    const auto original = cache.read(0, 0, 2);
+    cache.reserve(5);
+    cache.append(0, 2, keys.subspan(4), values.subspan(4));
+    cache.append(1, 0, values.first(4), keys.first(4));
+
+    expect(cache.block_table().size() == 2 && pool->leased_pages() == 2, "A five-token request did not use two pages");
+    expect(cache.token_count(0) == 5 && cache.token_count(1) == 2, "Layer writes did not track their own token counts");
+    expect(cache.read(0, 0, 2).keys.data() == original.keys.data() &&
+               cache.read(0, 0, 2).values.data() == original.values.data(),
+           "Growing the request relocated its original KV rows");
+    expect_rows(cache.read(0, 1, 4), keys.subspan(2, 4), values.subspan(2, 4),
+                "A read did not stop at the physical page boundary");
+    expect_rows(cache.read(0, 3, 4), keys.last(4), values.last(4), "The next page returned the wrong rows");
+    expect_rows(cache.read(1, 0, 5), values.first(4), keys.first(4), "The second layer read outside its written rows");
+    expect_error<std::out_of_range>(
+        [&] {
+            static_cast<void>(cache.read(1, 2, 1));
+        },
+        "A request could read a reserved but unwritten row");
+}
+
+void test_pool_capacity_and_page_reuse() {
+    constexpr std::array FIRST_KEYS{ 1.0F, 2.0F };
+    constexpr std::array FIRST_VALUES{ 3.0F, 4.0F };
+    constexpr std::array RETIRED_KEYS{ 5.0F, 6.0F };
+    constexpr std::array RETIRED_VALUES{ 7.0F, 8.0F };
+    const auto           pool = std::make_shared<KVPagePool>(1, 1, 2, 3);
+    expect(pool->allocated_pages() == 0 && pool->leased_pages() == 0, "The pool allocated pages before a reservation");
+
+    {
+        PagedKVCache first(pool);
+        PagedKVCache other(pool);
+        first.reserve(2);
+        first.append(0, 0, FIRST_KEYS, FIRST_VALUES);
+        other.reserve(2);
+        other.append(0, 0, FIRST_VALUES, FIRST_KEYS);
+        const auto first_page = first.block_table().front();
+        const auto other_page = other.block_table().front();
+        expect(first_page != other_page, "Two live requests leased the same page");
+
+        expect_error<std::length_error>(
+            [&] {
+                first.reserve(5);
+            },
+            "A reservation exceeded the pool capacity");
+        expect(
+            pool->leased_pages() == 2 && first.block_table().size() == 1 && first.block_table().front() == first_page,
+            "A failed reservation changed the live leases or the request block table");
+
+        std::size_t retired_page = 0;
+        {
+            PagedKVCache retiring(pool);
+            retiring.reserve(2);
+            retiring.append(0, 0, RETIRED_KEYS, RETIRED_VALUES);
+            retired_page = retiring.block_table().front();
+            expect(pool->leased_pages() == 3, "A failed reservation consumed the remaining page");
+        }
+        expect(pool->leased_pages() == 2, "Request retirement did not return its page");
+
+        first.reserve(3);
+        const auto table = first.block_table();
+        expect(table.size() == 2 && table.front() == first_page && table.back() == retired_page &&
+                   table.back() != other_page,
+               "The growing request did not map its next logical block to the reclaimed page");
+        expect_error<std::out_of_range>(
+            [&] {
+                static_cast<void>(first.read(0, 2, 2));
+            },
+            "The reclaimed page exposed another request's old data");
+        first.append(0, 2, std::span(RETIRED_VALUES).first(1), std::span(RETIRED_KEYS).first(1));
+        expect_rows(first.read(0, 0, 2), FIRST_KEYS, FIRST_VALUES,
+                    "A failed reservation or page reuse changed live KV");
+        expect_rows(first.read(0, 2, 2), std::span(RETIRED_VALUES).first(1), std::span(RETIRED_KEYS).first(1),
+                    "Reading the reused page included an unwritten row");
+        expect_rows(other.read(0, 0, 2), FIRST_VALUES, FIRST_KEYS, "Growth changed the adjacent live request's KV");
+    }
+    expect(pool->leased_pages() == 0, "Request destruction left leased pages behind");
+    expect(pool->allocated_pages() == 3, "Retirement discarded previously allocated pages instead of retaining them");
+}
+
+void test_truncation_rolls_back_layers_and_releases_pages() {
+    const auto           pool = std::make_shared<KVPagePool>(2, 1, 2, 3);
+    PagedKVCache         cache(pool);
+    constexpr std::array KEYS{ 1.0F, 2.0F, 3.0F, 4.0F, 5.0F };
+    constexpr std::array VALUES{ 6.0F, 7.0F, 8.0F, 9.0F, 10.0F };
+    const std::span      keys(KEYS);
+    const std::span      values(VALUES);
+
+    cache.reserve(5);
+    cache.append(0, 0, KEYS, VALUES);
+    cache.append(1, 0, keys.first(2), values.first(2));
+    cache.truncate(3);
+    expect(cache.token_count(0) == 3 && cache.token_count(1) == 2, "Rollback increased the shorter layer's length");
+    expect(cache.block_table().size() == 2 && pool->leased_pages() == 2,
+           "Rollback did not release a page beyond the partial tail");
+    expect_rows(cache.read(0, 2, 2), keys.subspan(2, 1), values.subspan(2, 1),
+                "Rollback left old rows readable in the retained tail page");
+
+    cache.truncate(2);
+    expect(cache.token_count(0) == 2 && cache.token_count(1) == 2, "Rollback left layer lengths inconsistent");
+    expect(cache.block_table().size() == 1 && pool->leased_pages() == 1,
+           "Truncating at a page boundary did not release the next page");
+    cache.reserve(3);
+    cache.append(0, 2, values.last(1), keys.last(1));
+    expect_rows(cache.read(0, 2, 1), values.last(1), keys.last(1), "Retry after rollback returned stale KV rows");
+    cache.truncate(0);
+    expect(cache.block_table().empty() && pool->leased_pages() == 0 && cache.token_count(0) == 0 &&
+               cache.token_count(1) == 0,
+           "Truncating the full request left active storage or rows");
+}
+
+void test_invalid_geometry_and_appends() {
+    expect_error<std::invalid_argument>(
+        [] {
+            static_cast<void>(KVPagePool(1, 0, 2, 2));
+        },
+        "The pool accepted a zero-width KV row");
+    expect_error<std::invalid_argument>(
+        [] {
+            static_cast<void>(KVPagePool(1, 2, 0, 2));
+        },
+        "The pool accepted a zero-token page");
+
+    const auto           pool = std::make_shared<KVPagePool>(1, 2, 2, 2);
+    PagedKVCache         cache(pool);
+    constexpr std::array ROW{ 1.0F, 2.0F };
+    constexpr std::array THREE_ROWS{ 1.0F, 2.0F, 3.0F, 4.0F, 5.0F, 6.0F };
+    const auto           partial_row = std::span(ROW).first(1);
+
+    cache.reserve(2);
+    expect_error<std::out_of_range>(
+        [&] {
+            cache.append(1, 0, ROW, ROW);
+        },
+        "Append accepted an invalid layer");
+    expect_error<std::invalid_argument>(
+        [&] {
+            cache.append(0, 0, ROW, partial_row);
+        },
+        "Append accepted unequal key and value lengths");
+    expect_error<std::invalid_argument>(
+        [&] {
+            cache.append(0, 0, partial_row, partial_row);
+        },
+        "Append accepted incomplete token rows");
+    expect_error<std::invalid_argument>(
+        [&] {
+            cache.append(0, 1, ROW, ROW);
+        },
+        "Append accepted a gap in the cache");
+    expect_error<std::invalid_argument>(
+        [&] {
+            cache.append(0, 0, THREE_ROWS, THREE_ROWS);
+        },
+        "Append accepted rows past the reserved pages");
+    expect(cache.token_count(0) == 0 && pool->leased_pages() == 1, "Invalid appends changed the cache state");
+    cache.append(0, 0, ROW, ROW);
+    expect_rows(cache.read(0, 0, 2), ROW, ROW, "A valid append after invalid operations returned incorrect rows");
+}
+
+void test_mixed_length_payload_usage() {
+    constexpr std::size_t LAYERS      = 2;
+    constexpr std::size_t ROW_WIDTH   = 4;
+    constexpr std::size_t PAGE_TOKENS = 16;
+    const auto            pool        = std::make_shared<KVPagePool>(LAYERS, ROW_WIDTH, PAGE_TOKENS, 7);
+
+    const auto append_tokens = [](PagedKVCache & cache, std::size_t token_count) {
+        const std::vector<float> keys(token_count * ROW_WIDTH, 1.25F);
+        const std::vector<float> values(token_count * ROW_WIDTH, 2.5F);
+        cache.reserve(token_count);
+        for (std::size_t layer = 0; layer < LAYERS; ++layer) {
+            cache.append(layer, 0, keys, values);
+        }
+    };
+
+    struct PayloadBytes {
+        std::size_t live;
+        std::size_t leased;
+        std::size_t allocated;
+    };
+
+    const auto expect_payload = [&](std::string_view stage, std::initializer_list<const PagedKVCache *> requests,
+                                    PayloadBytes expected) {
+        std::size_t live_layer_rows = 0;
+        for (const auto * request : requests) {
+            for (std::size_t layer = 0; layer < LAYERS; ++layer) {
+                live_layer_rows += request->token_count(layer);
+            }
+        }
+        const PayloadBytes actual{
+            .live      = live_layer_rows * 2 * ROW_WIDTH * sizeof(float),
+            .leased    = pool->leased_pages() * pool->page_bytes(),
+            .allocated = pool->allocated_pages() * pool->page_bytes(),
+        };
+        std::cout << "Mixed-length KV " << stage << ": live_token_bytes=" << actual.live
+                  << " leased_page_bytes=" << actual.leased << " allocated_page_bytes=" << actual.allocated << '\n';
+        expect(
+            actual.live == expected.live && actual.leased == expected.leased && actual.allocated == expected.allocated,
+            std::string("Unexpected KV payload usage ") + std::string(stage));
+    };
+
+    PagedKVCache short_request(pool);
+    PagedKVCache partial_page_request(pool);
+    append_tokens(short_request, 3);
+    append_tokens(partial_page_request, 17);
+    {
+        PagedKVCache full_page_request(pool);
+        PagedKVCache long_request(pool);
+        append_tokens(full_page_request, 16);
+        append_tokens(long_request, 35);
+        expect_payload("before retirement",
+                       { &short_request, &partial_page_request, &full_page_request, &long_request },
+                       { .live = 4544, .leased = 7168, .allocated = 7168 });
+    }
+    expect_payload("after retirement", { &short_request, &partial_page_request },
+                   { .live = 1280, .leased = 3072, .allocated = 7168 });
+
+    PagedKVCache replacement(pool);
+    append_tokens(replacement, 49);
+    expect_payload("after reuse", { &short_request, &partial_page_request, &replacement },
+                   { .live = 4416, .leased = 7168, .allocated = 7168 });
+}
+
+}  // namespace
+
+int main() {
+    try {
+        test_rows_cross_page_boundary();
+        test_pool_capacity_and_page_reuse();
+        test_truncation_rolls_back_layers_and_releases_pages();
+        test_invalid_geometry_and_appends();
+        test_mixed_length_payload_usage();
+        return EXIT_SUCCESS;
+    } catch (const std::exception & error) {
+        std::cerr << error.what() << '\n';
+        return EXIT_FAILURE;
+    }
+}

@@ -10,23 +10,17 @@
 
 namespace duckinfer::model::cpu {
 
-struct DenseLayerCache {
-    std::vector<float> keys;
-    std::vector<float> values;
-};
+class PagedKVCache;
 
 struct DenseLayerSequence {
-    std::size_t       start_position;
-    std::size_t       token_count;
-    DenseLayerCache & cache;
+    std::size_t    start_position;
+    std::size_t    token_count;
+    PagedKVCache & cache;
 };
 
 class DenseLayer {
   public:
-    DenseLayer(const DenseLayerConfig & config, const DenseLayerTensors & tensors);
-
-    // Input and output are contiguous [token, hidden_size] matrices for one sequence.
-    std::vector<float> forward(std::span<const float> input, std::size_t start_position, DenseLayerCache & cache) const;
+    DenseLayer(std::size_t layer_index, const DenseLayerConfig & config, const DenseLayerTensors & tensors);
 
     // Rows are grouped by sequence for position and attention. Projections use all rows together.
     std::vector<float> forward(std::span<const float> input, std::span<const DenseLayerSequence> sequences) const;
@@ -55,6 +49,7 @@ class DenseLayer {
                                  std::span<const DenseLayerSequence> sequences) const;
     std::vector<float> feed_forward(std::span<const float> normalized) const;
 
+    std::size_t        layer_index_;
     DenseLayerConfig   config_;
     Weights            weights_;
     std::vector<float> rotary_frequencies_;
