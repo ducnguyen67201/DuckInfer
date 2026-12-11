@@ -2,6 +2,7 @@
 
 #include "model/cpu/cpu_ops.hpp"
 #include "model/cpu/normalization.hpp"
+#include "model/cpu/paged_kv_cache.hpp"
 #include "model/dense_decoder_config.hpp"
 #include "model/dense_layer.hpp"
 #include "model/safetensors.hpp"
@@ -61,12 +62,12 @@ void rotate_positions(std::span<float>       projected,
 
 struct AttentionHead {
     std::span<const float> queries;
-    std::span<const float> keys;
-    std::span<const float> values;
     std::span<float>       output;
     std::size_t            width;
     std::size_t            query_stride;
     std::size_t            kv_stride;
+    std::size_t            kv_offset;
+    std::size_t            layer_index;
     float                  scale;
 };
 
@@ -76,7 +77,7 @@ struct OnlineSoftmax {
 };
 
 struct KVTile {
-    std::size_t first_position;
+    KVRows      rows;
     std::size_t key_count;
 };
 
@@ -86,7 +87,7 @@ void attend_tile(const AttentionHead & head, std::size_t query_index, KVTile til
     std::array<float, ATTENTION_KV_TILE> score_tile;
     const auto                           scores = std::span(score_tile).first(tile.key_count);
     for (std::size_t index = 0; index < tile.key_count; ++index) {
-        const auto key = head.keys.subspan((tile.first_position + index) * head.kv_stride, head.width);
+        const auto key = tile.rows.keys.subspan((index * head.kv_stride) + head.kv_offset, head.width);
         scores[index]  = dot_product(query, key) * head.scale;
     }
 
@@ -103,7 +104,7 @@ void attend_tile(const AttentionHead & head, std::size_t query_index, KVTile til
 
     for (std::size_t index = 0; index < tile.key_count; ++index) {
         const auto weight = std::exp(scores[index] - softmax.maximum);
-        const auto value  = head.values.subspan((tile.first_position + index) * head.kv_stride, head.width);
+        const auto value  = tile.rows.values.subspan((index * head.kv_stride) + head.kv_offset, head.width);
         softmax.sum += weight;
         for (std::size_t feature = 0; feature < head.width; ++feature) {
             output[feature] += weight * value[feature];
@@ -111,19 +112,24 @@ void attend_tile(const AttentionHead & head, std::size_t query_index, KVTile til
     }
 }
 
-void attend_head(const AttentionHead & head, std::size_t first_position, std::size_t query_count) {
+void attend_head(const AttentionHead & head,
+                 const PagedKVCache &  cache,
+                 std::size_t           first_position,
+                 std::size_t           query_count) {
     std::array<OnlineSoftmax, ATTENTION_QUERY_TILE> softmax{};
     const auto                                      visible_keys = first_position + query_count;
 
     // Visit the same K/V tile for neighboring queries before advancing through the cache.
     for (std::size_t first_key = 0; first_key < visible_keys;) {
-        const auto key_count = std::min(ATTENTION_KV_TILE, visible_keys - first_key);
+        const auto max_keys  = std::min(ATTENTION_KV_TILE, visible_keys - first_key);
+        const auto rows      = cache.read(head.layer_index, first_key, max_keys);
+        const auto key_count = rows.keys.size() / head.kv_stride;
         for (std::size_t query_index = 0; query_index < query_count; ++query_index) {
             const auto query_end = first_position + query_index + 1;
             if (query_end > first_key) {
                 const KVTile tile{
-                    .first_position = first_key,
-                    .key_count      = std::min(key_count, query_end - first_key),
+                    .rows      = rows,
+                    .key_count = std::min(key_count, query_end - first_key),
                 };
                 attend_tile(head, query_index, tile, softmax[query_index]);
             }
@@ -143,7 +149,8 @@ void attend_head(const AttentionHead & head, std::size_t first_position, std::si
 void causal_attention(std::span<const float>     queries,
                       const DenseLayerSequence & sequence,
                       std::span<float>           output,
-                      const DenseLayerConfig &   config) {
+                      const DenseLayerConfig &   config,
+                      std::size_t                layer_index) {
     const auto query_row_width     = config.hidden_size;
     const auto head_width          = query_row_width / config.num_attention_heads;
     const auto kv_row_width        = config.num_key_value_heads * head_width;
@@ -157,15 +164,15 @@ void causal_attention(std::span<const float>     queries,
             const auto          kv_offset = (head / queries_per_kv_head) * head_width;
             const AttentionHead attention_head{
                 .queries      = queries.subspan(offset),
-                .keys         = std::span(sequence.cache.keys).subspan(kv_offset),
-                .values       = std::span(sequence.cache.values).subspan(kv_offset),
                 .output       = output.subspan(offset),
                 .width        = head_width,
                 .query_stride = query_row_width,
                 .kv_stride    = kv_row_width,
+                .kv_offset    = kv_offset,
+                .layer_index  = layer_index,
                 .scale        = scale,
             };
-            attend_head(attention_head, sequence.start_position + first_query, query_count);
+            attend_head(attention_head, sequence.cache, sequence.start_position + first_query, query_count);
         }
         first_query += query_count;
     }
@@ -206,7 +213,8 @@ struct DenseLayer::ForwardOperations {
     std::span<const DenseLayerSequence> sequences_;
 };
 
-DenseLayer::DenseLayer(const DenseLayerConfig & config, const DenseLayerTensors & tensors) :
+DenseLayer::DenseLayer(std::size_t layer_index, const DenseLayerConfig & config, const DenseLayerTensors & tensors) :
+    layer_index_(layer_index),
     config_(config),
     weights_(load_weights(config.normalization, tensors)),
     rotary_frequencies_(rotary_frequencies(config_)) {}
@@ -245,12 +253,10 @@ std::vector<float> DenseLayer::attention(std::span<const float>              nor
         rotate_positions(query_rows, config_.num_attention_heads, rotary_frequencies_, sequence.start_position);
         rotate_positions(key_rows, config_.num_key_value_heads, rotary_frequencies_, sequence.start_position);
 
-        auto & cache = sequence.cache;
-        cache.keys.insert(cache.keys.end(), key_rows.begin(), key_rows.end());
-        cache.values.insert(cache.values.end(), value_rows.begin(), value_rows.end());
+        sequence.cache.append(layer_index_, sequence.start_position, key_rows, value_rows);
 
         const auto output = std::span(attended).subspan(token_offset * width, sequence.token_count * width);
-        causal_attention(query_rows, sequence, output, config_);
+        causal_attention(query_rows, sequence, output, config_, layer_index_);
         token_offset += sequence.token_count;
     }
     return project(attended, width, { .weights = weights_.attention_output, .bias = {} });
@@ -267,13 +273,6 @@ std::vector<float> DenseLayer::feed_forward(std::span<const float> normalized) c
     return project(gate, config_.intermediate_size, { .weights = weights_.mlp_down, .bias = {} });
 }
 
-std::vector<float> DenseLayer::forward(std::span<const float> input,
-                                       std::size_t            start_position,
-                                       DenseLayerCache &      cache) const {
-    const DenseLayerSequence sequence{ start_position, input.size() / config_.hidden_size, cache };
-    return forward(input, std::span{ &sequence, 1 });
-}
-
 std::vector<float> DenseLayer::forward(std::span<const float>              input,
                                        std::span<const DenseLayerSequence> sequences) const {
     const auto width = config_.hidden_size;
@@ -288,7 +287,7 @@ std::vector<float> DenseLayer::forward(std::span<const float>              input
             token_count > config_.max_position_embeddings - start_position) {
             throw std::invalid_argument("CPU decoder sequence must be within the input and context length");
         }
-        if (cache.keys.size() != cache.values.size() || cache.keys.size() != matrix_size(start_position, kv_width)) {
+        if (cache.row_width() != kv_width || cache.token_count(layer_index_) != start_position) {
             throw std::invalid_argument("CPU decoder layer cache does not match the start position");
         }
         remaining_tokens -= token_count;

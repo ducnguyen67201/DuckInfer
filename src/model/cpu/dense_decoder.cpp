@@ -4,13 +4,16 @@
 #include "model/cpu/cpu_ops.hpp"
 #include "model/cpu/dense_layer.hpp"
 #include "model/cpu/normalization.hpp"
+#include "model/cpu/paged_kv_cache.hpp"
 #include "model/decoder_model.hpp"
 #include "model/dense_decoder_config.hpp"
+#include "protocol/messages.hpp"
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <utility>
@@ -18,6 +21,18 @@
 
 namespace duckinfer::model::cpu {
 namespace {
+
+constexpr std::size_t WORKING_KV_PAGE_TOKENS = 16;
+
+std::size_t kv_row_width(const DenseLayerConfig & config) {
+    return (config.hidden_size / config.num_attention_heads) * config.num_key_value_heads;
+}
+
+std::size_t default_page_capacity(std::size_t context_tokens) {
+    const auto pages_per_request = (context_tokens / WORKING_KV_PAGE_TOKENS) +
+                                   static_cast<std::size_t>(context_tokens % WORKING_KV_PAGE_TOKENS != 0);
+    return matrix_size(protocol::MAX_ACTIVE_GENERATIONS, pages_per_request);
+}
 
 class CpuKVCacheBlock final : public KVCacheBlock {
   public:
@@ -44,7 +59,7 @@ struct DenseDecoder::Weights {
 
         layers_.reserve(tensors.layers.size());
         for (const auto & layer : tensors.layers) {
-            layers_.emplace_back(config.layer, layer);
+            layers_.emplace_back(layers_.size(), config.layer, layer);
         }
     }
 
@@ -78,26 +93,25 @@ struct DenseDecoder::Weights {
 
 class DenseDecoder::Request final : public CacheableDecoderRequest {
   public:
-    explicit Request(std::shared_ptr<const Weights> weights) :
+    Request(std::shared_ptr<const Weights> weights, std::shared_ptr<KVPagePool> pool) :
         weights_(std::move(weights)),
-        layer_caches_(weights_->layers().size()) {}
+        paged_kv_(std::move(pool)) {}
 
     std::vector<float> forward(std::span<const std::uint32_t> token_ids) override {
         validate_append(token_ids);
 
-        auto       hidden        = weights_->embed(token_ids);
-        const auto cached_values = layer_caches_.front().keys.size();
         try {
-            const auto layers = weights_->layers();
-            for (std::size_t layer = 0; layer < layers.size(); ++layer) {
-                hidden = layers[layer].forward(hidden, position_, layer_caches_[layer]);
+            reserve_kv(token_ids.size());
+            auto                     hidden = weights_->embed(token_ids);
+            const DenseLayerSequence sequence{ position_, token_ids.size(), paged_kv_ };
+            for (const auto & layer : weights_->layers()) {
+                hidden = layer.forward(hidden, std::span{ &sequence, 1 });
             }
             auto logits = weights_->logits(std::span(hidden).last(weights_->config().layer.hidden_size));
             position_ += token_ids.size();
             return logits;
         } catch (...) {
-            // A later layer can fail after earlier layers have appended their cache entries.
-            truncate_layer_caches(cached_values);
+            rollback_kv();
             throw;
         }
     }
@@ -108,16 +122,22 @@ class DenseDecoder::Request final : public CacheableDecoderRequest {
             throw std::invalid_argument("Cannot copy KV outside the computed token range");
         }
 
-        const auto         row_width     = kv_row_width();
-        const auto         start         = matrix_size(start_position, row_width);
+        const auto         row_width     = paged_kv_.row_width();
         const auto         values_per_kv = matrix_size(token_count, row_width);
-        std::vector<float> block_values;
-        block_values.reserve(matrix_size(layer_caches_.size(), matrix_size(2, values_per_kv)));
-        for (const auto & cache : layer_caches_) {
-            const auto keys   = std::span(cache.keys).subspan(start, values_per_kv);
-            const auto values = std::span(cache.values).subspan(start, values_per_kv);
-            block_values.insert(block_values.end(), keys.begin(), keys.end());
-            block_values.insert(block_values.end(), values.begin(), values.end());
+        const auto         layer_size    = matrix_size(2, values_per_kv);
+        const auto         layer_count   = weights_->layers().size();
+        std::vector<float> block_values(matrix_size(layer_count, layer_size));
+        for (std::size_t layer = 0; layer < layer_count; ++layer) {
+            const auto entries = std::span(block_values).subspan(layer * layer_size, layer_size);
+            for (std::size_t copied = 0; copied < token_count;) {
+                const auto position  = start_position + copied;
+                const auto remaining = token_count - copied;
+                const auto rows      = paged_kv_.read(layer, position, remaining);
+                const auto offset    = copied * row_width;
+                std::ranges::copy(rows.keys, entries.subspan(offset).begin());
+                std::ranges::copy(rows.values, entries.subspan(values_per_kv + offset).begin());
+                copied += rows.keys.size() / row_width;
+            }
         }
         return std::make_unique<CpuKVCacheBlock>(std::move(block_values));
     }
@@ -127,26 +147,23 @@ class DenseDecoder::Request final : public CacheableDecoderRequest {
             throw std::invalid_argument("Restored KV exceeds the model context limit");
         }
 
-        const auto   values_per_kv    = matrix_size(token_count, kv_row_width());
+        const auto   values_per_kv    = matrix_size(token_count, paged_kv_.row_width());
         const auto   values_per_layer = matrix_size(2, values_per_kv);
+        const auto   layer_count      = weights_->layers().size();
         const auto * cpu_block        = dynamic_cast<const CpuKVCacheBlock *>(&block);
-        if (cpu_block == nullptr || cpu_block->values().size() != matrix_size(layer_caches_.size(), values_per_layer)) {
+        if (cpu_block == nullptr || cpu_block->values().size() != matrix_size(layer_count, values_per_layer)) {
             throw std::invalid_argument("KV block does not match the decoder layout");
         }
 
-        const auto cached_values = layer_caches_.front().keys.size();
         try {
-            for (std::size_t layer = 0; layer != layer_caches_.size(); ++layer) {
-                auto &     cache   = layer_caches_[layer];
+            reserve_kv(token_count);
+            for (std::size_t layer = 0; layer < layer_count; ++layer) {
                 const auto entries = cpu_block->values().subspan(layer * values_per_layer, values_per_layer);
-                const auto keys    = entries.first(values_per_kv);
-                const auto values  = entries.last(values_per_kv);
-                cache.keys.insert(cache.keys.end(), keys.begin(), keys.end());
-                cache.values.insert(cache.values.end(), values.begin(), values.end());
+                paged_kv_.append(layer, position_, entries.first(values_per_kv), entries.last(values_per_kv));
             }
             position_ += token_count;
         } catch (...) {
-            truncate_layer_caches(cached_values);
+            rollback_kv();
             throw;
         }
     }
@@ -166,25 +183,24 @@ class DenseDecoder::Request final : public CacheableDecoderRequest {
         }
     }
 
-    std::size_t kv_row_width() const {
-        const auto & config = weights_->config().layer;
-        return (config.hidden_size / config.num_attention_heads) * config.num_key_value_heads;
-    }
+    void reserve_kv(std::size_t append_tokens) { paged_kv_.reserve(position_ + append_tokens); }
 
-    void truncate_layer_caches(std::size_t cached_values) {
-        for (auto & cache : layer_caches_) {
-            cache.keys.resize(cached_values);
-            cache.values.resize(cached_values);
-        }
-    }
+    void rollback_kv() noexcept { paged_kv_.truncate(position_); }
 
     std::shared_ptr<const Weights> weights_;
-    std::vector<DenseLayerCache>   layer_caches_;
+    PagedKVCache                   paged_kv_;
     std::size_t                    position_ = 0;
 };
 
-DenseDecoder::DenseDecoder(const DenseDecoderConfig & config, const DenseModelTensors & tensors) :
-    weights_(std::make_shared<Weights>(config, tensors)) {}
+DenseDecoder::DenseDecoder(const DenseDecoderConfig & config,
+                           const DenseModelTensors &  tensors,
+                           std::optional<std::size_t> max_kv_pages) :
+    weights_(std::make_shared<Weights>(config, tensors)),
+    kv_pool_(std::make_shared<KVPagePool>(
+        weights_->layers().size(),
+        kv_row_width(config.layer),
+        WORKING_KV_PAGE_TOKENS,
+        max_kv_pages.value_or(default_page_capacity(config.layer.max_position_embeddings)))) {}
 
 DecoderLimits DenseDecoder::limits() const {
     const auto & config = weights_->config();
@@ -192,7 +208,7 @@ DecoderLimits DenseDecoder::limits() const {
 }
 
 std::unique_ptr<DecoderRequest> DenseDecoder::start_request() const {
-    return std::make_unique<Request>(weights_);
+    return std::make_unique<Request>(weights_, kv_pool_);
 }
 
 std::vector<float> DenseDecoder::forward_decode_batch(std::span<const DecodeBatchRow> rows) const {
@@ -217,17 +233,16 @@ std::vector<float> DenseDecoder::forward_decode_batch(std::span<const DecodeBatc
         tokens.push_back(row.previous_token);
     }
 
-    auto                            hidden = weights_->embed(tokens);
     std::vector<DenseLayerSequence> sequences;
     sequences.reserve(requests.size());
     try {
-        const auto layers = weights_->layers();
-        for (std::size_t layer = 0; layer < layers.size(); ++layer) {
-            sequences.clear();
-            for (auto * request : requests) {
-                sequences.push_back({ request->position_, 1, request->layer_caches_[layer] });
-            }
-            hidden = layers[layer].forward(hidden, sequences);
+        for (auto * request : requests) {
+            request->reserve_kv(1);
+            sequences.push_back({ request->position_, 1, request->paged_kv_ });
+        }
+        auto hidden = weights_->embed(tokens);
+        for (const auto & layer : weights_->layers()) {
+            hidden = layer.forward(hidden, sequences);
         }
 
         auto logits = weights_->logits(hidden);
@@ -238,7 +253,7 @@ std::vector<float> DenseDecoder::forward_decode_batch(std::span<const DecodeBatc
     } catch (...) {
         // Commit positions only after every row has logits so failure can roll back all KV appends.
         for (auto * request : requests) {
-            request->truncate_layer_caches(request->position_ * request->kv_row_width());
+            request->rollback_kv();
         }
         throw;
     }
