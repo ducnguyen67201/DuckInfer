@@ -249,24 +249,36 @@ std::vector<std::uint32_t> ModelRunner::Generation::take_tokens() && {
     return std::move(tokens_);
 }
 
-ModelRunner::Generation ModelRunner::start_generation(std::span<const std::uint32_t> prompt,
-                                                      std::size_t                    max_new_tokens,
-                                                      const SamplingConfig &         sampling,
-                                                      const PrefillHandler &         on_prefill,
-                                                      KVCacheManager *               kv_cache) const {
+model::DecoderLimits ModelRunner::generation_limits(std::size_t prompt_tokens, std::size_t max_new_tokens) const {
     const auto limits = decoder().limits();
-    if (prompt.empty() || max_new_tokens == 0) {
+    if (prompt_tokens == 0 || max_new_tokens == 0) {
         throw std::invalid_argument("Generation needs a nonempty prompt and a positive token budget");
     }
     if (limits.vocabulary_size == 0 || limits.vocabulary_size - 1 > std::numeric_limits<std::uint32_t>::max()) {
         throw std::logic_error("Decoder vocabulary does not fit in token IDs");
     }
-    if (prompt.size() > limits.context_length || max_new_tokens > limits.context_length - prompt.size()) {
+    if (prompt_tokens > limits.context_length || max_new_tokens > limits.context_length - prompt_tokens) {
         throw std::invalid_argument("Prompt and token budget exceed the model context limit");
     }
+    return limits;
+}
+
+bool ModelRunner::can_start_generation(std::size_t prompt_tokens, std::size_t max_new_tokens) const {
+    static_cast<void>(generation_limits(prompt_tokens, max_new_tokens));
+    return decoder().can_start_request(prompt_tokens + max_new_tokens);
+}
+
+ModelRunner::Generation ModelRunner::start_generation(std::span<const std::uint32_t> prompt,
+                                                      std::size_t                    max_new_tokens,
+                                                      const SamplingConfig &         sampling,
+                                                      const PrefillHandler &         on_prefill,
+                                                      KVCacheManager *               kv_cache) const {
+    const auto limits         = generation_limits(prompt.size(), max_new_tokens);
+    const auto token_capacity = prompt.size() + max_new_tokens;
 
     TokenSampler sampler(merge_sampling_config(model_sampling_defaults_, sampling), prompt);
-    Generation   generation(start_request(), std::move(sampler), limits, max_new_tokens);
+    Generation   generation(decoder().start_request_with_capacity(token_capacity), std::move(sampler), limits,
+                            max_new_tokens);
     auto &       request = generation.request_;
 
     auto * cache_request =
@@ -283,7 +295,7 @@ ModelRunner::Generation ModelRunner::start_generation(std::span<const std::uint3
         } catch (const std::bad_alloc &) {
             // A request can fall back to full prefill if restoring its private copy fails.
             request.reset();
-            request       = start_request();
+            request       = decoder().start_request_with_capacity(token_capacity);
             cache_request = nullptr;
         }
     }

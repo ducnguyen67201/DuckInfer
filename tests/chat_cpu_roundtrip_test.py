@@ -379,12 +379,12 @@ def check_prefix_cache(binary, fixture_writer, model, device, *, extended=False)
     return summaries
 
 
-def check_decode_batching(binary, model, *, two_slots):
+def check_decode_overlap(binary, model, *, device, two_slots=False):
     requests = [
         chat_body(model, "Print the integers from 1 through 300, in order, one per line. Keep counting.",
                   128, stream=True, temperature=0, repetition_penalty=1),
         chat_body(model, "List twenty fruits with a short description of each.",
-                  12, stream=True, temperature=0, repetition_penalty=1),
+                  12 if device == "cpu" else 32, stream=True, temperature=0, repetition_penalty=1),
     ]
     if two_slots:
         requests.append(chat_body(model, "Write a short haiku about a sparrow.",
@@ -429,7 +429,7 @@ def check_decode_batching(binary, model, *, two_slots):
             _, chunks, reason = read_sse_completion(b, model, b_prefix)
             assert (chunks, reason) == b_result[1:], (chunks, reason)
 
-    logs = check_server(binary, model, check_streams, device="cpu", verbose=True, on_log=observe_log)
+    logs = check_server(binary, model, check_streams, device=device, verbose=True, on_log=observe_log)
     lifecycle = {}
     first_batch = None
     for index, line in enumerate(logs):
@@ -443,9 +443,14 @@ def check_decode_batching(binary, model, *, two_slots):
 
     a_end = lifecycle["chat-1", "completed"]
     b_end = lifecycle["chat-2", "completed"]
-    assert first_batch is not None, "A and B never shared a model forward"
-    assert lifecycle["chat-2", "admitted"] < first_batch < min(a_end, b_end), logs[first_batch]
-    sys.stdout.write(logs[first_batch])
+    b_admission = lifecycle["chat-2", "admitted"]
+    if device == "cpu":
+        assert first_batch is not None, "A and B never shared a model forward"
+        assert b_admission < first_batch < min(a_end, b_end), logs[first_batch]
+        sys.stdout.write(logs[first_batch])
+    else:
+        assert b_admission < a_end, "B was admitted after A finished"
+        sys.stdout.writelines(logs[index] for index in (b_admission, a_end))
 
     if two_slots:
         c_start = lifecycle["chat-3", "admitted"]
@@ -465,15 +470,19 @@ def main():
     parser.add_argument("fixture_writer", nargs="?")
     parser.add_argument("gated_server", nargs="?")
     parser.add_argument("--prefix-cache-device", help="Run only the prefix cache test on cpu or cuda[:index].")
-    parser.add_argument("--decode-batching-model", help="Use a local Qwen2.5-0.5B-Instruct checkpoint to test CPU batching.")
+    overlap = parser.add_mutually_exclusive_group()
+    overlap.add_argument("--decode-batching-model", help="Use a local Qwen2.5-0.5B-Instruct checkpoint to test CPU batching.")
+    overlap.add_argument("--cuda-paging-model", help="Use a local Qwen2.5-0.5B-Instruct checkpoint to test CUDA streaming and cancellation.")
     parser.add_argument("--check-two-slot-admission", action="store_true", help="Also verify queue admission with a two-slot build.")
     args = parser.parse_args()
-    if args.decode_batching_model is not None:
-        check_decode_batching(args.binary, str(Path(args.decode_batching_model).resolve()),
-                              two_slots=args.check_two_slot_admission)
-        return
-    if args.check_two_slot_admission:
+    if args.check_two_slot_admission and args.decode_batching_model is None:
         parser.error("--check-two-slot-admission requires --decode-batching-model")
+    model_path = args.decode_batching_model or args.cuda_paging_model
+    if model_path is not None:
+        device = "cpu" if args.decode_batching_model is not None else "cuda:0"
+        check_decode_overlap(args.binary, str(Path(model_path).resolve()), device=device,
+                             two_slots=args.check_two_slot_admission)
+        return
     if args.fixture_writer is None:
         parser.error("fixture_writer is required for checkpoint fixture tests")
     if args.prefix_cache_device is not None:

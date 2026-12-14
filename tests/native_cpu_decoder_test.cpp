@@ -16,9 +16,14 @@
 #include "model/safetensors.hpp"
 #include "sampling/token_sampler.hpp"
 
+#ifdef DUCKINFER_HAS_CUDA
+#    include "model/cuda/cuda_dense_decoder_model.hpp"
+#endif
+
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <charconv>
 #include <cmath>
 #include <concepts>
 #include <cstddef>
@@ -68,6 +73,7 @@ struct CheckpointOptions {
     std::string_view omitted_tensor;
     bool             position_dependent_attention = false;
     bool             nonfinite_decode_embedding   = false;
+    bool             grouped_query_attention      = false;
     std::size_t      context_length               = 8;
     std::size_t      layer_count                  = 1;
 };
@@ -76,6 +82,10 @@ void write_checkpoint(const std::filesystem::path & directory, Family family, Ch
     auto config                       = decoder_config(family);
     config["max_position_embeddings"] = options.context_length;
     config["num_hidden_layers"]       = options.layer_count;
+    if (options.grouped_query_attention) {
+        config["hidden_size"]         = 4;
+        config["num_attention_heads"] = 2;
+    }
     duckinfer::test::write_file(directory / "config.json", config.dump());
 
     auto        header = Json::object();
@@ -95,21 +105,47 @@ void write_checkpoint(const std::filesystem::path & directory, Family family, Ch
             { "data_offsets", { offset, payload.size() } },
         };
     };
-    const float token_2_embedding =
-        options.nonfinite_decode_embedding ? std::numeric_limits<float>::quiet_NaN() : -1.0F;
-    add_tensor("model.embed_tokens.weight", { 3, 2 }, { 1, 0, 0, 1, token_2_embedding, 0 });
-    add_tensor("model.norm.weight", { 2 }, { 1, 1 });
-    if (family == Family::Llama) {
-        if (options.nonfinite_decode_embedding) {
-            // Prompt 1 picks the nonfinite embedding, while prompt 0 keeps picking 0.
-            add_tensor("lm_head.weight", { 3, 2 }, { 1, 0, 0, 0, 0, 1 });
-        } else {
-            add_tensor("lm_head.weight", { 3, 2 }, { 1, 0, 0, 1, 2, 0 });
+    if (options.grouped_query_attention) {
+        add_tensor("model.embed_tokens.weight", { 3, 4 }, { 1, 0, 1, 0.25F, 0, 1, 0, 1, -1, 0.2F, 0, 0.8F });
+        add_tensor("model.norm.weight", { 4 }, { 1, 1, 1, 1 });
+        if (family == Family::Llama) {
+            add_tensor("lm_head.weight", { 3, 4 }, { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 });
+        }
+    } else {
+        const float token_2_embedding =
+            options.nonfinite_decode_embedding ? std::numeric_limits<float>::quiet_NaN() : -1.0F;
+        add_tensor("model.embed_tokens.weight", { 3, 2 }, { 1, 0, 0, 1, token_2_embedding, 0 });
+        add_tensor("model.norm.weight", { 2 }, { 1, 1 });
+        if (family == Family::Llama) {
+            if (options.nonfinite_decode_embedding) {
+                // Prompt 1 picks the nonfinite embedding, while prompt 0 keeps picking 0.
+                add_tensor("lm_head.weight", { 3, 2 }, { 1, 0, 0, 0, 0, 1 });
+            } else {
+                add_tensor("lm_head.weight", { 3, 2 }, { 1, 0, 0, 1, 2, 0 });
+            }
         }
     }
     const float qk_scale = options.position_dependent_attention ? 1.0F : 0.0F;
     for (std::size_t layer = 0; layer < options.layer_count; ++layer) {
         const auto prefix = "model.layers." + std::to_string(layer) + ".";
+        if (options.grouped_query_attention) {
+            add_tensor(prefix + "input_layernorm.weight", { 4 }, { 1, 1, 1, 1 });
+            add_tensor(prefix + "post_attention_layernorm.weight", { 4 }, { 1, 1, 1, 1 });
+            if (family == Family::Qwen2) {
+                add_tensor(prefix + "self_attn.q_proj.bias", { 4 }, { 0, 0, 0, 0 });
+                add_tensor(prefix + "self_attn.k_proj.bias", { 2 }, { 0, 0 });
+                add_tensor(prefix + "self_attn.v_proj.bias", { 2 }, { 0, 0 });
+            }
+            const std::initializer_list<float> identity{ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+            add_tensor(prefix + "self_attn.q_proj.weight", { 4, 4 }, identity);
+            add_tensor(prefix + "self_attn.k_proj.weight", { 2, 4 }, { 1, 0, 0.25F, 0, 0, 1, 0, 0.25F });
+            add_tensor(prefix + "self_attn.v_proj.weight", { 2, 4 }, { 1, 0, 0.3F, 0, 0, 1, 0, 0.3F });
+            add_tensor(prefix + "self_attn.o_proj.weight", { 4, 4 }, identity);
+            add_tensor(prefix + "mlp.gate_proj.weight", { 1, 4 }, { 0, 0, 0, 0 });
+            add_tensor(prefix + "mlp.up_proj.weight", { 1, 4 }, { 0, 0, 0, 0 });
+            add_tensor(prefix + "mlp.down_proj.weight", { 4, 1 }, { 0, 0, 0, 0 });
+            continue;
+        }
         add_tensor(prefix + "input_layernorm.weight", { 2 }, { 1, 1 });
         add_tensor(prefix + "post_attention_layernorm.weight", { 2 }, { 1, 1 });
         if (family == Family::Qwen2) {
@@ -447,6 +483,146 @@ void test_paged_prefix_snapshot(Family family) {
     expect_logits_and_greedy(restored_whole->forward(suffix), expected);
 }
 
+#ifdef DUCKINFER_HAS_CUDA
+
+constexpr std::size_t CUDA_KV_PAGE_TOKENS = 16;
+
+void expect_cuda_logits(std::span<const float> cuda, std::span<const float> cpu, std::string_view step) {
+    constexpr float LOGIT_TOLERANCE = 2e-5F;
+    expect(cuda.size() == cpu.size(), "CUDA vocabulary size differs from CPU");
+    for (std::size_t index = 0; index < cpu.size(); ++index) {
+        expect(std::abs(cuda[index] - cpu[index]) < LOGIT_TOLERANCE, step);
+    }
+    duckinfer::TokenSampler greedy({ .temperature = 0.0 });
+    expect(greedy.select(cuda, cuda.size()) == greedy.select(cpu, cpu.size()), "CUDA greedy token differs from CPU");
+}
+
+void test_cuda_page_boundaries(const duckinfer::model::DecoderModel & cuda,
+                               const duckinfer::model::DecoderModel & cpu) {
+    constexpr std::array<std::size_t, 6> LENGTHS{ 15, 16, 17, 31, 32, 33 };
+    const auto                           prompt     = paging_prompt(LENGTHS.back(), 0);
+    const auto                           sequential = cuda.start_request_with_capacity(prompt.size());
+    const auto                           chunked    = cuda.start_request();
+    std::size_t                          previous   = 0;
+    for (const auto length : LENGTHS) {
+        const auto expected = cpu.start_request()->forward(std::span(prompt).first(length));
+        const auto segment  = std::span(prompt).subspan(previous, length - previous);
+        for (const auto & token : segment.first(segment.size() - 1)) {
+            static_cast<void>(sequential->forward(std::span{ &token, 1 }));
+        }
+        expect_cuda_logits(cuda.start_request()->forward(std::span(prompt).first(length)), expected,
+                           "CUDA full prefill differs from CPU at " + std::to_string(length) + " tokens");
+        expect_cuda_logits(chunked->forward(segment), expected,
+                           "CUDA chunked prefill differs from CPU at " + std::to_string(length) + " tokens");
+        expect_cuda_logits(sequential->forward(segment.last(1)), expected,
+                           "CUDA token-by-token decode differs from CPU at " + std::to_string(length) + " tokens");
+        previous = length;
+    }
+}
+
+void test_cuda_page_admission_and_retirement(const duckinfer::model::DecoderModel & cuda,
+                                             const duckinfer::model::DecoderModel & cpu) {
+    constexpr auto A_CAPACITY = CUDA_KV_PAGE_TOKENS + 1;
+    constexpr auto B_CAPACITY = CUDA_KV_PAGE_TOKENS;
+    constexpr auto OVERSIZED  = 3 * CUDA_KV_PAGE_TOKENS + 1;
+    bool           oversized  = false;
+    try {
+        static_cast<void>(cuda.can_start_request(OVERSIZED));
+    } catch (const std::invalid_argument &) {
+        oversized = true;
+    }
+    expect(oversized, "CUDA should reject a request that cannot fit even in an empty pool");
+
+    auto       a = cuda.start_request_with_capacity(A_CAPACITY);
+    const auto b = cuda.start_request_with_capacity(B_CAPACITY);
+    expect(!cuda.can_start_request(1), "CUDA admitted a request after reserving all three pages");
+    bool exhausted = false;
+    try {
+        static_cast<void>(cuda.start_request_with_capacity(1));
+    } catch (const std::runtime_error &) {
+        exhausted = true;
+    }
+    expect(exhausted, "CUDA request creation accepted an exhausted page pool");
+
+    const auto a_prompt = paging_prompt(A_CAPACITY, 1);
+    const auto b_prompt = paging_prompt(B_CAPACITY, 3);
+    expect_cuda_logits(a->forward(std::span(a_prompt).first(A_CAPACITY - 1)),
+                       cpu.start_request()->forward(std::span(a_prompt).first(A_CAPACITY - 1)),
+                       "CUDA request A prefill differs from CPU");
+    expect_cuda_logits(b->forward(std::span(b_prompt).first(B_CAPACITY - 1)),
+                       cpu.start_request()->forward(std::span(b_prompt).first(B_CAPACITY - 1)),
+                       "CUDA request B prefill differs from CPU");
+    expect_cuda_logits(a->forward(std::span(a_prompt).last(1)), cpu.start_request()->forward(a_prompt),
+                       "CUDA decode differs after crossing into the second page");
+
+    a.reset();
+    expect(cuda.can_start_request(A_CAPACITY), "Retiring a CUDA request did not return its page credits");
+    const auto c        = cuda.start_request_with_capacity(A_CAPACITY);
+    const auto c_prompt = paging_prompt(A_CAPACITY, 5);
+    expect_cuda_logits(c->forward(c_prompt), cpu.start_request()->forward(c_prompt),
+                       "CUDA replacement request differs from CPU after reusing retired pages");
+    expect_cuda_logits(b->forward(std::span(b_prompt).last(1)), cpu.start_request()->forward(b_prompt),
+                       "CUDA request B changed after A retired and C reused its pages");
+}
+
+void test_cuda_page_snapshot(const duckinfer::model::DecoderModel & cuda, const duckinfer::model::DecoderModel & cpu) {
+    using duckinfer::model::CacheableDecoderRequest;
+    const auto prompt_count = 2 * CUDA_KV_PAGE_TOKENS + 2;
+    const auto prefix_count = prompt_count - 1;
+    const auto split        = CUDA_KV_PAGE_TOKENS - 1;
+    const auto prompt       = paging_prompt(prompt_count, 2);
+    auto       source       = cuda.start_request_with_capacity(prefix_count);
+    static_cast<void>(source->forward(std::span(prompt).first(prefix_count)));
+    const auto & source_cache = dynamic_cast<const CacheableDecoderRequest &>(*source);
+    const auto   first        = source_cache.copy_kv_block(0, split);
+    const auto   crossing     = source_cache.copy_kv_block(split, prefix_count - split);
+    source.reset();
+
+    // Force a different request to overwrite all three pages leased by the source.
+    static_cast<void>(cuda.start_request_with_capacity(prefix_count)->forward(paging_prompt(prefix_count, 5)));
+    const auto restored = cuda.start_request_with_capacity(prompt_count);
+    auto &     target   = dynamic_cast<CacheableDecoderRequest &>(*restored);
+    target.restore_kv_block(*first, split);
+    target.restore_kv_block(*crossing, prefix_count - split);
+    expect_cuda_logits(restored->forward(std::span(prompt).last(1)), cpu.start_request()->forward(prompt),
+                       "CUDA prefix restore across page boundaries differs from CPU");
+}
+
+void test_cuda_paging(Family family, int device) {
+    namespace model = duckinfer::model;
+    using model::llama::bind_model_tensors;
+    using model::qwen2::bind_model_tensors;
+
+    constexpr std::size_t LAYERS                = 2;
+    constexpr std::size_t KV_WIDTH              = 2;
+    constexpr std::size_t PAGE_BYTES            = CUDA_KV_PAGE_TOKENS * LAYERS * 2 * KV_WIDTH * sizeof(float);
+    constexpr std::size_t BOUNDARY_BUDGET_BYTES = 9 * PAGE_BYTES;
+    constexpr std::size_t PRESSURE_BUDGET_BYTES = 3 * PAGE_BYTES;
+
+    const duckinfer::test::TemporaryDirectory directory;
+    write_checkpoint(
+        directory.path(), family,
+        { .grouped_query_attention = true, .context_length = 4 * CUDA_KV_PAGE_TOKENS, .layer_count = LAYERS });
+    const auto              cpu = load_decoder(directory.path(), family);
+    const model::Checkpoint checkpoint(directory.path());
+    const auto              tensors = checkpoint.tensors();
+    std::visit(
+        [&](const auto & config) {
+            const auto dense = require_dense_config(config, "CUDA");
+            const auto bound = bind_model_tensors(config, tensors);
+            {
+                const model::cuda::CudaDenseDecoderModel cuda(dense, bound, device, BOUNDARY_BUDGET_BYTES);
+                test_cuda_page_boundaries(cuda, *cpu);
+            }
+            const model::cuda::CudaDenseDecoderModel cuda(dense, bound, device, PRESSURE_BUDGET_BYTES);
+            test_cuda_page_admission_and_retirement(cuda, *cpu);
+            test_cuda_page_snapshot(cuda, *cpu);
+        },
+        checkpoint.family_config());
+}
+
+#endif
+
 void test_decode_batch_sampling_failure() {
     using duckinfer::ModelRunner;
     const duckinfer::test::TemporaryDirectory directory;
@@ -636,6 +812,26 @@ void test_llama_missing_output_head() {
 int main(int argc, char ** argv) {
     try {
         const std::span arguments(argv, static_cast<std::size_t>(argc));
+        if (arguments.size() >= 2 && std::string_view(arguments[1]) == "--test-cuda-paging") {
+#ifdef DUCKINFER_HAS_CUDA
+            namespace model     = duckinfer::model;
+            std::uint32_t index = 0;
+            if (arguments.size() == 3) {
+                const std::string_view value(arguments[2]);
+                const auto *           end    = value.data() + value.size();
+                const auto             result = std::from_chars(value.data(), end, index);
+                expect(result.ec == std::errc{} && result.ptr == end, "Invalid CUDA device index");
+            } else {
+                expect(arguments.size() == 2, "Expected --test-cuda-paging [device-index]");
+            }
+            const auto device = model::cuda::require_device({ .kind = model::DeviceKind::Cuda, .index = index });
+            test_cuda_paging(Family::Qwen2, device);
+            test_cuda_paging(Family::Llama, device);
+            return EXIT_SUCCESS;
+#else
+            throw std::runtime_error("--test-cuda-paging requires a build with DUCKINFER_ENABLE_CUDA=ON");
+#endif
+        }
         if (arguments.size() == 3 && std::string_view(arguments[1]) == "--write-chat-fixture") {
             write_checkpoint(std::filesystem::path(arguments[2]), Family::Qwen2);
             return EXIT_SUCCESS;

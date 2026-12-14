@@ -163,7 +163,7 @@ class GenerationManager {
     void                    log_cache_memory(const ActiveGeneration & active) const;
     void                    fail_generation(const ActiveGeneration & active, bool invalid_request, std::string message);
     void publish_step(ActiveIterator entry, ModelRunner::Generation & generation, ModelRunner::GenerationStep step);
-    void advance_one(ActiveIterator generation);
+    bool advance_one(ActiveIterator generation);
     void advance_ready();
     void log_decode_batch(std::span<const ActiveIterator> batch) const;
 
@@ -274,15 +274,18 @@ void GenerationManager::publish_step(ActiveIterator              entry,
     active_.erase(entry);
 }
 
-void GenerationManager::advance_one(ActiveIterator generation) {
+bool GenerationManager::advance_one(ActiveIterator generation) {
     auto & active = *generation;
     try {
         if (!active.generation) {
+            if (!model_runner_->can_start_generation(active.request.token_ids.size(), active.request.max_new_tokens)) {
+                return false;
+            }
             active.generation.emplace(prefill(active));
         }
         auto & state = *active.generation;
         publish_step(generation, state, state.advance());
-        return;
+        return true;
     } catch (const std::invalid_argument & error) {
         fail_generation(active, true, error.what());
     } catch (const std::out_of_range & error) {
@@ -295,6 +298,7 @@ void GenerationManager::advance_one(ActiveIterator generation) {
         fail_generation(active, false, "Model generation failed");
     }
     active_.erase(generation);
+    return true;
 }
 
 void GenerationManager::log_decode_batch(std::span<const ActiveIterator> batch) const {
@@ -405,7 +409,14 @@ void GenerationManager::advance() {
         return;
     }
     if (!model_runner_->supports_decode_batch()) {
-        advance_one(active_.begin());
+        if (!advance_one(active_.begin())) {
+            const auto ready = std::ranges::find_if(active_, [](const ActiveGeneration & active) {
+                return active.generation.has_value();
+            });
+            if (ready != active_.end()) {
+                advance_one(ready);
+            }
+        }
         return;
     }
 

@@ -92,12 +92,15 @@ class ModelRunner {
                                                     KVCacheManager *               kv_cache   = nullptr) const;
     bool                                   is_eos_token(std::uint32_t token_id) const;
 
+    bool can_start_generation(std::size_t prompt_tokens, std::size_t max_new_tokens) const;
+
     bool                              has_embedding_weights() const;
     const BackendTensor &             embedding_weights() const;
     static constexpr std::string_view EMBEDDING_WEIGHT_NAME = "model.embed_tokens.weight";
 
   private:
     const model::DecoderModel & decoder() const;
+    model::DecoderLimits        generation_limits(std::size_t prompt_tokens, std::size_t max_new_tokens) const;
 
     std::unique_ptr<ExecutionBackend>    backend_;
     std::unique_ptr<BackendTensor>       embedding_weights_;
