@@ -49,7 +49,37 @@ For token-ID input, run generation directly:
 ./build-cuda/duckinfer generate-tokens --model Qwen/Qwen2.5-0.5B-Instruct 3 9707 --device cuda:0 --temperature 0 --repetition-penalty 1
 ```
 
-The build option defaults to off. With CUDA enabled, `--device auto` selects the first visible NVIDIA device for a compatible checkpoint. Use `--device cuda:N` to select a particular visible device index or `--device cpu` to select the CPU decoder. The shared decoder compiled and linked on Ubuntu 24.04 ARM64 with CUDA 12.8. Generation parity on NVIDIA hardware and a native Windows CUDA build remain unverified. [CUDA implementation](/docs/architecture/model-architecture-support.md#cuda-prefill-and-decode)
+The build option defaults to off. With CUDA enabled, `--device auto` selects the first visible NVIDIA device for a compatible checkpoint. Use `--device cuda:N` to select a particular visible device index or `--device cpu` to select the CPU decoder. Linux paging tests passed on a Tesla T4. A native Windows CUDA build remains unverified. [CUDA implementation](/docs/architecture/model-architecture-support.md#cuda-prefill-and-decode)
+
+### CUDA working KV budget
+
+The CUDA decoder uses up to the lesser of 2,048 MiB and half the free device memory measured after loading model weights for its working KV pool. Set `DUCKINFER_CUDA_KV_CACHE_MIB` to a positive integer to override the default. The effective budget is capped by free VRAM, rounded down to complete 16-token pages, and limited by the model context and engine concurrency. Slabs grow on demand. Reserve memory for activations, CUDA and cuBLAS workspaces, and the separate retained prefix snapshots when choosing an override. [CUDA working KV design](/docs/architecture/cpp-module-design.md#cuda-working-kv-pages)
+
+### Verify CUDA KV paging
+
+On December 13, 2026, the CUDA kernel and native decoder fixtures passed on Ubuntu 24.04 x86-64 with an NVIDIA Tesla T4, driver 580.82.07 and CUDA 13.0.88. The native fixture compared synthetic Qwen2 and Llama checkpoints against CPU. A separate FP32 comparison used the same pinned Qwen2.5-0.5B-Instruct checkpoint on the paged and contiguous CUDA builds. Greedy IDs and logits matched at every generation step, and both builds streamed identical text for each prompt.
+
+The mixed-length run measured aggregate serving throughput and sampled whole-device VRAM. It did not isolate working KV allocations. Separate checks remain for Compute Sanitizer, HTTP cancellation and HTTP prefix reuse on CUDA.
+
+Build with `BUILD_TESTING=ON` and run the native fixture on an NVIDIA GPU. It creates two-layer Qwen2 and Llama checkpoints with grouped-query attention. It compares FP32 logits with CPU to an absolute tolerance of `2e-5` and checks greedy token IDs after full prefill, chunked prefill, and token-by-token decode at 15, 16, 17, 31, 32, and 33 tokens. It also checks capacity limits, request retirement and page reuse, and snapshot capture and restore across page boundaries. Pass the visible CUDA device index after the flag. [Native decoder fixture](/tests/native_cpu_decoder_test.cpp)
+
+```sh
+ctest --test-dir build-cuda -R '^cuda_paged_attention$' --output-on-failure
+./build-cuda/duckinfer_native_cpu_decoder_test --test-cuda-paging 0
+compute-sanitizer --tool memcheck --error-exitcode 1 \
+  ./build-cuda/duckinfer_native_cpu_decoder_test --test-cuda-paging 0
+```
+
+The CTest case compares the paged CUDA kernel with the contiguous CUDA kernel using nonsequential physical page IDs. It skips on a host without a usable CUDA device. [CUDA kernel fixture](/tests/cuda_paged_attention_test.cpp)
+
+For a multi-configuration Windows build, use `build-cuda\Release\duckinfer_native_cpu_decoder_test.exe`. To exercise HTTP cancellation on Linux, use a local copy of the pinned Qwen2.5-0.5B-Instruct checkpoint containing tokenizer files. The fixture compares overlapping streams with standalone generation and checks that the surviving stream still matches after the other client disconnects. [Pinned checkpoint](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct/tree/7ae557604adf67be50417f59c2c2f167def9a775)
+
+```sh
+python3 tests/chat_cpu_roundtrip_test.py build-cuda/duckinfer \
+  --cuda-paging-model /path/to/qwen2.5-0.5b-instruct
+```
+
+Use the pinned contiguous CUDA build at `72b7255` for mixed-length performance comparisons on the same GPU. Keep the checkpoint, precision, prompts, output budgets, and prefix settings fixed. Record first-token latency, decode throughput, and KV payload bytes in use, leased, and allocated separately from total process VRAM. [Contiguous CUDA baseline](https://github.com/ducnguyen67201/DuckInfer/tree/72b7255) · [NVIDIA Compute Sanitizer](https://docs.nvidia.com/compute-sanitizer/ComputeSanitizer/)
 
 ### Verify CUDA prefix reuse
 
@@ -59,4 +89,4 @@ After building on Linux, run the local chat fixture with Python and a visible CU
 python3 tests/chat_cpu_roundtrip_test.py build-cuda/duckinfer build-cuda/duckinfer_native_cpu_decoder_test --prefix-cache-device cuda:0
 ```
 
-The fixture sends two pairs of 17-token prompts. In each pair, the first request misses and the second reports `cached_prompt_tokens=16` and `hit_pct=94.1`. The fixture passed on CPU on macOS arm64. CUDA prefix reuse on an NVIDIA GPU still needs verification. [Cache settings and logs](/README.md#kv-prefix-cache)
+The fixture sends two pairs of 17-token prompts. In each pair, the first request misses and the second reports `cached_prompt_tokens=16` and `hit_pct=94.1`. The fixture passed on CPU on macOS arm64. The CUDA decoder fixture verified snapshot capture and restore on a T4. This HTTP prefix reuse check remains unverified on CUDA. [Cache settings and logs](/README.md#kv-prefix-cache)

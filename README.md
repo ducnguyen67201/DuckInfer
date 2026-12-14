@@ -118,7 +118,7 @@ Add `temperature`, `top_k`, `min_p`, `top_p`, `repetition_penalty`, or `seed` to
 
 Each `serve` engine retains up to 64 MiB of prompt KV data by default. CPU snapshots live in RAM, and CUDA snapshots live on the selected GPU. Use `DUCKINFER_KV_PREFIX_CACHE_MIB` to set a nonnegative integer budget in MiB. Set it to `0` to disable cross-request reuse. [Cache design](/docs/architecture/cpp-module-design.md#kv-prefix-cache)
 
-On CPU, Qwen2 and Llama keep each active request’s working KV in private 16-token pages. The decoder recycles those pages when requests finish or are cancelled. This working pool is separate from the prefix snapshot budget. [CPU working KV pages](/docs/architecture/cpp-module-design.md#cpu-working-kv-pages)
+Qwen2 and Llama keep each active request’s working KV in private 16-token pages. The decoder recycles pages as requests finish or are cancelled. This working pool is separate from the prefix snapshot budget. The CUDA path has a configurable VRAM budget and passed paging tests on an NVIDIA Tesla T4. [CPU working KV pages](/docs/architecture/cpp-module-design.md#cpu-working-kv-pages) · [CUDA budget and verification](/docs/build.md#verify-cuda-kv-paging)
 
 By default, `serve` logs a KV cache memory summary to stderr after a successful HTTP chat generation when a prefix cache is configured. The summary includes the resident block count, resident bytes, and byte budget. It ends with the request's hit percentage, such as `hit_pct=94.1`, or `hit_pct=n/a` when prefix reuse is unavailable.
 

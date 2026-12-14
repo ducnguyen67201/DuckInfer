@@ -85,7 +85,7 @@ Duc approved the shared dense decoder layer in Codex on December 6, 2026. The ap
 
 **Status** · Implemented in the working tree. `forward_dense_layer(input, operations)` applies the same six steps to each backend. Each backend manages its own weights, activations, kernels, and per-request KV cache. The operation boundaries allow each backend to fuse its kernels where appropriate. This keeps the layer order in one place while preserving device-local data. [Shared layer implementation](/src/model/dense_layer.hpp) · [CPU layer](/src/model/cpu/dense_layer.cpp) · [CUDA decoder](/src/model/cuda/cuda_dense_decoder_model.cpp)
 
-**Verification** · During the refactor, all 16 runnable CTest tests passed on macOS and on Ubuntu 24.04 ARM64 with CUDA 12.8 enabled. The pinned Qwen2 checkpoint reproduced the CPU token IDs `[271, 40, 1079]` on macOS. NVIDIA GPU parity remains pending. [Qwen2 CPU baseline](/docs/architecture/model-architecture-support.md#qwen2-cpu-baseline)
+**Verification** · During the refactor, all 16 runnable CTest tests passed on macOS and on Ubuntu 24.04 ARM64 with CUDA 12.8 enabled. The pinned Qwen2 checkpoint reproduced the CPU token IDs `[271, 40, 1079]` on macOS. The [CUDA paging checks](/docs/build.md#verify-cuda-kv-paging) cover synthetic CPU comparisons and a real Qwen checkpoint against the earlier CUDA implementation. [Qwen2 CPU baseline](/docs/architecture/model-architecture-support.md#qwen2-cpu-baseline)
 
 #### CPU prefill projections
 
@@ -105,9 +105,9 @@ Local verification on macOS arm64 with Accelerate compared full prefill, chunked
 
 #### CUDA prefill and decode
 
-The optional CUDA decoder for compatible Qwen2 and Llama checkpoints uploads weights once and allocates a GPU KV cache for each request. During prefill it passes the prompt rows through the shared dense layer. cuBLAS handles the linear projections. CUDA kernels handle embedding, RMSNorm, RoPE, causal grouped-query attention, SwiGLU, and residuals. Each subsequent decode step appends one token’s keys and values and attends over the valid cache prefix. Each forward pass copies input token IDs to the GPU and returns only the last row’s logits to the host sampler. [CUDA decoder](/src/model/cuda/cuda_dense_decoder_model.cpp) · [Build with CUDA](/docs/build.md#build-with-cuda)
+The optional CUDA decoder for compatible Qwen2 and Llama checkpoints uploads weights once and gives each request a block table over the decoder's GPU KV pool. During prefill it passes the prompt rows through the shared dense layer. cuBLAS handles the linear projections. CUDA kernels handle embedding, RMSNorm, RoPE, causal grouped-query attention, SwiGLU, and residuals. Each subsequent decode step appends one token’s keys and values and attends over the valid cache prefix. Each forward pass copies input token IDs to the GPU and returns only the last row’s logits to the host sampler. [CUDA decoder](/src/model/cuda/cuda_dense_decoder_model.cpp) · [CUDA working KV pages](/docs/architecture/cpp-module-design.md#cuda-working-kv-pages)
 
-The CUDA decoder uses FP32 throughout. The shared decoder compiled and linked on Ubuntu 24.04 ARM64 with CUDA 12.8. Small Qwen2 and Llama fixtures verified tensor binding, CPU fallback, and the error when CUDA was explicitly requested on a host without an NVIDIA GPU. NVIDIA runtime verification will compare prefill, cached decode, chunked prefill, and independent request state with CPU for both families. Performance measurements are pending.
+The CUDA decoder uses FP32 throughout. Before paging, the shared decoder compiled and linked on Ubuntu 24.04 ARM64 with CUDA 12.8. Small Qwen2 and Llama fixtures verified tensor binding, CPU fallback, and the error when CUDA was explicitly requested on a host without an NVIDIA GPU. On a Tesla T4, the paged decoder passed both synthetic family fixtures and matched the contiguous CUDA implementation on a mixed-length Qwen2.5-0.5B-Instruct workload. [CUDA verification commands](/docs/build.md#verify-cuda-kv-paging)
 
 ##### Shared CUDA decoder construction
 
