@@ -32,8 +32,8 @@ def chat_body(model, prompt, budget, **settings):
 
 
 @contextmanager
-def post_chat(port, body, *, on_submit=None):
-    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=8)
+def post_chat(port, body, *, on_submit=None, timeout=8):
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     try:
         connection.request(
             "POST", "/v1/chat/completions", json.dumps(body), {"Content-Type": "application/json"}
@@ -231,8 +231,8 @@ def check_endpoint(command, ready_pattern, check, *, env=None, on_log=None):
 
 
 def check_server(binary, model, check=check_replies, *, env=None, device=None, log_kv_cache=True, verbose=False,
-                 on_log=None):
-    command = [binary, "serve", "--port", "0", "--model", model]
+                 on_log=None, memory_options=()):
+    command = [binary, "serve", "--port", "0", "--model", model, *memory_options]
     if device is not None:
         command.extend(["--device", device])
     if not log_kv_cache:
@@ -464,6 +464,42 @@ def check_decode_overlap(binary, model, *, device, two_slots=False):
     sys.stdout.writelines(logs[index] for index in (a_cancel, lifecycle[cancel_b, "completed"]))
 
 
+def check_cpu_memory(binary, model):
+    # Qwen2.5-0.5B holds five 384 KiB pages in 2 MiB. Each request fits alone.
+    def check_requests(port, model):
+        prompt = "Count from one to one hundred."
+        long = chat_body(model, prompt, 32, stream=True, temperature=0)
+        with post_chat(port, long) as first:
+            prefix = read_through_first_text(first)
+            # This request has to wait for the entire first generation on the CPU.
+            with post_chat(port, chat_body(model, prompt, 4, temperature=0), timeout=60) as response:
+                waiting = json.load(response)
+                assert response.status == HTTPStatus.OK, waiting
+            read_sse_completion(first, model, prefix)
+
+        status, error = complete(port, model, prompt, 128, temperature=0)
+        assert status == HTTPStatus.BAD_REQUEST and "CPU working KV pages" in str(error), error
+        with post_chat(port, long) as cancelled:
+            read_through_first_text(cancelled)
+        status, later = complete(port, model, prompt, 4, temperature=0)
+        assert status == HTTPStatus.OK and later["choices"] == waiting["choices"], later
+
+    logs = check_server(binary, model, check_requests, device="cpu", verbose=True,
+                        env={**os.environ, PREFIX_CACHE_MIB: "1"},
+                        memory_options=("--memory-utilization", "0.60", "--cpu-kv-cache-mib", "2"))
+    [startup] = [line for line in logs if "CPU memory " in line]
+    assert all(value in startup for value in ("utilization=0.6 ", "max_pages=5 ", "allocated_pages=0 ",
+                                               "prefix_growth=1048576B ", "binding=manual ")), startup
+
+    def event(part):
+        return next(index for index, line in enumerate(logs) if part in line)
+
+    assert event("admitted request_id=chat-2") < event("completed request_id=chat-1") < event(
+        "KV prefix cache request_id=chat-2 status=hit"), logs
+    assert event("cancelled request_id=chat-4") < event("KV prefix cache request_id=chat-5"), logs
+    sys.stdout.write(startup)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary")
@@ -471,12 +507,16 @@ def main():
     parser.add_argument("gated_server", nargs="?")
     parser.add_argument("--prefix-cache-device", help="Run only the prefix cache test on cpu or cuda[:index].")
     overlap = parser.add_mutually_exclusive_group()
+    overlap.add_argument("--cpu-memory-model", help="Test a 2 MiB working KV pool with local Qwen2.5-0.5B-Instruct.")
     overlap.add_argument("--decode-batching-model", help="Use a local Qwen2.5-0.5B-Instruct checkpoint to test CPU batching.")
     overlap.add_argument("--cuda-paging-model", help="Use a local Qwen2.5-0.5B-Instruct checkpoint to test CUDA streaming and cancellation.")
     parser.add_argument("--check-two-slot-admission", action="store_true", help="Also verify queue admission with a two-slot build.")
     args = parser.parse_args()
     if args.check_two_slot_admission and args.decode_batching_model is None:
         parser.error("--check-two-slot-admission requires --decode-batching-model")
+    if args.cpu_memory_model:
+        check_cpu_memory(args.binary, str(Path(args.cpu_memory_model).resolve()))
+        return
     model_path = args.decode_batching_model or args.cuda_paging_model
     if model_path is not None:
         device = "cpu" if args.decode_batching_model is not None else "cuda:0"

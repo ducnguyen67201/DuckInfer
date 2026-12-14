@@ -1,19 +1,16 @@
 #include "model/llama/llama_model.hpp"
 
 #include "model/cpu/dense_decoder.hpp"
-#include "model/decoder_model.hpp"
+#include "model/cpu/dense_decoder_model.hpp"
 #include "model/dense_decoder_config.hpp"
 #include "model/llama/llama_checkpoint.hpp"
 #include "model/llama/llama_config.hpp"
 #include "model/safetensors.hpp"
 
-#include <memory>
-#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <vector>
 
 namespace duckinfer::model::llama {
 namespace {
@@ -45,18 +42,6 @@ DenseDecoderConfig require_dense_config(const LlamaConfig & config, std::string_
 }
 
 LlamaModel::LlamaModel(const LlamaConfig & config, std::span<const TensorView> tensors) :
-    decoder_(build_decoder(config, tensors)) {}
-
-DecoderLimits LlamaModel::limits() const {
-    return decoder_.limits();
-}
-
-std::unique_ptr<DecoderRequest> LlamaModel::start_request() const {
-    return decoder_.start_request();
-}
-
-std::optional<std::vector<float>> LlamaModel::forward_decode_batch(std::span<const DecodeBatchRow> rows) const {
-    return decoder_.forward_decode_batch(rows);
-}
+    DenseDecoderModel(build_decoder(config, tensors)) {}
 
 }  // namespace duckinfer::model::llama

@@ -211,9 +211,12 @@ int main(int argc, char ** argv) {
                 throw std::invalid_argument("Expected a supervised engine with a model");
             }
             expect(options->device.kind == duckinfer::model::DeviceKind::Cpu, "Expected the CPU engine device");
-            const duckinfer::model::Checkpoint checkpoint{ std::filesystem::path(*options->model),
-                                                           duckinfer::require_cpu_support };
-            duckinfer::Engine::run_supervised(duckinfer::ModelRunner(checkpoint, options->device));
+            auto runner = [&] {
+                const duckinfer::model::Checkpoint checkpoint{ std::filesystem::path(*options->model),
+                                                               duckinfer::require_cpu_support };
+                return duckinfer::ModelRunner(checkpoint, options->device);
+            }();
+            duckinfer::Engine::run_supervised(std::move(runner), duckinfer::KVCacheLogging::Off, options->memory);
             return EXIT_SUCCESS;
         }
         if (args.size() != 2) {

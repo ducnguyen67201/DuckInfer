@@ -3,6 +3,7 @@
 
 #include "../protocol/messages.hpp"
 #include "../terminal_color.hpp"
+#include "model/cpu/memory_options.hpp"
 #include "model/device.hpp"
 
 #include <chrono>
@@ -12,6 +13,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace duckinfer::cli {
 
@@ -28,6 +30,7 @@ struct ServeArguments {
     model::DeviceSpec          device{ .kind = model::DeviceKind::Auto };
     bool                       log_kv_cache = true;
     bool                       verbose      = false;
+    model::cpu::MemoryOptions  memory{};
 };
 
 struct EngineArguments {
@@ -37,6 +40,7 @@ struct EngineArguments {
     model::DeviceSpec          device{ .kind = model::DeviceKind::Auto };
     bool                       log_kv_cache = false;
     bool                       verbose      = false;
+    model::cpu::MemoryOptions  memory{};
 };
 
 struct GatewayArguments {
@@ -55,6 +59,10 @@ struct TokenizeArguments {
 
 void print_usage(std::ostream & out, const terminal_color::Palette & palette);
 void print_generate_tokens_usage(std::ostream & out, const terminal_color::Palette & palette);
+
+// Consume a CPU memory flag and its value, or leave unrelated arguments untouched.
+bool consume_memory_option(std::span<const char * const> & arguments, model::cpu::MemoryOptions & memory);
+std::vector<std::string> format_memory_options(const model::cpu::MemoryOptions & memory);
 
 model::DeviceSpec                parse_device(std::string_view value);
 std::optional<TokenizeArguments> parse_tokenize_arguments(std::span<const char * const> arguments);

@@ -4,7 +4,9 @@
 #include <cstddef>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
+#include <stdexcept>
 #include <vector>
 
 namespace duckinfer::model::cpu {
@@ -14,6 +16,11 @@ using KVPageId = std::size_t;
 struct KVRows {
     std::span<const float> keys;
     std::span<const float> values;
+};
+
+class KVCapacityBusy : public std::runtime_error {
+  public:
+    using std::runtime_error::runtime_error;
 };
 
 class KVPagePool {
@@ -28,14 +35,20 @@ class KVPagePool {
 
     std::size_t page_bytes() const { return page_floats_ * sizeof(float); }
 
+    // Oversized requests throw. A false result means a live request holds the needed credits.
+    bool        can_reserve_tokens(std::size_t token_capacity) const;
+    std::size_t credited_pages() const;
     std::size_t leased_pages() const;
     std::size_t allocated_pages() const;
 
   private:
     friend class PagedKVCache;
 
-    void             acquire(std::span<KVPageId> ids);
-    void             release(std::span<const KVPageId> ids) noexcept;
+    std::size_t      pages_for(std::size_t tokens) const noexcept;
+    std::size_t      admission_pages(std::size_t token_capacity) const;
+    std::size_t      reserve_credits(std::size_t token_capacity);
+    void             acquire(std::span<KVPageId> ids, bool charge_credits);
+    void             release(std::span<const KVPageId> ids, std::size_t credits) noexcept;
     std::span<float> layer_storage(KVPageId id, std::size_t layer);
 
     std::size_t                           layer_count_;
@@ -46,13 +59,15 @@ class KVPagePool {
     std::vector<KVPageId>                 free_pages_;
     std::size_t                           free_page_count_ = 0;
     std::size_t                           allocated_pages_ = 0;
+    std::size_t                           credited_pages_  = 0;
     mutable std::mutex                    mutex_;
 };
 
 // One request owns the table and all of its leases. Access a request from one thread at a time.
 class PagedKVCache {
   public:
-    explicit PagedKVCache(std::shared_ptr<KVPagePool> pool);
+    // Reserve credits for the request's lifetime, or charge direct callers as they acquire pages.
+    explicit PagedKVCache(std::shared_ptr<KVPagePool> pool, std::optional<std::size_t> token_capacity = std::nullopt);
     ~PagedKVCache();
 
     PagedKVCache(const PagedKVCache &)             = delete;
@@ -78,9 +93,8 @@ class PagedKVCache {
     std::span<const KVPageId> block_table() const { return block_table_; }
 
   private:
-    std::size_t pages_for(std::size_t tokens) const noexcept;
-
     std::shared_ptr<KVPagePool> pool_;
+    std::optional<std::size_t>  reserved_credits_;
     std::vector<KVPageId>       block_table_;
     std::vector<std::size_t>    layer_token_counts_;
 };

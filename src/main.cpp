@@ -72,7 +72,7 @@ void run_engine(const duckinfer::cli::EngineArguments & command) {
     if (command.log_kv_cache) {
         cache_logging = command.verbose ? duckinfer::KVCacheLogging::Verbose : duckinfer::KVCacheLogging::Summary;
     }
-    duckinfer::Engine::run_supervised(prepare_model(command.model, command.device), cache_logging);
+    duckinfer::Engine::run_supervised(prepare_model(command.model, command.device), cache_logging, command.memory);
 }
 
 std::optional<duckinfer::ChatCompletionsHandler> prepare_chat_handler(const std::optional<std::string> & model,
@@ -130,7 +130,8 @@ int main(int argc, char ** argv) {
         if (const auto serve_options = duckinfer::cli::parse_serve_arguments(args.subspan(1))) {
             duckinfer::EngineProcess::initialize(argc, argv);
             const duckinfer::EngineProcess                   engine(serve_options->model, serve_options->device,
-                                                                    serve_options->log_kv_cache, serve_options->verbose);
+                                                                    serve_options->log_kv_cache, serve_options->verbose,
+                                                                    serve_options->memory);
             const duckinfer::Gateway                         gateway(engine.endpoint());
             std::optional<duckinfer::ChatCompletionsHandler> chat_handler =
                 prepare_chat_handler(serve_options->model, diagnostics);

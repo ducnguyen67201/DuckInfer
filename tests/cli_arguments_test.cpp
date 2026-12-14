@@ -1,4 +1,5 @@
 #include "cli/arguments.hpp"
+#include "model/device.hpp"
 
 #include <array>
 #include <chrono>
@@ -9,6 +10,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace {
 
@@ -109,6 +111,52 @@ void verify_kv_cache_log_option() {
     expect_serve_error({ "-L" }, "Expected the serve command");
 }
 
+void verify_cpu_memory_options() {
+    const auto defaults = parse_serve_arguments(std::array{ "serve" });
+    expect(defaults && !defaults->memory.utilization_ppm && !defaults->memory.kv_bytes &&
+               duckinfer::cli::format_memory_options(defaults->memory).empty(),
+           "Omitted memory options must stay unset through engine launch");
+    const auto parsed = parse_serve_arguments(
+        std::array{ "--memory-utilization", "0.60", "serve", "--cpu-kv-cache-mib", "123", "--device", "cpu" });
+    expect(parsed && parsed->memory.utilization_ppm == 600'000 && parsed->memory.kv_bytes == 123U * 1024 * 1024,
+           "Serve lost the CPU fraction or working KV ceiling");
+
+    for (const auto * value : { ".60", "0.000001", "0.654321", "0.999999", "1", "1.000000" }) {
+        const auto launch =
+            parse_serve_arguments(std::array{ "serve", "--memory-utilization", value, "--cpu-kv-cache-mib", "123" });
+        if (!launch) {
+            throw std::runtime_error("Expected valid CPU launch arguments");
+        }
+        const auto                options = duckinfer::cli::format_memory_options(launch->memory);
+        std::vector<const char *> forwarded{ "--automatic" };
+        for (const auto & arg : options) {
+            forwarded.push_back(arg.c_str());
+        }
+        const auto engine = parse_engine_arguments(forwarded);
+        expect(engine && engine->memory.utilization_ppm == launch->memory.utilization_ppm &&
+                   engine->memory.kv_bytes == launch->memory.kv_bytes,
+               "CPU memory options lost precision when forwarded to the engine");
+    }
+
+    constexpr std::array INVALID_FRACTIONS{
+        "",          "0",     "0.000000", "-0.1", "+0.2", "1.000001", "2",    ".",
+        "0.1234567", "0.1.2", "NaN",      "inf",  "1e-1", "0.5 ",     "0.7x",
+    };
+    for (const auto * invalid : INVALID_FRACTIONS) {
+        expect_serve_error({ "serve", "--memory-utilization", invalid }, "--memory-utilization");
+    }
+    for (const auto * invalid : { "", "0", "-1", "1.5", "42MiB", "17592186044416", "18446744073709551616" }) {
+        expect_serve_error({ "serve", "--cpu-kv-cache-mib", invalid }, "--cpu-kv-cache-mib");
+    }
+    for (const auto * option : { "--memory-utilization", "--cpu-kv-cache-mib" }) {
+        expect_serve_error({ "serve", option }, option);
+        expect_serve_error({ "serve", option, "--device", "cpu" }, option);
+        expect_serve_error({ "serve", option, "1", option, "1" }, option);
+        expect(!parse_engine_arguments(std::array{ IPC_ENDPOINT, option, "1" }),
+               "Direct engine accepted memory options without a model");
+    }
+}
+
 void verify_tokenize_arguments() {
     const auto defaults = parse_tokenize_arguments(std::array{ MODEL_SOURCE, "sample word" });
     expect(defaults && defaults->source == MODEL_SOURCE && defaults->text == "sample word" &&
@@ -163,6 +211,7 @@ int main() {
     try {
         verify_serve_arguments();
         verify_kv_cache_log_option();
+        verify_cpu_memory_options();
         verify_tokenize_arguments();
         verify_internal_commands();
         return EXIT_SUCCESS;

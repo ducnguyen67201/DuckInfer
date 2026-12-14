@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -22,16 +23,8 @@
 namespace duckinfer::model::cpu {
 namespace {
 
-constexpr std::size_t WORKING_KV_PAGE_TOKENS = 16;
-
 std::size_t kv_row_width(const DenseLayerConfig & config) {
     return (config.hidden_size / config.num_attention_heads) * config.num_key_value_heads;
-}
-
-std::size_t default_page_capacity(std::size_t context_tokens) {
-    const auto pages_per_request = (context_tokens / WORKING_KV_PAGE_TOKENS) +
-                                   static_cast<std::size_t>(context_tokens % WORKING_KV_PAGE_TOKENS != 0);
-    return matrix_size(protocol::MAX_ACTIVE_GENERATIONS, pages_per_request);
 }
 
 class CpuKVCacheBlock final : public KVCacheBlock {
@@ -93,9 +86,11 @@ struct DenseDecoder::Weights {
 
 class DenseDecoder::Request final : public CacheableDecoderRequest {
   public:
-    Request(std::shared_ptr<const Weights> weights, std::shared_ptr<KVPagePool> pool) :
+    Request(std::shared_ptr<const Weights> weights,
+            std::shared_ptr<KVPagePool>    pool,
+            std::optional<std::size_t>     token_capacity = std::nullopt) :
         weights_(std::move(weights)),
-        paged_kv_(std::move(pool)) {}
+        paged_kv_(std::move(pool), token_capacity) {}
 
     std::vector<float> forward(std::span<const std::uint32_t> token_ids) override {
         validate_append(token_ids);
@@ -192,15 +187,48 @@ class DenseDecoder::Request final : public CacheableDecoderRequest {
     std::size_t                    position_ = 0;
 };
 
+std::size_t DenseDecoder::context_page_capacity(std::size_t context_tokens) {
+    const auto pages_per_request = (context_tokens / DenseDecoder::WORKING_KV_PAGE_TOKENS) +
+                                   static_cast<std::size_t>(context_tokens % DenseDecoder::WORKING_KV_PAGE_TOKENS != 0);
+    return matrix_size(protocol::MAX_ACTIVE_GENERATIONS, pages_per_request);
+}
+
+struct DenseDecoder::PoolState {
+    std::mutex                  mutex;
+    std::shared_ptr<KVPagePool> pages;
+};
+
 DenseDecoder::DenseDecoder(const DenseDecoderConfig & config,
                            const DenseModelTensors &  tensors,
                            std::optional<std::size_t> max_kv_pages) :
     weights_(std::make_shared<Weights>(config, tensors)),
-    kv_pool_(std::make_shared<KVPagePool>(
-        weights_->layers().size(),
-        kv_row_width(config.layer),
-        WORKING_KV_PAGE_TOKENS,
-        max_kv_pages.value_or(default_page_capacity(config.layer.max_position_embeddings)))) {}
+    pool_(std::make_shared<PoolState>()) {
+    if (max_kv_pages) {
+        configure_kv_pool(*max_kv_pages);
+    }
+}
+
+const DenseDecoderConfig & DenseDecoder::config() const {
+    return weights_->config();
+}
+
+void DenseDecoder::configure_kv_pool(std::size_t max_pages) {
+    static_cast<void>(kv_pool(max_pages));
+}
+
+std::shared_ptr<KVPagePool> DenseDecoder::kv_pool(std::optional<std::size_t> max_pages) const {
+    // Launch paths configure the pool before readiness. Direct library callers can
+    // start without a launch policy and retain the original model context ceiling.
+    const std::lock_guard lock(pool_->mutex);
+    if (!pool_->pages) {
+        const auto capacity = max_pages ? *max_pages : context_page_capacity(config().layer.max_position_embeddings);
+        pool_->pages        = std::make_shared<KVPagePool>(weights_->layers().size(), kv_row_width(config().layer),
+                                                           WORKING_KV_PAGE_TOKENS, capacity);
+    } else if (max_pages) {
+        throw std::logic_error("CPU working KV pool has already been configured");
+    }
+    return pool_->pages;
+}
 
 DecoderLimits DenseDecoder::limits() const {
     const auto & config = weights_->config();
@@ -208,7 +236,15 @@ DecoderLimits DenseDecoder::limits() const {
 }
 
 std::unique_ptr<DecoderRequest> DenseDecoder::start_request() const {
-    return std::make_unique<Request>(weights_, kv_pool_);
+    return std::make_unique<Request>(weights_, kv_pool());
+}
+
+bool DenseDecoder::can_start_request(std::size_t token_capacity) const {
+    return kv_pool()->can_reserve_tokens(token_capacity);
+}
+
+std::unique_ptr<DecoderRequest> DenseDecoder::start_request_with_capacity(std::size_t token_capacity) const {
+    return std::make_unique<Request>(weights_, kv_pool(), token_capacity);
 }
 
 std::vector<float> DenseDecoder::forward_decode_batch(std::span<const DecodeBatchRow> rows) const {

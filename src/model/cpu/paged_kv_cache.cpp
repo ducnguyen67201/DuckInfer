@@ -5,8 +5,10 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <utility>
 
 namespace duckinfer::model::cpu {
@@ -33,6 +35,43 @@ KVPagePool::KVPagePool(std::size_t layer_count, std::size_t row_width, std::size
     pages_(max_pages),
     free_pages_(max_pages) {}
 
+std::size_t KVPagePool::pages_for(std::size_t tokens) const noexcept {
+    return (tokens / page_tokens_) + static_cast<std::size_t>(tokens % page_tokens_ != 0);
+}
+
+std::size_t KVPagePool::admission_pages(std::size_t token_capacity) const {
+    const auto count = pages_for(token_capacity);
+    if (count == 0) {
+        throw std::invalid_argument("CPU working KV requires a positive token capacity");
+    }
+    if (count > pages_.size()) {
+        throw std::invalid_argument("Request needs " + std::to_string(count) +
+                                    " CPU working KV pages, but the pool holds " + std::to_string(pages_.size()));
+    }
+    return count;
+}
+
+bool KVPagePool::can_reserve_tokens(std::size_t token_capacity) const {
+    const auto            count = admission_pages(token_capacity);
+    const std::lock_guard lock(mutex_);
+    return count <= pages_.size() - credited_pages_;
+}
+
+std::size_t KVPagePool::reserve_credits(std::size_t token_capacity) {
+    const auto            count = admission_pages(token_capacity);
+    const std::lock_guard lock(mutex_);
+    if (count > pages_.size() - credited_pages_) {
+        throw KVCapacityBusy("Other requests hold the required CPU working KV pages");
+    }
+    credited_pages_ += count;
+    return count;
+}
+
+std::size_t KVPagePool::credited_pages() const {
+    const std::lock_guard lock(mutex_);
+    return credited_pages_;
+}
+
 std::size_t KVPagePool::leased_pages() const {
     const std::lock_guard lock(mutex_);
     return allocated_pages_ - free_page_count_;
@@ -43,9 +82,10 @@ std::size_t KVPagePool::allocated_pages() const {
     return allocated_pages_;
 }
 
-void KVPagePool::acquire(std::span<KVPageId> ids) {
+void KVPagePool::acquire(std::span<KVPageId> ids, bool charge_credits) {
     const std::lock_guard lock(mutex_);
-    if (ids.size() > (pages_.size() - allocated_pages_) + free_page_count_) {
+    if ((charge_credits && ids.size() > pages_.size() - credited_pages_) ||
+        ids.size() > (pages_.size() - allocated_pages_) + free_page_count_) {
         throw std::length_error("CPU working KV page pool exhausted");
     }
 
@@ -66,13 +106,17 @@ void KVPagePool::acquire(std::span<KVPageId> ids) {
         }
         throw;
     }
+    if (charge_credits) {
+        credited_pages_ += ids.size();
+    }
 }
 
-void KVPagePool::release(std::span<const KVPageId> ids) noexcept {
+void KVPagePool::release(std::span<const KVPageId> ids, std::size_t credits) noexcept {
     const std::lock_guard lock(mutex_);
     for (const auto id : ids) {
         free_pages_[free_page_count_++] = id;
     }
+    credited_pages_ -= credits;
 }
 
 std::span<float> KVPagePool::layer_storage(KVPageId id, std::size_t layer) {
@@ -81,34 +125,33 @@ std::span<float> KVPagePool::layer_storage(KVPageId id, std::size_t layer) {
     return { pages_[id].get() + (layer * layer_floats), layer_floats };
 }
 
-PagedKVCache::PagedKVCache(std::shared_ptr<KVPagePool> pool) : pool_(std::move(pool)) {
+PagedKVCache::PagedKVCache(std::shared_ptr<KVPagePool> pool, std::optional<std::size_t> token_capacity) :
+    pool_(std::move(pool)) {
     if (!pool_) {
         throw std::invalid_argument("CPU paged KV request requires a pool");
     }
     layer_token_counts_.resize(pool_->layer_count());
+    if (token_capacity) {
+        reserved_credits_ = pool_->reserve_credits(*token_capacity);
+    }
 }
 
 PagedKVCache::~PagedKVCache() {
-    truncate(0);
-}
-
-std::size_t PagedKVCache::pages_for(std::size_t tokens) const noexcept {
-    const auto page_tokens = pool_->page_tokens();
-    return (tokens / page_tokens) + static_cast<std::size_t>(tokens % page_tokens != 0);
+    pool_->release(block_table_, reserved_credits_.value_or(block_table_.size()));
 }
 
 void PagedKVCache::reserve(std::size_t total_token_count) {
     const auto current_pages = block_table_.size();
-    const auto needed_pages  = pages_for(total_token_count);
-    if (needed_pages > pool_->pages_.size()) {
-        throw std::length_error("CPU working KV request exceeds page pool capacity");
+    const auto needed_pages  = pool_->pages_for(total_token_count);
+    if (needed_pages > reserved_credits_.value_or(pool_->pages_.size())) {
+        throw std::length_error("CPU working KV request exceeds its page limit");
     }
     if (needed_pages <= current_pages) {
         return;
     }
     block_table_.resize(needed_pages);
     try {
-        pool_->acquire(std::span(block_table_).subspan(current_pages));
+        pool_->acquire(std::span(block_table_).subspan(current_pages), !reserved_credits_);
     } catch (...) {
         block_table_.resize(current_pages);
         throw;
@@ -124,7 +167,7 @@ void PagedKVCache::append(std::size_t            layer,
     const auto token_count = keys.size() / row_width;
     if (start_position != written || keys.empty() || keys.size() != values.size() || keys.size() % row_width != 0 ||
         token_count > std::numeric_limits<std::size_t>::max() - written ||
-        pages_for(written + token_count) > block_table_.size()) {
+        pool_->pages_for(written + token_count) > block_table_.size()) {
         throw std::invalid_argument("CPU KV append must write complete rows into the reserved tail");
     }
 
@@ -170,9 +213,10 @@ void PagedKVCache::truncate(std::size_t token_count) noexcept {
     for (auto & written : layer_token_counts_) {
         written = std::min(written, token_count);
     }
-    const auto keep_pages = pages_for(token_count);
+    const auto keep_pages = pool_->pages_for(token_count);
     if (keep_pages < block_table_.size()) {
-        pool_->release(std::span(block_table_).subspan(keep_pages));
+        const auto returned = std::span(block_table_).subspan(keep_pages);
+        pool_->release(returned, reserved_credits_ ? 0 : returned.size());
         block_table_.erase(block_table_.begin() + static_cast<std::ptrdiff_t>(keep_pages), block_table_.end());
     }
 }

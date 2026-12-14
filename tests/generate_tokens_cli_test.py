@@ -28,6 +28,16 @@ def main():
         subprocess.run([fixture, "--write-chat-fixture", model], check=True)
         assert generate(binary, ["--model", model, "2", "0"]) == [0, 0]
         assert generate(binary, [model, "2", "0"]) == [0, 0]
+        cpu = [model, "2", "0", "--device", "cpu"]
+        for options, fraction in (([], "0.8"), (["--memory-utilization", "0.60", "--cpu-kv-cache-mib", "1"], "0.6")):
+            result = subprocess.run([binary, "generate-tokens", *cpu, *options], capture_output=True,
+                                    text=True, check=True)
+            assert json.loads(result.stdout) == {"token_ids": [0, 0]}, result
+            assert result.stderr.count("CPU memory ") == 1 and f"utilization={fraction} " in result.stderr, result
+            assert "prefix_growth=0B " in result.stderr and "allocated_pages=0 " in result.stderr, result
+            assert ("manual_cap=1048576B " in result.stderr) == bool(options), result
+        check_invalid(binary, [*cpu, "--memory-utilization", "nan"], "--memory-utilization")
+        check_invalid(binary, [*cpu, "--cpu-kv-cache-mib", "0"], "--cpu-kv-cache-mib")
         check_invalid(binary, ["--model"], "--model expects")
         check_invalid(binary, ["--model", model, "0", "0"], "max-new-tokens")
         check_invalid(binary, [model, "2", "not-a-token"], "token-id")

@@ -1,19 +1,16 @@
 #include "model/qwen2/qwen2_model.hpp"
 
 #include "model/cpu/dense_decoder.hpp"
-#include "model/decoder_model.hpp"
+#include "model/cpu/dense_decoder_model.hpp"
 #include "model/dense_decoder_config.hpp"
 #include "model/qwen2/qwen2_checkpoint.hpp"
 #include "model/qwen2/qwen2_config.hpp"
 #include "model/safetensors.hpp"
 
-#include <memory>
-#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <vector>
 
 namespace duckinfer::model::qwen2 {
 namespace {
@@ -42,18 +39,6 @@ DenseDecoderConfig require_dense_config(const Qwen2Config & config, std::string_
 }
 
 Qwen2Model::Qwen2Model(const Qwen2Config & config, std::span<const TensorView> tensors) :
-    decoder_(build_decoder(config, tensors)) {}
-
-DecoderLimits Qwen2Model::limits() const {
-    return decoder_.limits();
-}
-
-std::unique_ptr<DecoderRequest> Qwen2Model::start_request() const {
-    return decoder_.start_request();
-}
-
-std::optional<std::vector<float>> Qwen2Model::forward_decode_batch(std::span<const DecodeBatchRow> rows) const {
-    return decoder_.forward_decode_batch(rows);
-}
+    DenseDecoderModel(build_decoder(config, tensors)) {}
 
 }  // namespace duckinfer::model::qwen2

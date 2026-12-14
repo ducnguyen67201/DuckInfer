@@ -1,6 +1,7 @@
 #ifndef DUCKINFER_SERVER_ENGINE_PROCESS_HPP
 #define DUCKINFER_SERVER_ENGINE_PROCESS_HPP
 
+#include "model/cpu/memory_options.hpp"
 #include "model/device.hpp"
 
 #include <memory>
@@ -16,7 +17,8 @@ class EngineProcess {
     explicit EngineProcess(const std::optional<std::string> & model_source = std::nullopt,
                            model::DeviceSpec                  device       = {},
                            bool                               log_kv_cache = false,
-                           bool                               verbose      = false);
+                           bool                               verbose      = false,
+                           model::cpu::MemoryOptions          memory       = {});
     ~EngineProcess();
 
     const std::string & endpoint() const;

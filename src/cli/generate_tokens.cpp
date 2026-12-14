@@ -3,6 +3,7 @@
 #include "arguments.hpp"
 #include "checkpoint_source.hpp"
 #include "engine/model_runner.hpp"
+#include "model/cpu/memory_options.hpp"
 #include "model/device.hpp"
 #include "sampling/sampling_config.hpp"
 
@@ -51,8 +52,9 @@ double read_real(std::string_view text, const char * diagnostic) {
 }
 
 struct GenerationOptions {
-    SamplingConfig    sampling;
-    model::DeviceSpec device{ .kind = model::DeviceKind::Auto };
+    SamplingConfig            sampling;
+    model::DeviceSpec         device{ .kind = model::DeviceKind::Auto };
+    model::cpu::MemoryOptions memory{};
 };
 
 struct GenerationOption {
@@ -111,6 +113,9 @@ GenerationOptions parse_generation_options(std::span<const char * const> argumen
     GenerationOptions                           options{};
     std::array<bool, GENERATION_OPTIONS.size()> seen{};
     while (!arguments.empty()) {
+        if (consume_memory_option(arguments, options.memory)) {
+            continue;
+        }
         const std::string_view                             name{ arguments.front() };
         const decltype(GENERATION_OPTIONS)::const_iterator option =
             std::ranges::find(GENERATION_OPTIONS, name, &GenerationOption::name);
@@ -174,9 +179,10 @@ bool generate_tokens(std::span<const char * const> arguments, std::ostream & out
     const auto check_config    = [&](const model::FamilyConfig & config) {
         selected_device = resolve_decoder_device(config, options.device);
     };
-    auto              checkpoint = load_generation_checkpoint(std::filesystem::path{ arguments[0] }, check_config);
-    const ModelRunner runner(*checkpoint, selected_device);
+    auto        checkpoint = load_generation_checkpoint(std::filesystem::path{ arguments[0] }, check_config);
+    ModelRunner runner(*checkpoint, selected_device);
     checkpoint.reset();
+    runner.configure_cpu_memory(options.memory, 0, false);
     const auto result = nlohmann::json::object({
         { "token_ids", runner.generate(prompt, token_budget, options.sampling) },
     });
