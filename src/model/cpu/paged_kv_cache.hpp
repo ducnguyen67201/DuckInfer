@@ -18,6 +18,14 @@ struct KVRows {
     std::span<const float> values;
 };
 
+struct KVPageUsage {
+    std::size_t page_bytes;
+    std::size_t max_pages;
+    std::size_t allocated_pages;
+    std::size_t leased_pages;
+    std::size_t credited_pages;
+};
+
 class KVCapacityBusy : public std::runtime_error {
   public:
     using std::runtime_error::runtime_error;
@@ -37,9 +45,13 @@ class KVPagePool {
 
     // Oversized requests throw. A false result means a live request holds the needed credits.
     bool        can_reserve_tokens(std::size_t token_capacity) const;
-    std::size_t credited_pages() const;
-    std::size_t leased_pages() const;
-    std::size_t allocated_pages() const;
+    KVPageUsage usage() const;
+
+    std::size_t credited_pages() const { return usage().credited_pages; }
+
+    std::size_t leased_pages() const { return usage().leased_pages; }
+
+    std::size_t allocated_pages() const { return usage().allocated_pages; }
 
   private:
     friend class PagedKVCache;

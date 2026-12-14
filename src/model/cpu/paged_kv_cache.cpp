@@ -67,19 +67,9 @@ std::size_t KVPagePool::reserve_credits(std::size_t token_capacity) {
     return count;
 }
 
-std::size_t KVPagePool::credited_pages() const {
+KVPageUsage KVPagePool::usage() const {
     const std::lock_guard lock(mutex_);
-    return credited_pages_;
-}
-
-std::size_t KVPagePool::leased_pages() const {
-    const std::lock_guard lock(mutex_);
-    return allocated_pages_ - free_page_count_;
-}
-
-std::size_t KVPagePool::allocated_pages() const {
-    const std::lock_guard lock(mutex_);
-    return allocated_pages_;
+    return { page_bytes(), pages_.size(), allocated_pages_, allocated_pages_ - free_page_count_, credited_pages_ };
 }
 
 void KVPagePool::acquire(std::span<KVPageId> ids, bool charge_credits) {

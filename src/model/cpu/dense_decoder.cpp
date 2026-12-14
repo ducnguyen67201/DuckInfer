@@ -216,6 +216,11 @@ void DenseDecoder::configure_kv_pool(std::size_t max_pages) {
     static_cast<void>(kv_pool(max_pages));
 }
 
+KVPageUsage DenseDecoder::kv_usage() const {
+    const std::lock_guard lock(pool_->mutex);
+    return pool_->pages ? pool_->pages->usage() : KVPageUsage{};
+}
+
 std::shared_ptr<KVPagePool> DenseDecoder::kv_pool(std::optional<std::size_t> max_pages) const {
     // Launch paths configure the pool before readiness. Direct library callers can
     // start without a launch policy and retain the original model context ceiling.

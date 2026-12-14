@@ -50,6 +50,9 @@ void test_issue_examples() {
     const MemorySnapshot host{ 10 * GIB, true, "host" };
     MemoryCosts          costs{ 384 * KIB, 32'768, 64 * MIB, 1'984 * MIB };
     const auto           defaults = plan_memory(host, {}, costs);
+    expect(defaults.complete && defaults.available_bytes == 10 * GIB && defaults.inference_bytes == 8 * GIB &&
+               defaults.binding == "memory",
+           "Startup must distinguish available RAM from the inference budget");
     expect(defaults.working_bytes == 6 * GIB && defaults.max_pages == 16'384, "Default 80% budget");
     const auto reduced = plan_memory(host, { 600'000, std::nullopt }, costs);
     expect(reduced.working_bytes == 4 * GIB && reduced.max_pages == 10'922 &&
@@ -78,6 +81,8 @@ void test_missing_and_low_memory() {
         },
         "--cpu-kv-cache-mib");
     const auto fallback = plan_memory(missing, manual, costs);
+    expect(!fallback.complete && !fallback.available_bytes && !fallback.inference_bytes,
+           "Unmeasured RAM and budget should remain unknown");
     expect(fallback.max_pages == 2 && fallback.diagnostics.find("warning") != std::string::npos,
            "Missing reading needs a warning and a manual ceiling");
     expect(plan_memory({ 113, false, "partial" }, manual, costs).max_pages == 1, "Known limit lost during fallback");

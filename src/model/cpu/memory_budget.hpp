@@ -6,7 +6,9 @@
 #include "model/dense_decoder_config.hpp"
 
 #include <cstddef>
+#include <optional>
 #include <string>
+#include <string_view>
 
 namespace duckinfer::model::cpu {
 
@@ -23,10 +25,14 @@ struct MemoryCosts {
 };
 
 struct MemoryBudget {
-    std::size_t max_pages;
-    std::size_t runtime_bytes;
-    std::size_t working_bytes;
-    std::string diagnostics;
+    std::size_t                max_pages;
+    std::size_t                runtime_bytes;
+    std::size_t                working_bytes;
+    std::string                diagnostics;
+    std::optional<std::size_t> available_bytes;
+    std::optional<std::size_t> inference_bytes;
+    std::string_view           binding;
+    bool                       complete;
 };
 
 MemoryCosts estimate_memory_costs(const DenseDecoderConfig & config, std::size_t prefix_growth, bool serving);

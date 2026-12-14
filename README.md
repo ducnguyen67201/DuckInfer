@@ -118,33 +118,7 @@ Add `temperature`, `top_k`, `min_p`, `top_p`, `repetition_penalty`, or `seed` to
 
 Each `serve` engine retains up to 64 MiB of prompt KV data by default. CPU snapshots live in RAM, and CUDA snapshots live on the selected GPU. Use `DUCKINFER_KV_PREFIX_CACHE_MIB` to set a nonnegative integer budget in MiB. Set it to `0` to disable cross-request reuse. [Cache design](/docs/architecture/cpp-module-design.md#kv-prefix-cache)
 
-By default, `serve` logs a KV cache memory summary to stderr after a successful HTTP chat generation when a prefix cache is configured. The summary includes the resident block count, resident bytes, and byte budget. It ends with the request's hit percentage, such as `hit_pct=94.1`, or `hit_pct=n/a` when prefix reuse is unavailable.
-
-The percentage measures how much of the tokenized prompt came from the matched prefix. Each reused block supplies cached keys and values across all decoder layers.
-
-Use `-v` or `--verbose` to also see the hit, miss, or disabled status and the prompt and reused-token counts at prefill. Start the server with this command and send a chat request from the examples above.
-
-```sh
-./build/duckinfer serve --model Qwen/Qwen2.5-0.5B-Instruct --port 8080 -v
-```
-
-A request that reuses 16 of its 17 prompt tokens prints a line like this.
-
-```text
-(Engine pid=456) INFO: KV prefix cache request_id=chat-2 status=hit prompt_tokens=17 cached_prompt_tokens=16 hit_pct=94.1
-```
-
-`prompt_tokens` counts the tokens after the gateway applies the chat template and tokenizes the result. `cached_prompt_tokens` counts the prompt tokens whose prefill computation the engine skipped. Cache logs contain the PID, request ID, and cache metrics.
-
-- `status=hit` reports that the request reused at least one cached prefix block.
-- `status=miss` reports `cached_prompt_tokens=0` and `hit_pct=0.0` when the cache is enabled and the request prefills the entire prompt.
-- `status=disabled` reports `cached_prompt_tokens=0` and `hit_pct=n/a` when cross-request reuse is disabled.
-
-Use `-L false` or `--log-kv-cache false` to hide per-request cache logs. Startup and request lifecycle logs remain visible.
-
-```sh
-./build/duckinfer serve --model Qwen/Qwen2.5-0.5B-Instruct --port 8080 -L false
-```
+Each successful chat reports how much of its tokenized prompt came from the prefix cache. Reusing 16 of 17 tokens gives `hit_pct=94.1`. With reuse disabled, the log shows `hit_pct=n/a`.
 
 #### Working KV cache
 
@@ -152,6 +126,18 @@ Qwen2 and Llama store each request’s keys and values in private 16-token pages
 
 - **CPU** · `serve` and `generate-tokens` budget 80% of available RAM once after loading weights. Use `--memory-utilization 0.60` for 60% or `--cpu-kv-cache-mib 512` to cap working KV at 512 MiB. [How DuckInfer sets the page limit](/docs/architecture/cpp-module-design.md#cpu-memory-budget)
 - **CUDA** · The GPU has a separate VRAM budget. Paging was verified on an NVIDIA Tesla T4. [CUDA settings and checks](/docs/build.md#verify-cuda-kv-paging)
+
+#### Memory logs
+
+On CPU, `serve` reports memory at startup and after each successful chat. `-L true` is the default. Use `-L false` to keep only the startup and lifecycle logs, or `-v` for exact byte counts, block counts and prefix hits and misses.
+
+| Field | Meaning |
+| --- | --- |
+| `engine_rss` | Resident RAM of the engine process, excluding the gateway. Cache memory overlaps this figure. |
+| `available` / `inference_budget` | RAM available after loading weights and the portion budgeted for further allocations. Both are startup estimates. |
+| `working_kv` | Allocated page memory / pool limit. Returned pages stay allocated for reuse. |
+| `working_in_use` | Portion of the pool still held by other requests after this chat finishes. |
+| `prefix_kv` | Retained prompt data and its separate budget, or `disabled`. |
 
 ### Inspect a checkpoint
 
