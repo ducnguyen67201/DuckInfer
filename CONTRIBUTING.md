@@ -95,6 +95,14 @@ python3 tests/chat_cpu_roundtrip_test.py ./build/duckinfer \
 
 For the two-slot admission check, make a temporary source copy, set `MAX_ACTIVE_GENERATIONS` to `2` in [`@/src/protocol/messages.hpp`](/src/protocol/messages.hpp), and build that copy. Point the same command at the two-slot binary and add `--check-two-slot-admission`. It submits C after B yields text and before the test sees B complete. The engine trace must show B completing, C entering the engine, and A completing, in that order. [CPU decode batching design](/docs/architecture/cpp-module-design.md#cpu-decode-batching)
 
+## Verify the CPU memory budget
+
+Use the [batching test checkpoint](#verify-cpu-decode-batching) to check waiting, prefix reuse, HTTP 400 for oversized requests and recovery after cancellation in a [five-page pool](/docs/architecture/cpp-module-design.md#cpu-memory-budget).
+
+```sh
+python3 tests/chat_cpu_roundtrip_test.py ./build/duckinfer --cpu-memory-model /path/to/qwen2.5-0.5b-instruct
+```
+
 ## Verify checkpoint loading
 
 After building DuckInfer, run the following commands from the repository root in a POSIX shell. The verifier compares DuckInfer's config metadata and tensor samples with Python SafeTensors. The pinned Qwen2.5-0.5B-Instruct weights are about 988 MB. [Checkpoint files](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct/tree/7ae557604adf67be50417f59c2c2f167def9a775)

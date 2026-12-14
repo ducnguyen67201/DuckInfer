@@ -1,0 +1,284 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "DuckInfer #93 · CPU memory budget",
+    "subtitle": "Design proposal for CPU Qwen2 and Llama · Example with 10 GiB available, 2 GiB in costs and 384 KiB pages.",
+    "locale": "en",
+    "quality_profile": "showcase",
+    "output": "cpu-memory-budget-architecture.html",
+    "feedback_links": false,
+    "repository": {
+      "url": "https://github.com/ducnguyen67201/DuckInfer.git",
+      "revision": "c53a081440c89e814d2b907344ce8e1805164b93"
+    },
+    "legend": {
+      "mode": "auto",
+      "entries": {
+        "frontend": {
+          "label": "CLI"
+        },
+        "backend": {
+          "label": "CPU engine"
+        },
+        "security": {
+          "label": "Capacity check"
+        },
+        "external": {
+          "label": "OS reading"
+        },
+        "database": {
+          "label": "RAM pool"
+        }
+      }
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "weights",
+      "type": "backend",
+      "label": "Load CPU weights",
+      "sublabel": "Existing · release checkpoint",
+      "explanation": "Serve and generate-tokens resolve the decoder first. When CPU wins, let the temporary checkpoint go out of scope before sizing the pool. Loaded weights are already reflected in the reading.",
+      "sources": [
+        {
+          "path": "src/main.cpp",
+          "line": 43,
+          "end_line": 62,
+          "label": "Serve loads the selected decoder"
+        },
+        {
+          "path": "src/cli/generate_tokens.cpp",
+          "line": 172,
+          "end_line": 181,
+          "label": "CLI releases the checkpoint"
+        }
+      ]
+    },
+    {
+      "id": "snapshot",
+      "type": "external",
+      "label": "Available RAM",
+      "sublabel": "New · host and limits",
+      "explanation": "Read available memory once. Take the smallest valid headroom across the host, container, and process. Treat a zero reading as exhausted. If a reading is missing, require a manual ceiling and retain any known tighter bounds.",
+      "sources": [
+        {
+          "path": "src/engine/engine.cpp",
+          "line": 543,
+          "end_line": 561,
+          "label": "Proposed insertion before engine readiness"
+        },
+        {
+          "path": "src/cli/generate_tokens.cpp",
+          "line": 178,
+          "end_line": 181,
+          "label": "Proposed insertion before generation"
+        }
+      ]
+    },
+    {
+      "id": "flags",
+      "type": "frontend",
+      "label": "Launch options",
+      "sublabel": "New · 80% by default",
+      "explanation": "Use --memory-utilization 0.60 for 60% of available RAM. An optional --cpu-kv-cache-mib ceiling can reduce the working cache further. Forward both to the engine process. CUDA keeps its own policy.",
+      "sources": [
+        {
+          "path": "src/server/engine_process.cpp",
+          "line": 142,
+          "end_line": 185,
+          "label": "Existing child process arguments"
+        }
+      ],
+      "icon": "flag"
+    },
+    {
+      "id": "cost",
+      "type": "backend",
+      "label": "Future allocations",
+      "sublabel": "New · buffers and prefix",
+      "explanation": "Estimate the maximum live tensors for prefill or batched decode plus persistent runtime overhead. Reserve future prefix growth separately, including room in scratch for one temporary snapshot during eviction. Do not count loaded weights twice.",
+      "sources": [
+        {
+          "path": "src/model/cpu/dense_layer.cpp",
+          "line": 239,
+          "end_line": 273,
+          "label": "Attention and feed-forward buffers"
+        },
+        {
+          "path": "src/engine/kv_cache/kv_cache_manager.cpp",
+          "line": 97,
+          "end_line": 112,
+          "label": "Copy precedes admission"
+        },
+        {
+          "path": "src/engine/engine.cpp",
+          "line": 96,
+          "end_line": 108,
+          "label": "Prefix setting"
+        }
+      ]
+    },
+    {
+      "id": "limit",
+      "type": "security",
+      "label": "Working KV limit",
+      "sublabel": "New · 6 GiB ÷ 384 KiB",
+      "explanation": "Apply the fraction, subtract runtime costs and future prefix payload with a floor of zero, then apply any manual ceiling. Divide by bytes per page and keep the smaller of this result and the existing context limit across all active slots. The example uses 10 GiB of available memory, 2 GiB of other costs and a 12 GiB context cap. These figures illustrate the policy.",
+      "sources": [
+        {
+          "path": "src/model/cpu/dense_decoder.cpp",
+          "line": 25,
+          "end_line": 35,
+          "label": "Existing token and context ceilings"
+        },
+        {
+          "path": "src/model/cpu/paged_kv_cache.cpp",
+          "line": 15,
+          "end_line": 34,
+          "label": "Current FP32 page geometry"
+        }
+      ],
+      "emphasis": true,
+      "icon": "decision"
+    },
+    {
+      "id": "stop",
+      "type": "security",
+      "label": "Stop before ready",
+      "sublabel": "New · report shortfall",
+      "explanation": "Explain which constraint prevented one complete page or which memory reading was unavailable. Show measured inputs, estimates and a recovery option. Never revive the context-only default on a failed reading.",
+      "sources": [
+        {
+          "path": "src/engine/engine.cpp",
+          "line": 543,
+          "end_line": 561,
+          "label": "Readiness boundary"
+        }
+      ],
+      "icon": "stop"
+    },
+    {
+      "id": "admit",
+      "type": "backend",
+      "label": "Can a request fit?",
+      "sublabel": "Extend · check credits",
+      "explanation": "At prefill, check the full prompt plus generation allowance. Reject requests that could never fit. Let busy requests wait while ready decodes run. Release credits on termination, cancellation or error.",
+      "sources": [
+        {
+          "path": "src/engine/model_runner.cpp",
+          "line": 252,
+          "end_line": 281,
+          "label": "Generation validation and admission hooks"
+        },
+        {
+          "path": "src/engine/engine.cpp",
+          "line": 423,
+          "end_line": 438,
+          "label": "Current batched prefill and decode turns"
+        }
+      ]
+    },
+    {
+      "id": "pool",
+      "type": "database",
+      "label": "CPU page pool",
+      "sublabel": "Existing · lazy allocation",
+      "explanation": "Use the new limit for this decoder. Each request has its own block table. Borrow a reusable page first and allocate the payload only on demand. Returned pages stay available for subsequent requests.",
+      "sources": [
+        {
+          "path": "src/model/cpu/dense_decoder.cpp",
+          "line": 195,
+          "end_line": 212,
+          "label": "Current construction and request path"
+        },
+        {
+          "path": "src/model/cpu/paged_kv_cache.cpp",
+          "line": 46,
+          "end_line": 76,
+          "label": "Lazy page allocation and reuse"
+        }
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "weights-snapshot",
+      "from": "weights",
+      "to": "snapshot",
+      "label": "After load",
+      "variant": "emphasis"
+    },
+    {
+      "id": "snapshot-limit",
+      "from": "snapshot",
+      "to": "limit",
+      "label": "10 GiB available",
+      "variant": "emphasis"
+    },
+    {
+      "id": "flags-limit",
+      "from": "flags",
+      "to": "limit",
+      "label": "80% budget"
+    },
+    {
+      "id": "cost-limit",
+      "from": "cost",
+      "to": "limit",
+      "label": "Subtract 2 GiB"
+    },
+    {
+      "id": "limit-stop",
+      "from": "limit",
+      "to": "stop",
+      "label": "No safe page"
+    },
+    {
+      "id": "limit-admit",
+      "from": "limit",
+      "to": "admit",
+      "label": "16,384 pages",
+      "variant": "emphasis"
+    },
+    {
+      "id": "admit-pool",
+      "from": "admit",
+      "to": "pool",
+      "label": "Admit if free",
+      "variant": "emphasis"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Startup example",
+      "items": [
+        "10 GiB available × 80% = 8 GiB for inference.",
+        "Allow 2 GiB for runtime and prefix growth.",
+        "6 GiB ÷ 384 KiB = 16,384 pages."
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "At 60% utilization",
+      "items": [
+        "6 GiB for inference leaves 4 GiB for pages.",
+        "10,922 whole pages fit. 256 KiB remains.",
+        "Both examples assume a 12 GiB context cap."
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "When the pool is busy",
+      "items": [
+        "With 3 credits, two requests needing 2 each take turns.",
+        "A finishes or cancels. B can then use its pages.",
+        "Pages hold 16 tokens each. RAM is allocated as tokens arrive."
+      ]
+    }
+  ]
+}

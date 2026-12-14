@@ -118,8 +118,6 @@ Add `temperature`, `top_k`, `min_p`, `top_p`, `repetition_penalty`, or `seed` to
 
 Each `serve` engine retains up to 64 MiB of prompt KV data by default. CPU snapshots live in RAM, and CUDA snapshots live on the selected GPU. Use `DUCKINFER_KV_PREFIX_CACHE_MIB` to set a nonnegative integer budget in MiB. Set it to `0` to disable cross-request reuse. [Cache design](/docs/architecture/cpp-module-design.md#kv-prefix-cache)
 
-Qwen2 and Llama keep each active request’s working KV in private 16-token pages. The decoder recycles pages as requests finish or are cancelled. This working pool is separate from the prefix snapshot budget. The CUDA path has a configurable VRAM budget and passed paging tests on an NVIDIA Tesla T4. [CPU working KV pages](/docs/architecture/cpp-module-design.md#cpu-working-kv-pages) · [CUDA budget and verification](/docs/build.md#verify-cuda-kv-paging)
-
 By default, `serve` logs a KV cache memory summary to stderr after a successful HTTP chat generation when a prefix cache is configured. The summary includes the resident block count, resident bytes, and byte budget. It ends with the request's hit percentage, such as `hit_pct=94.1`, or `hit_pct=n/a` when prefix reuse is unavailable.
 
 The percentage measures how much of the tokenized prompt came from the matched prefix. Each reused block supplies cached keys and values across all decoder layers.
@@ -142,11 +140,18 @@ A request that reuses 16 of its 17 prompt tokens prints a line like this.
 - `status=miss` reports `cached_prompt_tokens=0` and `hit_pct=0.0` when the cache is enabled and the request prefills the entire prompt.
 - `status=disabled` reports `cached_prompt_tokens=0` and `hit_pct=n/a` when cross-request reuse is disabled.
 
-Use `-L false` or `--log-kv-cache false` to suppress KV cache diagnostics, even with `-v`. Request lifecycle logs remain enabled. The cache budget still controls prefix reuse.
+Use `-L false` or `--log-kv-cache false` to hide per-request cache logs. Startup and request lifecycle logs remain visible.
 
 ```sh
 ./build/duckinfer serve --model Qwen/Qwen2.5-0.5B-Instruct --port 8080 -L false
 ```
+
+#### Working KV cache
+
+Qwen2 and Llama store each request’s keys and values in private 16-token pages. The decoder reuses pages after completion or cancellation.
+
+- **CPU** · `serve` and `generate-tokens` budget 80% of available RAM once after loading weights. Use `--memory-utilization 0.60` for 60% or `--cpu-kv-cache-mib 512` to cap working KV at 512 MiB. [How DuckInfer sets the page limit](/docs/architecture/cpp-module-design.md#cpu-memory-budget)
+- **CUDA** · The GPU has a separate VRAM budget. Paging was verified on an NVIDIA Tesla T4. [CUDA settings and checks](/docs/build.md#verify-cuda-kv-paging)
 
 ### Inspect a checkpoint
 
