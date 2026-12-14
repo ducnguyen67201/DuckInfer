@@ -1,7 +1,7 @@
 # DuckInfer architecture
 
 1. [System overview](#system-overview) follows a request through the serving system.
-2. [C++ module design](/docs/architecture/cpp-module-design.md) covers the gateway and engine processes. Read [concurrent HTTP chat streams](/docs/architecture/cpp-module-design.md#concurrent-http-chat-streams) for request routing and [CPU decode batching](/docs/architecture/cpp-module-design.md#cpu-decode-batching) for scheduling and execution.
+2. [C++ module design](/docs/architecture/cpp-module-design.md) covers the gateway and engine processes. Read [concurrent HTTP chat streams](/docs/architecture/cpp-module-design.md#concurrent-http-chat-streams) for request routing, [CPU decode batching](/docs/architecture/cpp-module-design.md#cpu-decode-batching) for scheduling, and [CUDA working KV pages](/docs/architecture/cpp-module-design.md#cuda-working-kv-pages) for GPU page ownership and admission.
 3. [Model architecture support](/docs/architecture/model-architecture-support.md) specifies how a checkpoint becomes a native decoder. The [decoder execution diagram](/docs/architecture/model-architecture-support.md#decoder-execution) covers device selection, the shared layer, CPU and CUDA projections, and the shared CUDA constructor for compatible model families.
 4. [Token selection](/docs/architecture/cpp-module-design.md#token-selection) shows the sampling configuration and request history.
 

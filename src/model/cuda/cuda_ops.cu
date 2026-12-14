@@ -13,8 +13,8 @@ namespace {
 constexpr unsigned WARP_THREADS        = 32;
 constexpr unsigned BLOCK_THREADS       = 128;
 constexpr unsigned WARPS_PER_BLOCK     = BLOCK_THREADS / WARP_THREADS;
-constexpr unsigned ATTENTION_TILE_KEYS = 16;
 constexpr unsigned SHARED_HEAD_WIDTH   = 256;
+constexpr auto     ATTENTION_TILE_KEYS = KV_PAGE_TOKENS;
 
 unsigned launch_blocks(std::size_t items, unsigned items_per_block = 1) {
     constexpr unsigned MAX_BLOCKS = 65535;
@@ -143,6 +143,30 @@ __global__ void rope_kernel(float *     tensor,
     }
 }
 
+__device__ float * page_layer_base(float * page, std::size_t layer, std::size_t values_per_side) {
+    return page + (layer * 2 * values_per_side);
+}
+
+__global__ void scatter_kv_kernel(float * const * page_bases,
+                                  const float *   keys,
+                                  const float *   values,
+                                  std::size_t     layer,
+                                  std::size_t     first_position,
+                                  std::size_t     elements,
+                                  std::size_t     kv_row_width) {
+    const auto values_per_side = KV_PAGE_TOKENS * kv_row_width;
+    for (auto index = thread_index(); index < elements; index += thread_stride()) {
+        const auto position                = first_position + (index / kv_row_width);
+        const auto logical_page            = position / KV_PAGE_TOKENS;
+        const auto page_row                = position % KV_PAGE_TOKENS;
+        const auto feature                 = index % kv_row_width;
+        const auto offset                  = (page_row * kv_row_width) + feature;
+        auto *     layer_kv                = page_layer_base(page_bases[logical_page], layer, values_per_side);
+        layer_kv[offset]                   = keys[index];
+        layer_kv[values_per_side + offset] = values[index];
+    }
+}
+
 __device__ float attention_score(const float * query, const float * key, std::size_t head_width, unsigned lane) {
     float score = 0.0F;
     for (std::size_t feature = lane; feature < head_width; feature += WARP_THREADS) {
@@ -151,9 +175,36 @@ __device__ float attention_score(const float * query, const float * key, std::si
     return warp_sum(score);
 }
 
+struct AttentionTile {
+    const float * keys;
+    const float * values;
+};
+
+struct ContiguousAttentionCache {
+    const float * keys;
+    const float * values;
+
+    __device__ AttentionTile tile(std::size_t first_key, std::size_t row_width, std::size_t head_offset) const {
+        const auto offset = (first_key * row_width) + head_offset;
+        return { keys + offset, values + offset };
+    }
+};
+
+struct PagedAttentionCache {
+    float * const * page_bases;
+    std::size_t     layer;
+
+    __device__ AttentionTile tile(std::size_t first_key, std::size_t row_width, std::size_t head_offset) const {
+        const auto   values_per_side = KV_PAGE_TOKENS * row_width;
+        const auto   logical_page    = first_key / KV_PAGE_TOKENS;
+        const auto * layer_kv        = page_layer_base(page_bases[logical_page], layer, values_per_side);
+        return { layer_kv + head_offset, layer_kv + values_per_side + head_offset };
+    }
+};
+
+template <typename Cache>
 __global__ void attention_kernel(const float * queries,
-                                 const float * keys,
-                                 const float * values,
+                                 Cache         cache,
                                  float *       output,
                                  std::size_t   query_count,
                                  std::size_t   query_heads,
@@ -185,12 +236,14 @@ __global__ void attention_kernel(const float * queries,
         float maximum = -CUDART_INF_F;
         float total   = 0.0F;
 
-        for (std::size_t first_key = 0; first_key < visible_keys;) {
+        // Tile starts are page-aligned. Only the final, causal tile can be shorter than one page.
+        for (std::size_t first_key = 0; first_key < visible_keys; first_key += ATTENTION_TILE_KEYS) {
+            const auto tile       = cache.tile(first_key, kv_row_width, kv_offset);
             const auto remaining  = visible_keys - first_key;
             const auto tile_count = remaining < ATTENTION_TILE_KEYS ? remaining : ATTENTION_TILE_KEYS;
             for (std::size_t key_in_tile = warp; key_in_tile < tile_count; key_in_tile += WARPS_PER_BLOCK) {
-                const auto key_offset = (first_key + key_in_tile) * kv_row_width + kv_offset;
-                const auto score      = attention_score(query, keys + key_offset, head_width, lane);
+                const auto key_offset = key_in_tile * kv_row_width;
+                const auto score      = attention_score(query, tile.keys + key_offset, head_width, lane);
                 if (lane == 0) {
                     tile_weights[key_in_tile] = score * score_scale;
                 }
@@ -218,13 +271,12 @@ __global__ void attention_kernel(const float * queries,
             for (std::size_t feature = threadIdx.x; feature < head_width; feature += BLOCK_THREADS) {
                 auto weighted_value = numerator[feature] * previous_scale;
                 for (std::size_t key = 0; key < tile_count; ++key) {
-                    const auto value_offset = (first_key + key) * kv_row_width + kv_offset;
-                    weighted_value += tile_weights[key] * values[value_offset + feature];
+                    const auto value_offset = key * kv_row_width;
+                    weighted_value += tile_weights[key] * tile.values[value_offset + feature];
                 }
                 numerator[feature] = weighted_value;
             }
             __syncthreads();
-            first_key += tile_count;
         }
 
         for (std::size_t feature = threadIdx.x; feature < head_width; feature += BLOCK_THREADS) {
@@ -301,8 +353,40 @@ void attention(cudaStream_t  stream,
                std::size_t   position) {
     const auto query_count = rows * query_heads;
     attention_kernel<<<launch_blocks(query_count), BLOCK_THREADS, 0, stream>>>(
-        queries, keys, values, output, query_count, query_heads, kv_heads, head_width, position);
+        queries, ContiguousAttentionCache{ keys, values }, output, query_count, query_heads, kv_heads, head_width,
+        position);
     check_launch("causal attention");
+}
+
+void cuda_scatter_kv(float * const * page_bases,
+                     const float *   keys,
+                     const float *   values,
+                     std::size_t     layer,
+                     std::size_t     first_position,
+                     std::size_t     token_count,
+                     std::size_t     kv_row_width,
+                     cudaStream_t    stream) {
+    const auto elements = token_count * kv_row_width;
+    scatter_kv_kernel<<<launch_blocks(elements, BLOCK_THREADS), BLOCK_THREADS, 0, stream>>>(
+        page_bases, keys, values, layer, first_position, elements, kv_row_width);
+    check_launch("paged KV scatter");
+}
+
+void cuda_attention_online_paged(float *         output,
+                                 const float *   queries,
+                                 float * const * page_bases,
+                                 std::size_t     layer,
+                                 std::size_t     rows,
+                                 std::size_t     query_heads,
+                                 std::size_t     kv_heads,
+                                 std::size_t     head_width,
+                                 std::size_t     position,
+                                 cudaStream_t    stream) {
+    const auto query_count = rows * query_heads;
+    attention_kernel<<<launch_blocks(query_count), BLOCK_THREADS, 0, stream>>>(
+        queries, PagedAttentionCache{ page_bases, layer }, output, query_count, query_heads, kv_heads, head_width,
+        position);
+    check_launch("paged causal attention");
 }
 
 }  // namespace duckinfer::model::cuda::ops

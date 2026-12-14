@@ -1,0 +1,238 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "DuckInfer CUDA working KV proposal",
+    "output": "cuda-paged-kv-architecture.html",
+    "quality_profile": "showcase",
+    "locale": "en",
+    "repository": {
+      "url": "https://github.com/ducnguyen67201/DuckInfer.git",
+      "revision": "72b7255fbef14638152ff3cca5aa165e5599518a"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "engine",
+      "type": "backend",
+      "label": "Engine scheduler",
+      "sublabel": "Host · existing",
+      "explanation": "The engine currently advances CUDA requests one at a time and handles cancellation between model turns. Proposed admission checks a page-credit budget before starting prefill so active requests can finish under pressure.",
+      "sources": [
+        {
+          "path": "src/engine/engine.cpp",
+          "line": 375,
+          "end_line": 409,
+          "label": "Admission, cancellation and CUDA dispatch"
+        }
+      ],
+      "pos": [
+        336,
+        44
+      ]
+    },
+    {
+      "id": "request",
+      "type": "backend",
+      "label": "CUDA decoder request",
+      "sublabel": "Host · existing, extended",
+      "explanation": "The request keeps its existing CUDA stream. Proposed request state owns private page leases and a host block table. New VRAM base addresses are uploaded to the request's device table on that stream. Position is committed after successful synchronization.",
+      "sources": [
+        {
+          "path": "src/model/cuda/cuda_dense_decoder_model.cpp",
+          "line": 140,
+          "end_line": 163,
+          "label": "Existing request stream and cuBLAS binding"
+        },
+        {
+          "path": "src/model/cuda/cuda_dense_decoder_model.cpp",
+          "line": 448,
+          "end_line": 473,
+          "label": "Existing completion and commit boundary"
+        }
+      ],
+      "pos": [
+        328,
+        167
+      ]
+    },
+    {
+      "id": "pool",
+      "type": "backend",
+      "label": "CUDA page pool",
+      "sublabel": "Host metadata · proposed",
+      "explanation": "One pool per model decoder and selected device owns stable GPU slabs and their page IDs. The CPU pool is the precedent for lease bookkeeping. CUDA's pool retains freed pages for reuse under its own VRAM budget.",
+      "sources": [
+        {
+          "path": "src/model/cpu/paged_kv_cache.cpp",
+          "line": 46,
+          "end_line": 81,
+          "label": "CPU page-ID and free-list precedent"
+        },
+        {
+          "path": "src/model/cuda/cuda_dense_decoder_model.cpp",
+          "line": 217,
+          "end_line": 247,
+          "label": "Existing CUDA buffer growth being replaced"
+        }
+      ],
+      "pos": [
+        708,
+        167
+      ]
+    },
+    {
+      "id": "table",
+      "type": "database",
+      "label": "Device block table",
+      "sublabel": "VRAM · proposed",
+      "explanation": "Each logical page entry holds the resolved GPU base address for one page leased to this request. A kernel computes the logical page from token position and uses the page base plus a layer, K/V side, and row offset.",
+      "sources": [
+        {
+          "path": "src/model/cpu/paged_kv_cache.hpp",
+          "line": 71,
+          "end_line": 85,
+          "label": "Existing CPU logical block-table precedent"
+        }
+      ],
+      "pos": [
+        32,
+        391
+      ]
+    },
+    {
+      "id": "kernels",
+      "type": "backend",
+      "label": "CUDA attention kernels",
+      "sublabel": "GPU · existing, extended",
+      "explanation": "The existing cuBLAS projections and RoPE form the new K/V rows. A proposed scatter writes those rows to pages. The tiled attention kernel resolves one page base per 16-key tile and reads K/V directly. It keeps the causal bound, grouped-head mapping, and running softmax.",
+      "sources": [
+        {
+          "path": "src/model/cuda/cuda_dense_decoder_model.cpp",
+          "line": 309,
+          "end_line": 324,
+          "label": "GPU projection, RoPE and attention calls"
+        },
+        {
+          "path": "src/model/cuda/cuda_ops.cu",
+          "line": 174,
+          "end_line": 228,
+          "label": "Existing tiled attention and causal limit"
+        }
+      ],
+      "pos": [
+        320,
+        391
+      ]
+    },
+    {
+      "id": "pages",
+      "type": "database",
+      "label": "Private KV pages",
+      "sublabel": "VRAM · proposed",
+      "explanation": "Each leased page holds K and V for 16 logical tokens across all layers. Slabs grow on demand without moving old page payload. Released pages stay reusable. Exact-prefix snapshots continue to copy. Direct prefix-page sharing is a later phase.",
+      "sources": [
+        {
+          "path": "src/model/cpu/paged_kv_cache.cpp",
+          "line": 78,
+          "end_line": 81,
+          "label": "Existing all-layer page layout precedent"
+        },
+        {
+          "path": "src/model/cuda/cuda_dense_decoder_model.cpp",
+          "line": 532,
+          "end_line": 551,
+          "label": "Existing device-to-device prefix restore"
+        }
+      ],
+      "pos": [
+        704,
+        391
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "Selected NVIDIA device",
+      "wraps": [
+        "table",
+        "kernels",
+        "pages"
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "engine-to-request",
+      "from": "engine",
+      "to": "request",
+      "label": "Prefill or decode",
+      "variant": "emphasis"
+    },
+    {
+      "id": "request-to-pool",
+      "from": "request",
+      "to": "pool",
+      "label": "Lease / return IDs"
+    },
+    {
+      "id": "request-to-device-table",
+      "from": "request",
+      "to": "table",
+      "label": "Upload page bases"
+    },
+    {
+      "id": "request-to-kernel",
+      "from": "request",
+      "to": "kernels",
+      "label": "Enqueue, then sync",
+      "variant": "emphasis"
+    },
+    {
+      "id": "kernel-to-table",
+      "from": "kernels",
+      "to": "table",
+      "label": "Look up page"
+    },
+    {
+      "id": "kernel-to-pages",
+      "from": "kernels",
+      "to": "pages",
+      "label": "Append / read KV",
+      "variant": "emphasis"
+    },
+    {
+      "id": "pool-to-pages",
+      "from": "pool",
+      "to": "pages",
+      "label": "Allocate slabs"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Reserve before prefill",
+      "items": [
+        "Admission holds logical credits. Physical pages are leased only as the request writes tokens. A request can wait for credits while active requests finish."
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Recycle after completion",
+      "items": [
+        "Upload, scatter, and attention run on one request stream. Return page IDs only after the last GPU access is known complete."
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "Scope of this proposal",
+      "items": [
+        "CPU paging is already on main. This review is for private CUDA pages. Prefix snapshots still copy into each request."
+      ]
+    }
+  ]
+}

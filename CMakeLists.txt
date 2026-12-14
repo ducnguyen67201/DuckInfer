@@ -84,6 +84,7 @@ if(DUCKINFER_ENABLE_CUDA)
     add_library(duckinfer_cuda_decoder STATIC
         src/model/cuda/cuda_dense_decoder_model.cpp
         src/model/cuda/cuda_ops.cu
+        src/model/cuda/cuda_paged_kv_cache.cpp
     )
     set_target_properties(duckinfer_cuda_decoder PROPERTIES
         CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON CUDA_EXTENSIONS OFF)
@@ -260,6 +261,15 @@ if(BUILD_TESTING)
     set_tests_properties(native_cpu_decoder PROPERTIES LABELS integration)
     add_test(NAME decoder_construction COMMAND duckinfer_native_cpu_decoder_test --test-construction)
     set_tests_properties(decoder_construction PROPERTIES LABELS integration)
+
+    if(DUCKINFER_ENABLE_CUDA)
+        add_executable(duckinfer_cuda_paged_attention_test tests/cuda_paged_attention_test.cpp)
+        target_include_directories(duckinfer_cuda_paged_attention_test PRIVATE src)
+        target_compile_features(duckinfer_cuda_paged_attention_test PRIVATE cxx_std_20)
+        target_link_libraries(duckinfer_cuda_paged_attention_test PRIVATE duckinfer_cuda_decoder CUDA::cudart)
+        add_test(NAME cuda_paged_attention COMMAND duckinfer_cuda_paged_attention_test)
+        set_tests_properties(cuda_paged_attention PROPERTIES LABELS "unit;cuda" SKIP_RETURN_CODE 77)
+    endif()
 
     add_executable(duckinfer_kv_cache_manager_test tests/kv_cache_manager_test.cpp)
     target_link_libraries(duckinfer_kv_cache_manager_test PRIVATE duckinfer_kv_cache)
