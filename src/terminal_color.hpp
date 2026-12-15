@@ -8,7 +8,9 @@
 
 namespace duckinfer::terminal_color {
 
-enum class Style : std::uint8_t { Plain, Heading, Accent, Success, Warning, Error };
+enum class Style : std::uint8_t { Plain, Heading, Accent, Secondary, Success, Warning, Error };
+
+bool is_terminal(std::FILE * stream);
 
 struct StyledText {
     std::string_view text;

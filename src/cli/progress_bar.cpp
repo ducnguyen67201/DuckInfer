@@ -13,21 +13,20 @@
 #include <string_view>
 #include <utility>
 
-#ifdef _WIN32
-#    include <io.h>
-#else
-#    include <unistd.h>
-#endif
-
 namespace duckinfer::cli {
 namespace {
 
-bool stderr_is_terminal() {
-#ifdef _WIN32
-    return _isatty(_fileno(stderr)) != 0;
-#else
-    return isatty(STDERR_FILENO) != 0;
-#endif
+std::string format_bar(int percent, bool in_use = false) {
+    constexpr std::size_t BAR_WIDTH = 16;
+    const auto            filled    = BAR_WIDTH * static_cast<std::size_t>(percent) / 100;
+    std::string           bar(BAR_WIDTH, ' ');
+    std::fill_n(bar.begin(), filled, '=');
+    if (in_use && filled == 0) {
+        bar.front() = '>';
+    }
+    std::ostringstream output;
+    output << std::setw(3) << (in_use && percent == 0 ? "<1" : std::to_string(percent)) << "% [" << bar << ']';
+    return output.str();
 }
 
 }  // namespace
@@ -36,7 +35,7 @@ ProgressBar::ProgressBar(std::string label, std::string_view start_suffix) :
     label_(std::move(label)),
     started_(Clock::now()),
     last_update_(started_),
-    terminal_(stderr_is_terminal()),
+    terminal_(terminal_color::is_terminal(stderr)),
     palette_(stderr) {
     write_line(std::string(start_suffix), false);
 }
@@ -66,14 +65,20 @@ void ProgressBar::finish(const ProgressUpdate & progress) {
     finished_ = true;
 }
 
+std::string ProgressBar::format_usage(std::size_t used, std::size_t capacity) {
+    if (capacity == 0) {
+        return "n/a";
+    }
+    const auto percent =
+        static_cast<int>(100.0 * static_cast<double>(std::min(used, capacity)) / static_cast<double>(capacity));
+    return format_bar(percent, used > 0);
+}
+
 std::string ProgressBar::format_detail(const ProgressUpdate & progress, bool complete) {
     std::ostringstream output;
     if (progress.fraction) {
-        constexpr std::size_t BAR_WIDTH = 16;
-        const int  percent = complete ? 100 : static_cast<int>(std::clamp(*progress.fraction * 100.0, 0.0, 99.0));
-        const auto filled  = BAR_WIDTH * static_cast<std::size_t>(percent) / 100;
-        output << ' ' << std::setw(3) << percent << "% [" << std::string(filled, '=')
-               << std::string(BAR_WIDTH - filled, ' ') << ']';
+        const int percent = complete ? 100 : static_cast<int>(std::clamp(*progress.fraction * 100.0, 0.0, 99.0));
+        output << ' ' << format_bar(percent);
     }
     output << ' ' << progress.detail;
     if (complete) {

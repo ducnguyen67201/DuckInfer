@@ -129,14 +129,19 @@ Qwen2 and Llama store each request’s keys and values in private 16-token pages
 
 #### Memory logs
 
-On CPU, `serve` reports memory at startup and after each successful chat. `-L true` is the default. Use `-L false` to keep only the startup and lifecycle logs, or `-v` for exact byte counts, block counts and prefix hits and misses.
+On CPU, `serve` reports memory at startup, when it admits a chat, after processing its prompt and after releasing its pages on completion. During generation it reports changes in active page count at most once every two seconds across all chats.
+
+Terminals show total **Engine RAM** in cyan, **Working KV** in green and **Prefix cache** in magenta. Each bar uses its own cache limit. Set `NO_COLOR=1` to turn off colors. Redirected logs use plain, single-line records.
+
+`-L true` is the default. Use `-L false` to keep only the startup and lifecycle logs, or `-v` for exact byte counts, block counts and prefix hits and misses.
 
 | Field | Meaning |
 | --- | --- |
 | `engine_rss` | Resident RAM of the engine process, excluding the gateway. Cache memory overlaps this figure. |
 | `available` / `inference_budget` | RAM available after loading weights and the portion budgeted for further allocations. Both are startup estimates. |
 | `working_kv` | Allocated page memory / pool limit. Returned pages stay allocated for reuse. |
-| `working_in_use` | Portion of the pool still held by other requests after this chat finishes. |
+| `working_in_use` / `pages` | Bytes and pages held by all active chats. The bar shows the share of the working KV pool in use. A newly admitted chat has yet to take pages. |
+| `reserved_pages` | Total page credits held for prompts and possible output, including pages already in use. |
 | `prefix_kv` | Retained prompt data and its separate budget, or `disabled`. |
 
 ### Inspect a checkpoint

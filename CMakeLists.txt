@@ -349,6 +349,7 @@ if(BUILD_TESTING)
     add_executable(duckinfer_gateway_generation_ipc_test
         tests/gateway_generation_ipc_test.cpp
         src/cli/arguments.cpp
+        src/cli/progress_bar.cpp
         src/engine/engine.cpp
         src/engine/model_runner.cpp
         src/gateway/engine_client.cpp

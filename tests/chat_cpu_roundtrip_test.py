@@ -1,6 +1,7 @@
 """Exercise JSON and SSE chat completions through the loopback HTTP route."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from functools import partial
 import http.client
@@ -191,10 +192,10 @@ def check_prefix_cache_replies(port, model, *, extended=False):
         assert choice["finish_reason"] == "length", payload
 
 
-def check_endpoint(command, ready_pattern, check, *, env=None, on_log=None):
+def check_endpoint(command, ready_pattern, check, *, env=None, on_log=None, stderr=subprocess.STDOUT):
     with subprocess.Popen(
         command, stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT, text=True, start_new_session=True, env=env,
+        stderr=stderr, text=True, start_new_session=True, env=env,
     ) as server:
         logs = []
         port = Queue()
@@ -289,18 +290,51 @@ def check_cache_memory_logs(logs, summaries):
 
 
 def check_cpu_ram_logs(logs):
+    assert not any("\x1b" in line for line in logs), logs
     startup, *completed = [line for line in logs if "INFO: CPU RAM " in line]
     assert logs.index(startup) < next(i for i, line in enumerate(logs) if "Gateway ready" in line)
     assert "startup engine_rss=" in startup and "available=" in startup and "inference_budget=" in startup, startup
     assert "working_kv=0 B/" in startup and "prefix_kv=0 B/64.0 MiB" in startup, startup
+    capacity = int(re.search(r"max_pages=(\d+)", startup)[1])
     assert not any("resident_bytes=" in line or "runtime_estimate=" in line for line in logs), logs
     assert len(completed) == 4, completed
     for i, (line, prefix_blocks) in enumerate(zip(completed, (1, 1, 2, 2)), 1):
         assert f"request_id=chat-{i} " in line and re.search(r"engine_rss=(?:[\d.]+ \w+|n/a) ", line), line
         # Each 17-token prompt needs two pages. The next chat can reuse both.
+        admitted, prefilled = [item for item in logs if f"CPU KV request_id=chat-{i} " in item
+                               and "phase=decode" not in item]
+        assert logs.index(admitted) < logs.index(prefilled) < logs.index(line), logs
+        assert "phase=admitted" in admitted and f"working_in_use=0 B pages=0/{capacity}" in admitted, admitted
+        assert "phase=prefilled" in prefilled and f"working_in_use=512 B pages=2/{capacity}" in prefilled, prefilled
+        assert f"{200 // capacity}% [" in prefilled and "] reserved_pages=2" in prefilled, prefilled
+        assert f"prefix_kv={prefix_blocks * 256} B/64.0 MiB" in prefilled, prefilled
         assert "working_kv=512 B/" in line and "working_in_use=0 B " in line, line
         assert f"prefix_kv={prefix_blocks * 256} B/64.0 MiB" in line, line
         assert f"hit_pct={0.0 if i % 2 else 94.1}" in line, line
+
+
+def check_memory_colors(binary, model):
+    sys.dont_write_bytecode = True
+    from cli_usage_test import read_terminal
+
+    def chat(port):
+        status, data = complete(port, model, "Hello", 1, temperature=0)
+        assert status == HTTPStatus.OK, data
+
+    for no_color in ("", "1"):
+        env = dict(os.environ, TERM="xterm", NO_COLOR=no_color)
+        master, slave = os.openpty()
+        with os.fdopen(master, "rb") as reader, ThreadPoolExecutor(max_workers=1) as executor:
+            with os.fdopen(slave, "wb") as terminal:
+                captured = executor.submit(read_terminal, reader.fileno())
+                check_endpoint([binary, "serve", "--model", model, "--device", "cpu", "--port", "0"],
+                               r"ws://127\.0\.0\.1:(\d+)/generate", chat, env=env, stderr=terminal)
+            output = captured.result()
+        for label, color in ((b"Engine RAM", b"36"), (b"Working KV", b"32"), (b"Prefix cache", b"35")):
+            start = b"" if no_color else b"\x1b[" + color + b"m"
+            assert output.count(start + label) == 4, output
+        assert (b"\x1b" not in output) == bool(no_color), output
+        assert b"chat-1 prefilled" in output and b"chat-1 completed" in output, output
 
 
 def wait_for_fixture_status(port, expected):
@@ -393,7 +427,7 @@ def check_prefix_cache(binary, fixture_writer, model, device, *, extended=False)
         )
         assert not any("KV prefix cache" in line or "KV cache " in line for line in quiet_logs), quiet_logs
         assert sum("CPU RAM startup" in line for line in quiet_logs) == 1, quiet_logs
-        assert not any("CPU RAM request_id=" in line for line in quiet_logs), quiet_logs
+        assert not any("CPU RAM request_id=" in line or "CPU KV " in line for line in quiet_logs), quiet_logs
     return summaries
 
 
@@ -514,6 +548,10 @@ def check_cpu_memory(binary, model):
 
     assert event("admitted request_id=chat-2") < event("completed request_id=chat-1") < event(
         "KV prefix cache request_id=chat-2 status=hit"), logs
+    [admission] = [line for line in logs if "CPU KV request_id=chat-2 phase=admitted" in line]
+    assert "reserved_pages=5" in admission and "working_in_use=0 B" not in admission, admission
+    assert event("completed request_id=chat-1") < event("CPU KV request_id=chat-2 phase=prefilled"), logs
+    assert not any("CPU KV request_id=chat-3 phase=prefilled" in line for line in logs), logs
     assert event("cancelled request_id=chat-4") < event("KV prefix cache request_id=chat-5"), logs
     sys.stdout.write(startup)
 
@@ -558,11 +596,13 @@ def main():
             return
 
         write_chat_model(args.fixture_writer, model)
+        check_memory_colors(args.binary, model)
         disabled_logs = check_server(
             args.binary, model, env={**os.environ, PREFIX_CACHE_MIB: "0"}, device="cpu", verbose=True,
         )
         check_prefix_cache_logs(disabled_logs, [("disabled", length, 0, "n/a") for length in (2, 2, 1, 1, 1)])
         assert not any("KV cache " in line for line in disabled_logs), disabled_logs
+        assert sum("phase=prefilled" in line for line in disabled_logs) == 5, disabled_logs
         ram_logs = [line for line in disabled_logs if "CPU RAM request_id=" in line]
         assert len(ram_logs) == 5 and all("prefix_kv=disabled hit_pct=n/a" in line for line in ram_logs), ram_logs
         check_prefix_cache(args.binary, args.fixture_writer, prefix_model, "cpu", extended=True)
