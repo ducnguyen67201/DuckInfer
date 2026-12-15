@@ -196,6 +196,7 @@ void test_admission_credits() {
     }
     {
         PagedKVCache cancelled(pool, 48);
+        expect(pool->credited_pages() == 3, "Expected all three page credits before cancellation");
     }
     expect(pool->can_reserve_tokens(48), "Cancellation before prefill leaked unused credits");
 }

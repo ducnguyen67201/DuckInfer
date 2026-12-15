@@ -298,7 +298,7 @@ MemorySnapshot available_memory() {
     };
     readings.record("macOS_estimate", ok ? memory_detail::mac_available_bytes(pages, page_size) : std::nullopt);
 
-    struct rlimit limit{};
+    struct rlimit limit = {};
     if (getrlimit(RLIMIT_RSS, &limit) != 0) {
         readings.record("RLIMIT_RSS", std::nullopt);
     } else if (limit.rlim_cur != RLIM_INFINITY) {
@@ -325,8 +325,8 @@ MemorySnapshot available_memory() {
         }
         return text;
     };
-    struct rlimit address{};
-    struct rlimit data{};
+    struct rlimit address      = {};
+    struct rlimit data         = {};
     const bool    address_ok   = getrlimit(RLIMIT_AS, &address) == 0;
     const bool    data_ok      = getrlimit(RLIMIT_DATA, &data) == 0;
     const auto    finite_limit = [](bool ok, const struct rlimit & limit) -> Bytes {
