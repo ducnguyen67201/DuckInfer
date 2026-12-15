@@ -8,6 +8,7 @@
 #include "model/cpu/dense_decoder_model.hpp"
 #include "model/cpu/memory_budget.hpp"
 #include "model/cpu/memory_options.hpp"
+#include "model/cpu/paged_kv_cache.hpp"
 #include "model/decoder_model.hpp"
 #include "model/device.hpp"
 #include "model/family_config.hpp"
@@ -210,22 +211,29 @@ ModelRunner ModelRunner::for_generation(std::unique_ptr<ExecutionBackend> embedd
     return runner;
 }
 
-void ModelRunner::configure_cpu_memory(const model::cpu::MemoryOptions & options,
-                                       std::size_t                       prefix_bytes,
-                                       bool                              serving) {
+std::optional<model::cpu::MemoryBudget> ModelRunner::configure_cpu_memory(const model::cpu::MemoryOptions & options,
+                                                                          std::size_t prefix_bytes,
+                                                                          bool        serving) {
     auto * cpu = dynamic_cast<model::cpu::DenseDecoderModel *>(decoder_.get());
     if (cpu == nullptr) {
         if (options.utilization_ppm || options.kv_bytes) {
             std::cerr << "CPU memory options ignored for the selected non-CPU decoder\n";
         }
-        return;
+        return std::nullopt;
     }
     auto &     decoder  = cpu->decoder();
     const auto snapshot = model::cpu::available_memory();
     const auto costs    = model::cpu::estimate_memory_costs(decoder.config(), prefix_bytes, serving);
-    const auto plan     = model::cpu::plan_memory(snapshot, options, costs);
-    std::cerr << plan.diagnostics << '\n';
+    auto       plan     = model::cpu::plan_memory(snapshot, options, costs);
     decoder.configure_kv_pool(plan.max_pages);
+    return plan;
+}
+
+std::optional<model::cpu::KVPageUsage> ModelRunner::cpu_kv_usage() const {
+    if (auto * cpu = dynamic_cast<model::cpu::DenseDecoderModel *>(decoder_.get())) {
+        return cpu->decoder().kv_usage();
+    }
+    return std::nullopt;
 }
 
 const model::DecoderModel & ModelRunner::decoder() const {

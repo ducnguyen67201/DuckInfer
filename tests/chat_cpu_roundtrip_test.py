@@ -288,6 +288,21 @@ def check_cache_memory_logs(logs, summaries):
     assert observed == expected, observed
 
 
+def check_cpu_ram_logs(logs):
+    startup, *completed = [line for line in logs if "INFO: CPU RAM " in line]
+    assert logs.index(startup) < next(i for i, line in enumerate(logs) if "Gateway ready" in line)
+    assert "startup engine_rss=" in startup and "available=" in startup and "inference_budget=" in startup, startup
+    assert "working_kv=0 B/" in startup and "prefix_kv=0 B/64.0 MiB" in startup, startup
+    assert not any("resident_bytes=" in line or "runtime_estimate=" in line for line in logs), logs
+    assert len(completed) == 4, completed
+    for i, (line, prefix_blocks) in enumerate(zip(completed, (1, 1, 2, 2)), 1):
+        assert f"request_id=chat-{i} " in line and re.search(r"engine_rss=(?:[\d.]+ \w+|n/a) ", line), line
+        # Each 17-token prompt needs two pages. The next chat can reuse both.
+        assert "working_kv=512 B/" in line and "working_in_use=0 B " in line, line
+        assert f"prefix_kv={prefix_blocks * 256} B/64.0 MiB" in line, line
+        assert f"hit_pct={0.0 if i % 2 else 94.1}" in line, line
+
+
 def wait_for_fixture_status(port, expected):
     deadline = time.monotonic() + 3
     while time.monotonic() < deadline:
@@ -371,11 +386,14 @@ def check_prefix_cache(binary, fixture_writer, model, device, *, extended=False)
     assert sum("KV cache memory" in line for line in enabled_logs) == len(summaries), enabled_logs
     if extended:
         check_cache_memory_logs(enabled_logs, summaries)
+        check_cpu_ram_logs(check_server(binary, model, check_prefix_cache_replies, env=default_env, device=device))
         quiet_logs = check_server(
             binary, model, check_prefix_cache_replies,
             env=default_env, device=device, log_kv_cache=False, verbose=True,
         )
         assert not any("KV prefix cache" in line or "KV cache " in line for line in quiet_logs), quiet_logs
+        assert sum("CPU RAM startup" in line for line in quiet_logs) == 1, quiet_logs
+        assert not any("CPU RAM request_id=" in line for line in quiet_logs), quiet_logs
     return summaries
 
 
@@ -545,6 +563,8 @@ def main():
         )
         check_prefix_cache_logs(disabled_logs, [("disabled", length, 0, "n/a") for length in (2, 2, 1, 1, 1)])
         assert not any("KV cache " in line for line in disabled_logs), disabled_logs
+        ram_logs = [line for line in disabled_logs if "CPU RAM request_id=" in line]
+        assert len(ram_logs) == 5 and all("prefix_kv=disabled hit_pct=n/a" in line for line in ram_logs), ram_logs
         check_prefix_cache(args.binary, args.fixture_writer, prefix_model, "cpu", extended=True)
 
         gated_fixture = model / "gated"

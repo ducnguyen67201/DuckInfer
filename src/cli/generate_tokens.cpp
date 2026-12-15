@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <ios>
+#include <iostream>
 #include <locale>
 #include <nlohmann/json.hpp>
 #include <nlohmann/json_fwd.hpp>
@@ -182,7 +183,9 @@ bool generate_tokens(std::span<const char * const> arguments, std::ostream & out
     auto        checkpoint = load_generation_checkpoint(std::filesystem::path{ arguments[0] }, check_config);
     ModelRunner runner(*checkpoint, selected_device);
     checkpoint.reset();
-    runner.configure_cpu_memory(options.memory, 0, false);
+    if (const auto plan = runner.configure_cpu_memory(options.memory, 0, false)) {
+        std::cerr << plan->diagnostics << '\n';
+    }
     const auto result = nlohmann::json::object({
         { "token_ids", runner.generate(prompt, token_budget, options.sampling) },
     });

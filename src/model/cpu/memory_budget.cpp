@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 
@@ -169,7 +170,16 @@ MemoryBudget plan_memory(const MemorySnapshot & snapshot, const MemoryOptions & 
         binding = "manual";
     }
     log << " binding=" << binding << " unused=" << working - payload << "B";
-    return { low, runtime, working, log.str() };
+    return {
+        .max_pages       = low,
+        .runtime_bytes   = runtime,
+        .working_bytes   = working,
+        .diagnostics     = log.str(),
+        .available_bytes = available,
+        .inference_bytes = available ? std::optional{ budget } : std::nullopt,
+        .binding         = binding,
+        .complete        = snapshot.complete && available.has_value(),
+    };
 }
 
 }  // namespace duckinfer::model::cpu

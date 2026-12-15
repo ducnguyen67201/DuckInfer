@@ -13,6 +13,7 @@
 namespace duckinfer::model::cpu {
 
 class KVPagePool;
+struct KVPageUsage;
 
 // CPU implementation for the dense pre-RMSNorm, standard RoPE, and SwiGLU path.
 class DenseDecoder {
@@ -28,6 +29,7 @@ class DenseDecoder {
     const DenseDecoderConfig &      config() const;
     // Finalize a deferred pool once, before publishing this decoder to request handlers.
     void                            configure_kv_pool(std::size_t max_pages);
+    KVPageUsage                     kv_usage() const;
     DecoderLimits                   limits() const;
     std::unique_ptr<DecoderRequest> start_request() const;
     bool                            can_start_request(std::size_t token_capacity) const;
