@@ -5,7 +5,12 @@
     "title": "DuckInfer | System Overview",
     "locale": "en",
     "quality_profile": "showcase",
-    "output": ".archify/system-overview/system-overview.html"
+    "output": ".archify/system-overview/system-overview.html",
+    "subtitle": "WebSocket and Metal target design. The local CPU and CUDA paths share full KV pages. NVIDIA verification is pending. Links show the #100 baseline.",
+    "repository": {
+      "url": "https://github.com/ducnguyen67201/DuckInfer.git",
+      "revision": "466ef8183952fcf8870b8eb71646033b6b180b08"
+    }
   },
   "components": [
     {
@@ -20,6 +25,14 @@
       "size": [
         131,
         65
+      ],
+      "sources": [
+        {
+          "path": "docs/architecture/README.md",
+          "line": 10,
+          "end_line": 12,
+          "label": "WebSocket target and current HTTP path"
+        }
       ]
     },
     {
@@ -34,6 +47,14 @@
       "size": [
         174,
         65
+      ],
+      "sources": [
+        {
+          "path": "src/main.cpp",
+          "line": 130,
+          "end_line": 139,
+          "label": "Engine launch and gateway startup"
+        }
       ]
     },
     {
@@ -48,6 +69,14 @@
       "size": [
         174,
         65
+      ],
+      "sources": [
+        {
+          "path": "docs/architecture/cpp-module-design.md",
+          "line": 11,
+          "end_line": 15,
+          "label": "Gateway connections and WebSocket routes"
+        }
       ]
     },
     {
@@ -62,6 +91,14 @@
       "size": [
         198,
         65
+      ],
+      "sources": [
+        {
+          "path": "docs/architecture/cpp-module-design.md",
+          "line": 13,
+          "end_line": 15,
+          "label": "Request IDs and ordered responses"
+        }
       ]
     },
     {
@@ -76,6 +113,14 @@
       "size": [
         198,
         65
+      ],
+      "sources": [
+        {
+          "path": "docs/architecture/cpp-module-design.md",
+          "line": 15,
+          "end_line": 15,
+          "label": "Gateway worker and ZMQ DEALER"
+        }
       ]
     },
     {
@@ -90,6 +135,20 @@
       "size": [
         174,
         65
+      ],
+      "sources": [
+        {
+          "path": "src/engine/engine.cpp",
+          "line": 651,
+          "end_line": 674,
+          "label": "ZMQ ROUTER and request dispatch"
+        },
+        {
+          "path": "docs/architecture/cpp-module-design.md",
+          "line": 41,
+          "end_line": 41,
+          "label": "Engine connection ownership"
+        }
       ]
     },
     {
@@ -104,13 +163,27 @@
       "size": [
         174,
         65
+      ],
+      "sources": [
+        {
+          "path": "src/engine/scheduler.cpp",
+          "line": 36,
+          "end_line": 56,
+          "label": "Waiting and running slots"
+        },
+        {
+          "path": "docs/architecture/cpp-module-design.md",
+          "line": 57,
+          "end_line": 59,
+          "label": "StepPlan is a later execution interface"
+        }
       ]
     },
     {
       "id": "kv",
       "type": "database",
       "label": "KVBlockManager",
-      "sublabel": "Reserve and release KV capacity",
+      "sublabel": "Credits and shared KV pages",
       "pos": [
         1100,
         195
@@ -118,7 +191,28 @@
       "size": [
         174,
         65
-      ]
+      ],
+      "sources": [
+        {
+          "path": "docs/architecture/cpp-module-design.md",
+          "line": 59,
+          "end_line": 59,
+          "label": "Baseline plan for engine-owned KV"
+        },
+        {
+          "path": "docs/architecture/cpp-module-design.md",
+          "line": 79,
+          "end_line": 81,
+          "label": "CPU admission and lazy pages before sharing"
+        },
+        {
+          "path": "docs/architecture/cpp-module-design.md",
+          "line": 119,
+          "end_line": 121,
+          "label": "Baseline CUDA paging and sharing plan"
+        }
+      ],
+      "explanation": "Local #95 Phase 2 and #88. KVBlockManager owns one PrefixCache index per pool. A request holds credits for the full prompt and output allowance. Its lease attaches exact matches before decoder binding, then publishes complete pages only after successful prefill. Partial pages remain private."
     },
     {
       "id": "runner",
@@ -132,6 +226,20 @@
       "size": [
         163,
         65
+      ],
+      "sources": [
+        {
+          "path": "src/engine/model_runner.cpp",
+          "line": 297,
+          "end_line": 313,
+          "label": "Baseline prompt and output reservation"
+        },
+        {
+          "path": "docs/architecture/cpp-module-design.md",
+          "line": 41,
+          "end_line": 41,
+          "label": "CPU and CUDA device selection"
+        }
       ]
     },
     {
@@ -146,13 +254,21 @@
       "size": [
         173,
         65
+      ],
+      "sources": [
+        {
+          "path": "docs/architecture/system-overview.json",
+          "line": 429,
+          "end_line": 430,
+          "label": "Checkpoint and shared weights in target design"
+        }
       ]
     },
     {
       "id": "device_memory",
       "type": "database",
       "label": "Device memory",
-      "sublabel": "Shared weights and active KV",
+      "sublabel": "Weights and paged KV",
       "pos": [
         1463,
         873
@@ -160,6 +276,20 @@
       "size": [
         173,
         65
+      ],
+      "sources": [
+        {
+          "path": "docs/architecture/cpp-module-design.md",
+          "line": 79,
+          "end_line": 81,
+          "label": "CPU page storage before sharing"
+        },
+        {
+          "path": "docs/architecture/cpp-module-design.md",
+          "line": 119,
+          "end_line": 121,
+          "label": "CUDA device pages and stream ordering"
+        }
       ]
     },
     {
@@ -174,13 +304,21 @@
       "size": [
         174,
         65
+      ],
+      "sources": [
+        {
+          "path": "docs/architecture/system-overview.json",
+          "line": 390,
+          "end_line": 393,
+          "label": "Local or pinned model revision"
+        }
       ]
     },
     {
       "id": "gpu_backend",
       "type": "backend",
       "label": "GPUBackend",
-      "sublabel": "Custom Metal kernels",
+      "sublabel": "Planned Metal kernels",
       "pos": [
         1458,
         541
@@ -188,6 +326,14 @@
       "size": [
         173,
         65
+      ],
+      "sources": [
+        {
+          "path": "docs/architecture/README.md",
+          "line": 10,
+          "end_line": 12,
+          "label": "Proposed Metal backend"
+        }
       ]
     },
     {
@@ -202,6 +348,20 @@
       "size": [
         173,
         65
+      ],
+      "sources": [
+        {
+          "path": "docs/architecture/system-overview.json",
+          "line": 418,
+          "end_line": 422,
+          "label": "Proposed engine preprocessing"
+        },
+        {
+          "path": "docs/architecture/cpp-module-design.md",
+          "line": 21,
+          "end_line": 21,
+          "label": "HTTP chat currently tokenizes in the gateway"
+        }
       ]
     },
     {
@@ -216,6 +376,20 @@
       "size": [
         173,
         65
+      ],
+      "sources": [
+        {
+          "path": "docs/architecture/system-overview.json",
+          "line": 418,
+          "end_line": 422,
+          "label": "Proposed engine detokenization"
+        },
+        {
+          "path": "docs/architecture/cpp-module-design.md",
+          "line": 23,
+          "end_line": 25,
+          "label": "HTTP chat currently decodes in the gateway"
+        }
       ]
     },
     {
@@ -230,6 +404,14 @@
       "size": [
         152,
         65
+      ],
+      "sources": [
+        {
+          "path": "docs/architecture/system-overview.json",
+          "line": 492,
+          "end_line": 496,
+          "label": "Planned benchmark replay"
+        }
       ]
     },
     {
@@ -244,6 +426,14 @@
       "size": [
         152,
         65
+      ],
+      "sources": [
+        {
+          "path": "docs/architecture/system-overview.json",
+          "line": 492,
+          "end_line": 496,
+          "label": "Planned reference comparisons"
+        }
       ]
     }
   ],
@@ -308,13 +498,19 @@
     {
       "from": "scheduler",
       "to": "kv",
-      "label": "Reserve / release",
+      "label": "Planned admission",
       "variant": "default"
     },
     {
       "from": "scheduler",
       "to": "runner",
-      "label": "Execute StepPlan",
+      "label": "StepPlan (planned)",
+      "variant": "emphasis"
+    },
+    {
+      "from": "runner",
+      "to": "kv",
+      "label": "Local KV reservation",
       "variant": "emphasis"
     },
     {
@@ -389,6 +585,7 @@
       "dot": "cyan",
       "title": "Startup and connection ownership",
       "items": [
+        "This WebSocket and Metal design records the C++20 stack approved December 2, 2026. WebSocket currently serves fixed replies. Native HTTP chat processes text in the gateway and executes token IDs in the engine.",
         "serve resolves a local or pinned model revision. It opens /generate after the engine warms up and reports its usable KV capacity.",
         "GatewayEndpoint accepts client HTTP and WebSocket connections. The gateway validates request JSON, and the endpoint queues writes per connection."
       ]
@@ -406,7 +603,7 @@
     },
     {
       "dot": "amber",
-      "title": "Engine responsibilities",
+      "title": "Target engine responsibilities",
       "items": [
         "EngineEndpoint validates Submit and registers its request in the scheduler-owned state table before invoking InputProcessor. Cancel addresses that same record.",
         "The scheduler selects a batch. ModelRunner runs it on the assigned GPU and samples tokens for each request.",
@@ -415,7 +612,7 @@
     },
     {
       "dot": "emerald",
-      "title": "Input and output processing",
+      "title": "Target input and output processing",
       "items": [
         "InputProcessor applies the chat template, tokenizes the prompt and checks prompt length plus the output cap. The scheduler rechecks request state before queueing.",
         "OutputProcessor detokenizes sampled IDs incrementally, flushes pending text before Finished, and attaches usage and the finish reason.",
@@ -424,13 +621,13 @@
     },
     {
       "dot": "cyan",
-      "title": "Weights and KV cache",
+      "title": "Local CPU and CUDA paths · #95 and #88",
       "items": [
-        "The local checkpoint holds pretrained weights in SafeTensors, model config and tokenizer files. The engine loads a pinned revision.",
-        "The runner loads one model per engine. Requests share its weights in GPU-accessible memory.",
-        "KVBlockManager reserves working KV capacity and tracks each request’s block table. The backend stores the pages. PrefixCache keeps copies of complete blocks for exact prefix matches under a separate budget.",
-        "Context includes prompt and generated tokens. Active requests share weights and add to the KV budget as their contexts grow.",
-        "The first design reserves KV capacity for the prompt and output cap before running a request. A request waits for free capacity or is rejected if it can never fit."
+        "ModelRunner loads the checkpoint once per engine. KVBlockManager reserves prompt and output credits per request, even when two requests share pages.",
+        "Before decoder binding, KVBlockLease attaches exact 16-token pages and leaves at least one prompt token for logits. The decoder writes the request’s private tail.",
+        "After successful prefill, the lease publishes complete pages to the manager’s PrefixCache. The index retains handles within the pool’s byte cap. Only idle leaves may be evicted.",
+        "CUDA waits for stream completion before publication or reuse. A failed drain prevents reuse. NVIDIA runtime verification of sharing is pending.",
+        "Source links show the #100 baseline. The local request path is in src/engine/model_runner.cpp and src/engine/kv_cache/kv_block_manager.cpp."
       ]
     },
     {
@@ -461,7 +658,7 @@
     },
     {
       "dot": "cyan",
-      "title": "GPU step contract",
+      "title": "Planned GPU step contract",
       "items": [
         "StepPlan specifies step ID, request ID, prefill or decode work, token range and positions, and KV cache handles. Scheduler checks total tokens and the per-step prefill cap.",
         "After GPU completion, StepResult reports step ID, request IDs, completed token counts and sampled IDs. The scheduler commits valid results and releases KV for cancelled or completed requests."

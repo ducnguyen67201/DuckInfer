@@ -47,7 +47,7 @@ class CpuPageStore final : public KVPageStore {
     std::size_t       allocated_pages_ = 0;
 };
 
-// A single worker appends and rolls back rows through the request's lease.
+// The lease can begin with immutable prefix pages. A single worker writes the private tail.
 class PagedKVCache {
   public:
     explicit PagedKVCache(std::unique_ptr<KVBlockLease> blocks);
@@ -68,6 +68,8 @@ class PagedKVCache {
     // Return only written rows, clipped to a single physical page. The spans borrow the leased page.
     KVRows      read(std::size_t layer, std::size_t start_position, std::size_t max_tokens) const;
     std::size_t token_count(std::size_t layer) const;
+
+    std::size_t shared_tokens() const noexcept { return blocks_->shared_tokens(); }
 
     std::size_t row_width() const { return store_.row_width(); }
 

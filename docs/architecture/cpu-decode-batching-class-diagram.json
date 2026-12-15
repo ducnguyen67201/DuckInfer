@@ -2,8 +2,8 @@
   "schema_version": 1,
   "diagram_type": "class",
   "meta": {
-    "title": "DuckInfer #95 · Phase 2 working KV design for review",
-    "subtitle": "The Phase 1 scheduler selects requests. Phase 2 moves live KV credits and block tables into the engine. Source links show the #100 baseline.",
+    "title": "DuckInfer #95 Phase 2 · Shared KV pages for #88",
+    "subtitle": "Local CPU and CUDA implementation. NVIDIA runtime verification is pending. Source links show the #100 baseline.",
     "output": "cpu-decode-batching-class-diagram.html",
     "quality_profile": "showcase",
     "locale": "en",
@@ -153,7 +153,7 @@
       "id": "decoder-request",
       "label": "DecoderRequest",
       "kind": "interface",
-      "sublabel": "Appends KV through a private lease",
+      "sublabel": "Reads shared pages, writes private tails",
       "row": 3, "col": 2,
       "methods": [
         { "name": "forward", "parameters": "token_ids", "returns": "Logits", "visibility": "public", "abstract": true }
@@ -168,16 +168,16 @@
       "id": "prefix-cache",
       "label": "PrefixCache",
       "kind": "class",
-      "sublabel": "Exact prefix snapshots · separate budget",
+      "sublabel": "Exact 16-token keys and page handles",
       "row": 0, "col": 2,
       "methods": [
-        { "name": "acquire_prefix", "returns": "PrefixLease", "visibility": "public" },
-        { "name": "publish_prefill", "visibility": "public" },
-        { "name": "memory_usage", "returns": "MemoryUsage", "visibility": "public" }
+        { "name": "find", "parameters": "parent, tokens", "returns": "Entry*", "visibility": "public" },
+        { "name": "insert", "parameters": "parent, tokens, block", "returns": "Entry*", "visibility": "public" },
+        { "name": "evict_leaf", "parameters": "idle", "visibility": "public" }
       ],
       "sources": [
-        { "path": "src/engine/kv_cache/kv_cache_manager.hpp", "line": 18, "end_line": 67, "label": "KVCacheManager before the PrefixCache rename" },
-        { "path": "src/engine/model_runner.cpp", "line": 315, "end_line": 339, "label": "Copy a match into private working KV" }
+        { "path": "src/engine/kv_cache/kv_cache_manager.hpp", "line": 18, "end_line": 67, "label": "Baseline prefix index before page sharing" },
+        { "path": "src/engine/model_runner.cpp", "line": 315, "end_line": 339, "label": "Baseline restore path replaced by attachment" }
       ]
     },
     {
@@ -185,15 +185,15 @@
       "label": "KVBlockManager",
       "kind": "class",
       "emphasis": true,
-      "sublabel": "Phase 2 · Credits and per-request tables",
+      "sublabel": "Phase 2 · Credits, tables and page readers",
       "row": 1, "col": 2,
       "methods": [
         { "name": "reserve", "parameters": "token_capacity", "returns": "Ready | Wait | Reject", "visibility": "public" },
         { "name": "usage", "returns": "KVBlockUsage", "visibility": "public" }
       ],
       "sources": [
-        { "path": "src/model/cpu/paged_kv_cache.cpp", "line": 54, "end_line": 73, "label": "Baseline CPU credits moving to the engine" },
-        { "path": "src/model/cuda/cuda_paged_kv_cache.cpp", "line": 216, "end_line": 233, "label": "Baseline CUDA credits moving to the engine" }
+        { "path": "src/model/cpu/paged_kv_cache.cpp", "line": 54, "end_line": 73, "label": "Baseline decoder-owned CPU credits" },
+        { "path": "src/model/cuda/cuda_paged_kv_cache.cpp", "line": 216, "end_line": 233, "label": "Baseline decoder-owned CUDA credits" }
       ]
     },
     {
@@ -201,10 +201,12 @@
       "label": "KVBlockLease",
       "kind": "class",
       "emphasis": true,
-      "sublabel": "Ordered handles · id, generation, epoch",
+      "sublabel": "One table per request · full pages shared",
       "row": 2, "col": 2,
       "methods": [
         { "name": "block_table", "returns": "KVBlockHandle[]", "visibility": "public" },
+        { "name": "attach_prefix", "parameters": "prompt", "returns": "size_t", "visibility": "public" },
+        { "name": "publish_prefix", "parameters": "prompt", "visibility": "public" },
         { "name": "reserve", "parameters": "total_tokens", "visibility": "public" },
         { "name": "truncate", "parameters": "committed_tokens", "visibility": "public" }
       ],
@@ -247,7 +249,7 @@
       "id": "cuda-pages",
       "label": "CudaPageStore",
       "kind": "class",
-      "sublabel": "VRAM slabs · device table stays in CUDA",
+      "sublabel": "VRAM slabs · wait before reuse",
       "row": 4, "col": 2,
       "methods": [
         { "name": "page_base", "parameters": "block", "returns": "float*", "visibility": "private" }
@@ -270,10 +272,10 @@
     { "id": "runner-owns-model", "from": "model-runner", "to": "decoder-model", "kind": "composition", "label": "1 loaded backend" },
     { "id": "generation-owns-request", "from": "generation", "to": "decoder-request", "kind": "composition", "label": "1 private request" },
     { "id": "model-creates-request", "from": "decoder-model", "to": "decoder-request", "kind": "dependency", "label": "Binds on prefill" },
-    { "id": "runner-reads-prefix", "from": "model-runner", "to": "prefix-cache", "kind": "dependency", "label": "Copies pinned prefix to private KV" },
+    { "id": "manager-owns-prefix", "from": "block-manager", "to": "prefix-cache", "kind": "composition", "label": "1 index within the pool", "emphasis": true },
     { "id": "runner-owns-blocks", "from": "model-runner", "to": "block-manager", "kind": "composition", "label": "1 manager", "emphasis": true },
-    { "id": "manager-issues-lease", "from": "block-manager", "to": "block-lease", "kind": "dependency", "label": "Ready grants page credits", "emphasis": true },
-    { "id": "request-holds-lease", "from": "decoder-request", "to": "block-lease", "kind": "association", "label": "Ordered table per request" },
+    { "id": "manager-issues-lease", "from": "block-manager", "to": "block-lease", "kind": "dependency", "label": "Ready reserves prompt + output", "emphasis": true },
+    { "id": "request-holds-lease", "from": "decoder-request", "to": "block-lease", "kind": "association", "label": "Owns lease after binding" },
     { "id": "lease-binds-pages", "from": "block-lease", "to": "page-store", "kind": "dependency", "label": "Binds (id, generation, epoch) on demand", "toSide": "top" },
     { "id": "cpu-implements-store", "from": "cpu-pages", "to": "page-store", "kind": "realization", "label": "RAM pages" },
     { "id": "cuda-implements-store", "from": "cuda-pages", "to": "page-store", "kind": "realization", "label": "VRAM slabs" }
@@ -292,16 +294,18 @@
       "dot": "violet",
       "title": "Phase 2 · Atomic reservation",
       "items": [
-        "Ready grants page credits for the prompt and output limit. Wait and Reject spend none.",
+        "Ready reserves all prompt and output pages per request, even on a prefix hit. Wait and Reject spend no credits.",
         "Wait lets running chats advance before retry. Reject ends an oversized request and frees the slot."
       ]
     },
     {
       "dot": "emerald",
-      "title": "Working pages and prefix copies",
+      "title": "#88 · Full pages shared by handle",
       "items": [
-        "The manager adds handles to each request’s table as tokens arrive. CUDA keeps the device address table and drains its stream before reusing pages.",
-        "PrefixCache in prefix_cache.hpp pins exact matches while the runner copies full blocks into private pages. Its budget stays separate."
+        "ModelRunner asks KVBlockLease to attach exact matches before binding the decoder. The last prompt token still runs through the model for logits.",
+        "After prefill, the lease publishes complete 16-token pages. New requests read those same pages and write their own tails.",
+        "KVBlockManager owns the PrefixCache index. The retention cap applies within the pool. Under pressure the manager evicts the least recently used leaf with no active readers.",
+        "CUDA waits for stream completion before publication or reuse. A failed drain quarantines the affected pages. NVIDIA runtime verification is pending."
       ]
     }
   ]

@@ -2,8 +2,6 @@
 
 #include "backend/execution_backend.hpp"
 #include "engine/kv_cache/kv_block_manager.hpp"
-#include "engine/kv_cache/prefix_cache.hpp"
-#include "model/cacheable_decoder_request.hpp"
 #include "model/checkpoint.hpp"
 #include "model/cpu/available_memory.hpp"
 #include "model/cpu/dense_decoder_model.hpp"
@@ -34,7 +32,6 @@
 #include <limits>
 #include <memory>
 #include <mutex>
-#include <new>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -121,22 +118,6 @@ std::unique_ptr<model::DecoderModel> make_decoder(const model::Checkpoint & chec
     return make_cpu_decoder(checkpoint);
 }
 
-std::vector<float> prefill_with_cache(model::CacheableDecoderRequest & request,
-                                      std::span<const std::uint32_t>   prompt,
-                                      std::size_t                      reused_tokens,
-                                      PrefixCache &                    prefix_cache) {
-    auto logits = request.forward(prompt.subspan(reused_tokens));
-    try {
-        prefix_cache.publish_prefill(prompt, [&request](std::size_t position) {
-            return request.copy_kv_block(position, PrefixCache::BLOCK_TOKENS);
-        });
-    } catch (const std::bad_alloc &) {
-        // A successful prefill can still be used if retaining a copy fails.
-        return logits;
-    }
-    return logits;
-}
-
 }  // namespace
 
 void require_decoder_device(model::DeviceSpec device) {
@@ -212,13 +193,16 @@ ModelRunner ModelRunner::for_generation(std::unique_ptr<ExecutionBackend> embedd
     return runner;
 }
 
-std::optional<model::cpu::MemoryBudget> ModelRunner::configure_cpu_memory(const model::cpu::MemoryOptions & options,
-                                                                          std::size_t prefix_bytes,
-                                                                          bool        serving) {
+std::optional<model::cpu::MemoryBudget> ModelRunner::configure_kv_memory(const model::cpu::MemoryOptions & options,
+                                                                         std::size_t                       prefix_bytes,
+                                                                         bool                              serving) {
     auto * cpu = dynamic_cast<model::cpu::DenseDecoderModel *>(decoder_.get());
     if (cpu == nullptr) {
         if (options.utilization_ppm || options.kv_bytes) {
             std::cerr << "CPU memory options ignored for the selected non-CPU decoder\n";
+        }
+        if (decoder_) {
+            working_blocks(std::nullopt, prefix_bytes);
         }
         return std::nullopt;
     }
@@ -226,25 +210,27 @@ std::optional<model::cpu::MemoryBudget> ModelRunner::configure_cpu_memory(const 
     const auto   snapshot = model::cpu::available_memory();
     const auto   costs    = model::cpu::estimate_memory_costs(decoder.config(), prefix_bytes, serving);
     auto         plan     = model::cpu::plan_memory(snapshot, options, costs);
-    working_blocks(plan.max_pages);
+    working_blocks(plan.max_pages, prefix_bytes);
     return plan;
 }
 
-const KVBlockManager & ModelRunner::working_blocks(std::optional<std::size_t> max_pages) const {
+const KVBlockManager & ModelRunner::working_blocks(std::optional<std::size_t> max_pages,
+                                                   std::size_t                prefix_bytes) const {
     const std::lock_guard lock(working_kv_->mutex);
     auto &                manager = working_kv_->manager;
     if (!manager) {
-        manager.emplace(decoder().make_page_store(max_pages));
-    } else if (max_pages) {
-        throw std::logic_error("CPU working KV pool has already been configured");
+        manager.emplace(decoder().make_page_store(max_pages), prefix_bytes);
+    } else if (max_pages || prefix_bytes != 0) {
+        throw std::logic_error("Working KV pool has already been configured");
     }
     return *manager;
 }
 
-std::optional<KVBlockUsage> ModelRunner::cpu_kv_usage() const {
-    if (dynamic_cast<model::cpu::DenseDecoderModel *>(decoder_.get()) == nullptr) {
-        return std::nullopt;
-    }
+bool ModelRunner::uses_cpu_decoder() const noexcept {
+    return dynamic_cast<model::cpu::DenseDecoderModel *>(decoder_.get()) != nullptr;
+}
+
+KVBlockUsage ModelRunner::kv_usage() const {
     const std::lock_guard lock(working_kv_->mutex);
     return working_kv_->manager ? working_kv_->manager->usage() : KVBlockUsage{};
 }
@@ -311,8 +297,7 @@ ModelRunner::Generation ModelRunner::start_generation(std::span<const std::uint3
                                                       std::size_t                    max_new_tokens,
                                                       const SamplingConfig &         sampling,
                                                       const PrefillHandler &         on_prefill) const {
-    PrefixCache disabled(0);
-    auto        generation = try_start_generation(prompt, max_new_tokens, disabled, sampling, on_prefill);
+    auto generation = try_start_generation(prompt, max_new_tokens, sampling, on_prefill);
     if (!generation) {
         throw KVCapacityBusy("Other requests hold the required working KV pages");
     }
@@ -321,7 +306,6 @@ ModelRunner::Generation ModelRunner::start_generation(std::span<const std::uint3
 
 std::optional<ModelRunner::Generation> ModelRunner::try_start_generation(std::span<const std::uint32_t> prompt,
                                                                          std::size_t                    max_new_tokens,
-                                                                         PrefixCache &                  prefix_cache,
                                                                          const SamplingConfig &         sampling,
                                                                          const PrefillHandler & on_prefill) const {
     const auto limits    = generation_limits(prompt.size(), max_new_tokens);
@@ -334,34 +318,23 @@ std::optional<ModelRunner::Generation> ModelRunner::try_start_generation(std::sp
     }
     auto blocks = std::move(std::get<KVBlockManager::Ready>(admission).lease);
 
+    // The decoder request owns the lease for its lifetime. Borrow it through prefill.
+    auto &                     lease = *blocks;
+    std::optional<std::size_t> reused_tokens;
+    if (lease.prefix_enabled()) {
+        reused_tokens = lease.attach_prefix(prompt);
+    }
     TokenSampler sampler(merge_sampling_config(model_sampling_defaults_, sampling), prompt);
     Generation   generation(decoder().bind_request(std::move(blocks)), std::move(sampler), limits, max_new_tokens);
-    auto &       request = generation.request_;
-
-    auto * cache_request =
-        prefix_cache.enabled() ? dynamic_cast<model::CacheableDecoderRequest *>(request.get()) : nullptr;
-    std::optional<std::size_t> reused_tokens;
-    if (cache_request != nullptr) {
-        reused_tokens = 0;
-        try {
-            const auto prefix = prefix_cache.acquire_prefix(prompt, prompt.size() - 1);
-            for (const auto & pinned : prefix.blocks()) {
-                cache_request->restore_kv_block(*pinned.block, PrefixCache::BLOCK_TOKENS);
-            }
-            reused_tokens = prefix.token_count();
-        } catch (const std::bad_alloc &) {
-            // Retry full prefill without relinquishing this request's admission credits.
-            cache_request->discard_restored_prefix();
-            cache_request = nullptr;
-        }
-    }
     if (on_prefill) {
         on_prefill(prompt.size(), reused_tokens);
     }
 
-    generation.prefill_logits_ =
-        cache_request != nullptr ? prefill_with_cache(*cache_request, prompt, reused_tokens.value_or(0), prefix_cache) :
-                                   request->forward(prompt);
+    generation.prefill_logits_ = generation.request_->forward(prompt.subspan(reused_tokens.value_or(0)));
+    if (reused_tokens.has_value()) {
+        // CUDA forward returns only after the stream has completed.
+        lease.publish_prefix(prompt);
+    }
     return generation;
 }
 

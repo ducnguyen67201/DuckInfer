@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <exception>
 #include <initializer_list>
@@ -95,6 +96,60 @@ void test_rows_cross_page_boundary() {
             static_cast<void>(cache.read(1, 2, 1));
         },
         "A request could read a reserved but unwritten row");
+}
+
+void test_shared_prefix_is_read_only() {
+    constexpr std::size_t PAGE_TOKENS = 16;
+    constexpr std::size_t LAYERS      = 2;
+
+    const std::array<std::uint32_t, PAGE_TOKENS + 1> prompt{};
+    const std::vector<float>                         keys(prompt.size(), 1.0F);
+    const std::vector<float>                         values(prompt.size(), 2.0F);
+
+    auto                 store         = std::make_unique<CpuPageStore>(LAYERS, 1, PAGE_TOKENS, 4);
+    const auto           prefix_budget = store->page_bytes();
+    const KVBlockManager manager(std::move(store), prefix_budget);
+    auto                 lease    = manager.require(prompt.size());
+    auto &               producer = *lease;
+    PagedKVCache         first(std::move(lease));
+    first.reserve(prompt.size());
+    first.append(0, 0, keys, values);
+    first.append(1, 0, values, keys);
+    producer.publish_prefix(prompt);
+
+    auto hit = manager.require(prompt.size());
+    expect(hit->attach_prefix(prompt) == PAGE_TOKENS, "The full page was not shared");
+    PagedKVCache second(std::move(hit));
+    second.reserve(prompt.size());
+    expect(first.block_table().front() == second.block_table().front() &&
+               first.block_table().back() != second.block_table().back(),
+           "Only the prefix may share a block handle");
+    for (std::size_t layer = 0; layer < LAYERS; ++layer) {
+        const auto from = first.read(layer, 0, PAGE_TOKENS);
+        const auto to   = second.read(layer, 0, PAGE_TOKENS);
+        expect(to.keys.data() == from.keys.data() && to.values.data() == from.values.data(),
+               "A shared prefix copied CPU key or value rows");
+    }
+    constexpr std::array TAIL_KEYS{ 3.0F };
+    constexpr std::array TAIL_VALUES{ 4.0F };
+    second.append(0, PAGE_TOKENS, TAIL_KEYS, TAIL_VALUES);
+    expect_rows(first.read(0, PAGE_TOKENS, 1), std::span(keys).last(1), std::span(values).last(1),
+                "A reader overwrote the producer's tail");
+    expect_rows(second.read(0, PAGE_TOKENS, 1), TAIL_KEYS, TAIL_VALUES, "A reader lost its private tail");
+
+    for (auto * cache : { &first, &second }) {
+        cache->truncate(0);
+        expect(cache->block_table().size() == 1 && cache->token_count(0) == PAGE_TOKENS &&
+                   cache->token_count(1) == PAGE_TOKENS,
+               "Rollback crossed the immutable prefix");
+        expect_error<std::invalid_argument>(
+            [&] {
+                cache->append(0, 0, TAIL_KEYS, TAIL_VALUES);
+            },
+            "A shared page became writable after rollback");
+    }
+    expect_rows(second.read(0, 0, PAGE_TOKENS), std::span(keys).first(PAGE_TOKENS),
+                std::span(values).first(PAGE_TOKENS), "Rollback changed a shared KV row");
 }
 
 void test_pool_capacity_and_page_reuse() {
@@ -408,6 +463,7 @@ void test_mixed_length_payload_usage() {
 int main() {
     try {
         test_rows_cross_page_boundary();
+        test_shared_prefix_is_read_only();
         test_pool_capacity_and_page_reuse();
         test_admission_credits();
         test_direct_requests_share_admission_limit();

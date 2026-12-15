@@ -1,0 +1,274 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "DuckInfer · Shared KV pages on CPU and CUDA",
+    "quality_profile": "showcase",
+    "locale": "en",
+    "output": "shared-kv-pages-architecture.html",
+    "repository": {
+      "url": "https://github.com/ducnguyen67201/DuckInfer.git",
+      "revision": "466ef8183952fcf8870b8eb71646033b6b180b08"
+    },
+    "legend": {
+      "entries": {
+        "backend": {
+          "label": "Engine state"
+        },
+        "database": {
+          "label": "Page in RAM or VRAM"
+        }
+      }
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "tailA",
+      "type": "database",
+      "label": "Page 2",
+      "sublabel": "A writes tokens 16–29",
+      "tag": "PRIVATE",
+      "explanation": "Only A can append here. The example shows zero-based prompt positions for two requests with 30 tokens each.",
+      "sources": [
+        {
+          "path": "src/model/cpu/paged_kv_cache.cpp",
+          "line": 166,
+          "end_line": 177,
+          "label": "Current CPU write path"
+        }
+      ]
+    },
+    {
+      "id": "a",
+      "type": "backend",
+      "label": "Request A",
+      "sublabel": "Block table [7, 2]",
+      "tag": "FIRST PREFILL",
+      "explanation": "After a successful prefill, A publishes a handle for its completed first page. The linked baseline allocated and copied a separate snapshot. The local implementation stores a handle.",
+      "sources": [
+        {
+          "path": "src/engine/model_runner.cpp",
+          "line": 127,
+          "end_line": 135,
+          "label": "Current publication"
+        },
+        {
+          "path": "src/model/cpu/dense_decoder.cpp",
+          "line": 119,
+          "end_line": 137,
+          "label": "Copy to remove"
+        },
+        {
+          "path": "src/model/cuda/cuda_dense_decoder_model.cpp",
+          "line": 510,
+          "end_line": 527,
+          "label": "Current GPU copy to remove"
+        }
+      ]
+    },
+    {
+      "id": "page",
+      "type": "database",
+      "label": "Page 7",
+      "sublabel": "KV for tokens 0–15",
+      "tag": "READ ONLY",
+      "explanation": "One physical page holds all layers for these positions. Two active requests and one cache entry each hold a reference. Finishing A releases just its own reference. Reuse requires zero remaining references. Each engine uses a single pool for its selected backend. CPU and CUDA never share addresses.",
+      "sources": [
+        {
+          "path": "src/model/cpu/dense_decoder.hpp",
+          "line": 21,
+          "end_line": 21,
+          "label": "Current page size"
+        },
+        {
+          "path": "src/model/cpu/paged_kv_cache.cpp",
+          "line": 104,
+          "end_line": 110,
+          "label": "Release rule to change"
+        },
+        {
+          "path": "src/model/cuda/cuda_paged_kv_cache.hpp",
+          "line": 40,
+          "end_line": 40,
+          "label": "Current CUDA page size"
+        }
+      ]
+    },
+    {
+      "id": "b",
+      "type": "backend",
+      "label": "Request B",
+      "sublabel": "Block table [7, 9]",
+      "tag": "EXACT HIT",
+      "explanation": "A hit requires the same engine, the same parent prefix and the same token IDs. Adopt the page handle, advance every layer’s written count and process the remaining tokens. Keep at least the final prompt token for logits.",
+      "sources": [
+        {
+          "path": "src/engine/model_runner.cpp",
+          "line": 318,
+          "end_line": 326,
+          "label": "Current hit and final token rule"
+        },
+        {
+          "path": "src/model/cpu/dense_decoder.cpp",
+          "line": 153,
+          "end_line": 159,
+          "label": "Restore copy to remove"
+        },
+        {
+          "path": "src/model/cuda/cuda_dense_decoder_model.cpp",
+          "line": 554,
+          "end_line": 562,
+          "label": "Current GPU restore to remove"
+        }
+      ]
+    },
+    {
+      "id": "tailB",
+      "type": "database",
+      "label": "Page 9",
+      "sublabel": "B writes tokens 16–29",
+      "tag": "PRIVATE",
+      "explanation": "The requests can diverge after token 15. Their writable pages are distinct even when some later tokens match.",
+      "sources": [
+        {
+          "path": "src/model/cpu/paged_kv_cache.cpp",
+          "line": 166,
+          "end_line": 177,
+          "label": "Current CPU write path"
+        }
+      ]
+    },
+    {
+      "id": "index",
+      "type": "backend",
+      "label": "PrefixCache",
+      "sublabel": "Exact match and eviction",
+      "tag": "PREFIX INDEX",
+      "explanation": "The manager owns one index. Publish full pages after a successful forward, after synchronization on CUDA. Retain the exact tokens and a handle. A zero budget disables reuse. Evict idle entries under pressure.",
+      "sources": [
+        {
+          "path": "src/engine/kv_cache/kv_cache_manager.cpp",
+          "line": 75,
+          "end_line": 89,
+          "label": "Current exact match"
+        },
+        {
+          "path": "src/engine/kv_cache/kv_cache_manager.cpp",
+          "line": 92,
+          "end_line": 108,
+          "label": "Current snapshot insertion"
+        },
+        {
+          "path": "src/engine/kv_cache/kv_cache_manager.cpp",
+          "line": 153,
+          "end_line": 174,
+          "label": "Current leaf eviction"
+        }
+      ]
+    },
+    {
+      "id": "manager",
+      "type": "backend",
+      "label": "KVBlockManager",
+      "sublabel": "Page references and credits",
+      "tag": "PAGE LIFETIME",
+      "explanation": "The block manager owns the index, validates handles and counts references. Keep the full request reservation. Recycle pages only at the final release. If a CUDA stream cannot drain, quarantine its pages and stop new admissions.",
+      "sources": [
+        {
+          "path": "src/model/cpu/paged_kv_cache.cpp",
+          "line": 129,
+          "end_line": 146,
+          "label": "Current per-request lifetime"
+        },
+        {
+          "path": "src/model/cpu/paged_kv_cache.cpp",
+          "line": 104,
+          "end_line": 110,
+          "label": "Current free list"
+        },
+        {
+          "path": "src/model/cuda/cuda_dense_decoder_model.cpp",
+          "line": 584,
+          "end_line": 598,
+          "label": "Existing CUDA drain and quarantine"
+        }
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "a-tailA",
+      "from": "a",
+      "to": "tailA",
+      "label": "writes",
+      "variant": "default"
+    },
+    {
+      "id": "a-page",
+      "from": "a",
+      "to": "page",
+      "label": "seals on success",
+      "variant": "emphasis"
+    },
+    {
+      "id": "b-page",
+      "from": "b",
+      "to": "page",
+      "label": "reads on hit",
+      "variant": "emphasis"
+    },
+    {
+      "id": "b-tailB",
+      "from": "b",
+      "to": "tailB",
+      "label": "writes",
+      "variant": "default"
+    },
+    {
+      "id": "index-page",
+      "from": "index",
+      "to": "page",
+      "label": "retains handle",
+      "variant": "emphasis"
+    },
+    {
+      "id": "manager-page",
+      "from": "manager",
+      "to": "page",
+      "label": "recycles at zero refs",
+      "variant": "default"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Baseline · Separate snapshots",
+      "items": [
+        "A saves a separate snapshot.",
+        "B copies the snapshot on a hit.",
+        "The original and both copies can coexist."
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Local · One pool per engine",
+      "items": [
+        "A and B read the same full 16-token page.",
+        "Each writes to its own unfinished page.",
+        "The final prompt token runs for logits."
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Lifetime in RAM or VRAM",
+      "items": [
+        "Only idle pages can be reclaimed.",
+        "CUDA drain failure blocks reuse.",
+        "NVIDIA runtime checks are pending."
+      ]
+    }
+  ]
+}

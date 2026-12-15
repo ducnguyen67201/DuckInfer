@@ -1,7 +1,6 @@
 #ifndef DUCKINFER_ENGINE_ENGINE_HPP
 #define DUCKINFER_ENGINE_ENGINE_HPP
 
-#include "kv_cache/prefix_cache.hpp"
 #include "model/cpu/memory_options.hpp"
 #include "model_runner.hpp"
 
@@ -28,7 +27,6 @@ class EngineEndpoint {
 
     void serve(std::string_view    response_text,
                const ModelRunner * model_runner,
-               PrefixCache &       prefix_cache,
                bool                print_submit  = false,
                KVCacheLogging      cache_logging = KVCacheLogging::Off);
 

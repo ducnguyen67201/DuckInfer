@@ -1,7 +1,6 @@
 #include "model/cpu/dense_decoder.hpp"
 
 #include "engine/kv_cache/kv_block_manager.hpp"
-#include "model/cacheable_decoder_request.hpp"
 #include "model/cpu/cpu_ops.hpp"
 #include "model/cpu/dense_layer.hpp"
 #include "model/cpu/normalization.hpp"
@@ -26,18 +25,6 @@ namespace {
 std::size_t kv_row_width(const DenseLayerConfig & config) {
     return (config.hidden_size / config.num_attention_heads) * config.num_key_value_heads;
 }
-
-class CpuKVCacheBlock final : public KVCacheBlock {
-  public:
-    explicit CpuKVCacheBlock(std::vector<float> values) : values_(std::move(values)) {}
-
-    std::size_t size_bytes() const override { return values_.capacity() * sizeof(float); }
-
-    std::span<const float> values() const { return values_; }
-
-  private:
-    std::vector<float> values_;
-};
 
 }  // namespace
 
@@ -84,11 +71,12 @@ struct DenseDecoder::Weights {
     std::vector<DenseLayer> layers_;
 };
 
-class DenseDecoder::Request final : public CacheableDecoderRequest {
+class DenseDecoder::Request final : public DecoderRequest {
   public:
     Request(std::shared_ptr<const Weights> weights, std::unique_ptr<KVBlockLease> blocks) :
         weights_(std::move(weights)),
-        paged_kv_(std::move(blocks)) {}
+        paged_kv_(std::move(blocks)),
+        position_(paged_kv_.shared_tokens()) {}
 
     std::vector<float> forward(std::span<const std::uint32_t> token_ids) override {
         validate_append(token_ids);
@@ -103,63 +91,6 @@ class DenseDecoder::Request final : public CacheableDecoderRequest {
             auto logits = weights_->logits(std::span(hidden).last(weights_->config().layer.hidden_size));
             position_ += token_ids.size();
             return logits;
-        } catch (...) {
-            rollback_kv();
-            throw;
-        }
-    }
-
-    std::unique_ptr<const KVCacheBlock> copy_kv_block(std::size_t start_position,
-                                                      std::size_t token_count) const override {
-        if (token_count == 0 || start_position > position_ || token_count > position_ - start_position) {
-            throw std::invalid_argument("Cannot copy KV outside the computed token range");
-        }
-
-        const auto         row_width     = paged_kv_.row_width();
-        const auto         values_per_kv = matrix_size(token_count, row_width);
-        const auto         layer_size    = matrix_size(2, values_per_kv);
-        const auto         layer_count   = weights_->layers().size();
-        std::vector<float> block_values(matrix_size(layer_count, layer_size));
-        for (std::size_t layer = 0; layer < layer_count; ++layer) {
-            const auto entries = std::span(block_values).subspan(layer * layer_size, layer_size);
-            for (std::size_t copied = 0; copied < token_count;) {
-                const auto position  = start_position + copied;
-                const auto remaining = token_count - copied;
-                const auto rows      = paged_kv_.read(layer, position, remaining);
-                const auto offset    = copied * row_width;
-                std::ranges::copy(rows.keys, entries.subspan(offset).begin());
-                std::ranges::copy(rows.values, entries.subspan(values_per_kv + offset).begin());
-                copied += rows.keys.size() / row_width;
-            }
-        }
-        return std::make_unique<CpuKVCacheBlock>(std::move(block_values));
-    }
-
-    void discard_restored_prefix() noexcept override {
-        paged_kv_.truncate(0);
-        position_ = 0;
-    }
-
-    void restore_kv_block(const KVCacheBlock & block, std::size_t token_count) override {
-        if (token_count == 0 || token_count > weights_->config().layer.max_position_embeddings - position_) {
-            throw std::invalid_argument("Restored KV exceeds the model context limit");
-        }
-
-        const auto   values_per_kv    = matrix_size(token_count, paged_kv_.row_width());
-        const auto   values_per_layer = matrix_size(2, values_per_kv);
-        const auto   layer_count      = weights_->layers().size();
-        const auto * cpu_block        = dynamic_cast<const CpuKVCacheBlock *>(&block);
-        if (cpu_block == nullptr || cpu_block->values().size() != matrix_size(layer_count, values_per_layer)) {
-            throw std::invalid_argument("KV block does not match the decoder layout");
-        }
-
-        try {
-            reserve_kv(token_count);
-            for (std::size_t layer = 0; layer < layer_count; ++layer) {
-                const auto entries = cpu_block->values().subspan(layer * values_per_layer, values_per_layer);
-                paged_kv_.append(layer, position_, entries.first(values_per_kv), entries.last(values_per_kv));
-            }
-            position_ += token_count;
         } catch (...) {
             rollback_kv();
             throw;
@@ -187,7 +118,7 @@ class DenseDecoder::Request final : public CacheableDecoderRequest {
 
     std::shared_ptr<const Weights> weights_;
     PagedKVCache                   paged_kv_;
-    std::size_t                    position_ = 0;
+    std::size_t                    position_;
 };
 
 std::size_t DenseDecoder::context_page_capacity(std::size_t context_tokens) {
@@ -217,7 +148,8 @@ DecoderLimits DenseDecoder::limits() const {
 std::unique_ptr<DecoderRequest> DenseDecoder::bind_request(std::unique_ptr<KVBlockLease> blocks) const {
     const auto * store = blocks ? dynamic_cast<CpuPageStore *>(&blocks->store()) : nullptr;
     if (store == nullptr || store->layer_count() != weights_->layers().size() ||
-        store->row_width() != kv_row_width(config().layer) || store->page_tokens() != WORKING_KV_PAGE_TOKENS) {
+        store->row_width() != kv_row_width(config().layer) || store->page_tokens() != WORKING_KV_PAGE_TOKENS ||
+        blocks->shared_tokens() >= config().layer.max_position_embeddings) {
         throw std::invalid_argument("Incompatible CPU working KV lease");
     }
     return std::make_unique<Request>(weights_, std::move(blocks));

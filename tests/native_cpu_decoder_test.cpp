@@ -3,7 +3,6 @@
 #include "engine/kv_cache/kv_block_manager.hpp"
 #include "engine/kv_cache/prefix_cache.hpp"
 #include "engine/model_runner.hpp"
-#include "model/cacheable_decoder_request.hpp"
 #include "model/checkpoint.hpp"
 #include "model/cpu/dense_decoder.hpp"
 #include "model/decoder_model.hpp"
@@ -245,13 +244,6 @@ void test_prefill_and_decode(Family family) {
     expect(std::abs(requests.start_request()->forward(next_token).at(0)) < 1e-5F,
            "The new request used another request's cache");
     expect_logits(request->forward(next_token), expected);
-
-    using duckinfer::model::CacheableDecoderRequest;
-    const auto   restored         = requests.start_request();
-    const auto & source           = dynamic_cast<const CacheableDecoderRequest &>(*request);
-    auto &       restored_request = dynamic_cast<CacheableDecoderRequest &>(*restored);
-    restored_request.restore_kv_block(*source.copy_kv_block(0, first_token.size()), first_token.size());
-    expect_logits(restored->forward(next_token), expected);
 }
 
 void test_long_context_attention(Family family) {
@@ -505,49 +497,55 @@ void test_paged_batch_capacity_rollback() {
     expect_logits_and_greedy(a->forward(next_a), standalone.start_request()->forward(prompt_a));
 }
 
-void test_paged_prefix_snapshot(Family family) {
-    using duckinfer::model::CacheableDecoderRequest;
-    const auto         decoder_model = make_paging_decoder(family);
-    const TestRequests decoder(decoder_model, 2);
-    const auto         prompt       = paging_prompt(CPU_KV_PAGE_TOKENS + 4, 0);
-    const auto         prefix_count = prompt.size() - 1;
-    const auto         split        = CPU_KV_PAGE_TOKENS - 1;
-    const auto         prefix       = std::span(prompt).first(prefix_count);
-    const auto         suffix       = std::span(prompt).last(1);
+void test_cpu_shared_prefix(Family family) {
+    using duckinfer::model::DecodeBatchRow;
+    constexpr auto                  SHARED_TOKENS = 2 * CPU_KV_PAGE_TOKENS;
+    const auto                      decoder       = make_paging_decoder(family);
+    const TestRequests              standalone(decoder, 3);
+    auto                            store         = decoder.make_page_store(6);
+    const auto                      prefix_budget = 2 * store->page_bytes();
+    const duckinfer::KVBlockManager manager(std::move(store), prefix_budget);
 
-    const auto expected = decoder.start_request()->forward(prompt);
-    auto       source   = decoder.start_request();
-    static_cast<void>(source->forward(prefix));
-    const auto & source_cache = dynamic_cast<const CacheableDecoderRequest &>(*source);
-    const auto   first        = source_cache.copy_kv_block(0, split);
-    const auto   crossing     = source_cache.copy_kv_block(split, prefix_count - split);
-    const auto   whole_prefix = source_cache.copy_kv_block(0, prefix_count);
-    source.reset();
+    auto prompt_a           = paging_prompt(SHARED_TOKENS + 4, 0);
+    auto prompt_b           = prompt_a;
+    prompt_b[SHARED_TOKENS] = (prompt_a[SHARED_TOKENS] + 1) % 3;
+    auto   lease_a          = manager.require(prompt_a.size() + 1);
+    auto & producer         = *lease_a;
+    auto   a                = decoder.bind_request(std::move(lease_a));
+    expect_logits_and_greedy(a->forward(prompt_a), standalone.start_request()->forward(prompt_a));
+    producer.publish_prefix(prompt_a);
 
-    // Reuse both of the source's pages for a different prompt before restoring its snapshots.
-    static_cast<void>(decoder.start_request()->forward(paging_prompt(prompt.size(), 1)));
+    auto       lease_b = manager.require(prompt_b.size() + 2);
+    const auto reused  = lease_b->attach_prefix(prompt_b);
+    expect(reused == SHARED_TOKENS, "CPU prefill did not match both complete pages");
+    auto b = decoder.bind_request(std::move(lease_b));
+    expect_logits_and_greedy(b->forward(std::span(prompt_b).subspan(reused)),
+                             standalone.start_request()->forward(prompt_b));
+    const auto usage = manager.usage();
+    expect(usage.leased_pages == 4 && usage.allocated_pages == 4 && usage.credited_pages == 6,
+           "Two shared pages and two private tails should occupy four pages");
 
-    auto   restored = decoder.start_request();
-    auto & target   = dynamic_cast<CacheableDecoderRequest &>(*restored);
-    target.restore_kv_block(*first, split);
-    target.restore_kv_block(*crossing, prefix_count - split);
-    expect_logits_and_greedy(restored->forward(suffix), expected);
-    restored.reset();
+    const std::array batch{ DecodeBatchRow{ *a, 1 }, DecodeBatchRow{ *b, 2 } };
+    const auto       logits = decoder.forward_decode_batch(batch);
+    const auto       vocab  = decoder.limits().vocabulary_size;
+    prompt_a.push_back(batch[0].previous_token);
+    prompt_b.push_back(batch[1].previous_token);
+    expect_logits_and_greedy(std::span(logits).first(vocab), standalone.start_request()->forward(prompt_a));
+    expect_logits_and_greedy(std::span(logits).last(vocab), standalone.start_request()->forward(prompt_b));
 
-    auto   restored_whole = decoder.start_request();
-    auto & whole_target   = dynamic_cast<CacheableDecoderRequest &>(*restored_whole);
-    whole_target.restore_kv_block(*whole_prefix, prefix_count);
-    expect_logits_and_greedy(restored_whole->forward(suffix), expected);
-    restored_whole.reset();
+    // Cancelling the producer must leave the other request's prefix and tail usable.
+    a.reset();
+    prompt_b.push_back(0);
+    expect_logits_and_greedy(b->forward(std::span(prompt_b).last(1)), standalone.start_request()->forward(prompt_b));
+    b.reset();
 
-    // If restoring a later prefix block fails, retry full prefill under the same admission.
-    auto   retry   = decoder.start_request_with_capacity(prompt.size());
-    auto & partial = dynamic_cast<CacheableDecoderRequest &>(*retry);
-    partial.restore_kv_block(*first, split);
-    partial.discard_restored_prefix();
-    const auto usage = decoder.blocks.usage();
-    expect(usage.credited_pages == 2 && usage.leased_pages == 0, "Prefix retry lost credits or retained pages");
-    expect_logits_and_greedy(retry->forward(prompt), expected);
+    // A prompt ending at a page boundary must recompute the final page for its logits.
+    const auto exact   = std::span(prompt_a).first(SHARED_TOKENS);
+    auto       lease   = manager.require(exact.size());
+    const auto matched = lease->attach_prefix(exact);
+    expect(matched == CPU_KV_PAGE_TOKENS, "An exact hit skipped the last prompt token");
+    expect_logits_and_greedy(decoder.bind_request(std::move(lease))->forward(exact.subspan(matched)),
+                             standalone.start_request()->forward(exact));
 }
 
 #ifdef DUCKINFER_HAS_CUDA
@@ -633,28 +631,54 @@ void test_cuda_page_admission_and_retirement(const TestRequests<duckinfer::model
                        "CUDA request B changed after A retired and C reused its pages");
 }
 
-void test_cuda_page_snapshot(const TestRequests<duckinfer::model::cuda::CudaDenseDecoderModel> & cuda,
-                             const TestRequests<duckinfer::model::DecoderModel> &                cpu) {
-    using duckinfer::model::CacheableDecoderRequest;
-    const auto prompt_count = 2 * CUDA_KV_PAGE_TOKENS + 2;
-    const auto prefix_count = prompt_count - 1;
-    const auto split        = CUDA_KV_PAGE_TOKENS - 1;
-    const auto prompt       = paging_prompt(prompt_count, 2);
-    auto       source       = cuda.start_request_with_capacity(prefix_count);
-    static_cast<void>(source->forward(std::span(prompt).first(prefix_count)));
-    const auto & source_cache = dynamic_cast<const CacheableDecoderRequest &>(*source);
-    const auto   first        = source_cache.copy_kv_block(0, split);
-    const auto   crossing     = source_cache.copy_kv_block(split, prefix_count - split);
-    source.reset();
+void test_cuda_shared_prefix(const duckinfer::model::cuda::CudaDenseDecoderModel & cuda,
+                             const TestRequests<duckinfer::model::DecoderModel> &  cpu) {
+    constexpr auto            PREFIX = 2 * CUDA_KV_PAGE_TOKENS;
+    auto                      store  = cuda.make_page_store();
+    const auto                budget = 2 * store->page_bytes();
+    duckinfer::KVBlockManager manager(std::move(store), budget);
 
-    // Force a different request to overwrite all three pages leased by the source.
-    static_cast<void>(cuda.start_request_with_capacity(prefix_count)->forward(paging_prompt(prefix_count, 5)));
-    const auto restored = cuda.start_request_with_capacity(prompt_count);
-    auto &     target   = dynamic_cast<CacheableDecoderRequest &>(*restored);
-    target.restore_kv_block(*first, split);
-    target.restore_kv_block(*crossing, prefix_count - split);
-    expect_cuda_logits(restored->forward(std::span(prompt).last(1)), cpu.start_request()->forward(prompt),
-                       "CUDA prefix restore across page boundaries differs from CPU");
+    const auto prompt_a = paging_prompt(PREFIX + 1, 2);
+    auto       lease_a  = manager.require(prompt_a.size());
+    auto &     blocks_a = *lease_a;
+    auto       a        = cuda.bind_request(std::move(lease_a));
+    expect_cuda_logits(a->forward(prompt_a), cpu.start_request()->forward(prompt_a), "CUDA cold prefill differs");
+    blocks_a.publish_prefix(prompt_a);
+
+    auto prompt_b       = prompt_a;
+    prompt_b.back()     = (prompt_a.back() + 1) % 3;
+    auto       lease_b  = manager.require(prompt_b.size() + CUDA_KV_PAGE_TOKENS);
+    auto &     blocks_b = *lease_b;
+    const auto reused   = blocks_b.attach_prefix(prompt_b);
+    expect(reused == PREFIX, "CUDA did not attach both complete pages");
+    auto b = cuda.bind_request(std::move(lease_b));
+    expect_cuda_logits(b->forward(std::span(prompt_b).subspan(reused)), cpu.start_request()->forward(prompt_b),
+                       "CUDA shared prefill differs from CPU");
+    expect(blocks_a.block_table().size() == 3 && blocks_b.block_table().size() == 3 &&
+               blocks_a.block_table()[0] == blocks_b.block_table()[0] &&
+               blocks_a.block_table()[1] == blocks_b.block_table()[1] &&
+               blocks_a.block_table()[2] != blocks_b.block_table()[2] && manager.usage().leased_pages == 4,
+           "CUDA requests must share only the two full pages");
+
+    // Retire the publisher, reuse its private page, then cross the reader's next page boundary.
+    a.reset();
+    static_cast<void>(cuda.bind_request(manager.require(1))->forward(std::span(prompt_a).last(1)));
+    const auto more = paging_prompt(CUDA_KV_PAGE_TOKENS, 4);
+    prompt_b.insert(prompt_b.end(), more.begin(), more.end());
+    expect_cuda_logits(b->forward(more), cpu.start_request()->forward(prompt_b),
+                       "CUDA reader changed after publisher retirement and table growth");
+    b.reset();
+    const auto idle = manager.usage();
+    expect(idle.leased_pages == 0 && idle.credited_pages == 0 && idle.cached_only_pages == 2,
+           "CUDA reader retirement must release only its tail and credits");
+
+    const auto aligned = std::span(prompt_a).first(PREFIX);
+    auto       lease_c = manager.require(aligned.size());
+    const auto hit     = lease_c->attach_prefix(aligned);
+    expect(hit == CUDA_KV_PAGE_TOKENS, "CUDA should leave the final prompt token for logits");
+    auto c = cuda.bind_request(std::move(lease_c));
+    expect_cuda_logits(c->forward(aligned.subspan(hit)), cpu.start_request()->forward(aligned),
+                       "CUDA cached-only page changed after the last reader retired");
 }
 
 void test_cuda_paging(Family family, int device) {
@@ -683,11 +707,11 @@ void test_cuda_paging(Family family, int device) {
             {
                 const model::cuda::CudaDenseDecoderModel cuda(dense, bound, device, BOUNDARY_BUDGET_BYTES);
                 test_cuda_page_boundaries(TestRequests(cuda), cpu);
+                test_cuda_shared_prefix(cuda, cpu);
             }
             const model::cuda::CudaDenseDecoderModel cuda(dense, bound, device, PRESSURE_BUDGET_BYTES);
             const TestRequests                       cuda_requests(cuda);
             test_cuda_page_admission_and_retirement(cuda_requests, cpu);
-            test_cuda_page_snapshot(cuda_requests, cpu);
         },
         checkpoint.family_config());
 }
@@ -697,36 +721,38 @@ void test_cuda_paging(Family family, int device) {
 void test_generation_lease_lifetime(Family family) {
     const duckinfer::test::TemporaryDirectory directory;
     write_checkpoint(directory.path(), family, { .context_length = 64 });
-    const duckinfer::ModelRunner     runner(duckinfer::model::Checkpoint(directory.path()),
+    duckinfer::ModelRunner           runner(duckinfer::model::Checkpoint(directory.path()),
                                             { .kind = duckinfer::model::DeviceKind::Cpu });
     // Token 1 makes both synthetic decoders emit EOS immediately.
     const std::vector<std::uint32_t> prompt(17, 1);
-    const auto run = [&](duckinfer::PrefixCache & cache, std::optional<std::size_t> expected_hit) {
+    const auto                       run = [&](std::optional<std::size_t> expected_hit) {
         bool       prefilled    = false;
         const auto check_prefix = [&](std::size_t tokens, std::optional<std::size_t> reused) {
             prefilled        = true;
-            const auto usage = runner.cpu_kv_usage();
+            const auto usage = runner.kv_usage();
             expect(tokens == 17 && reused == expected_hit, "Unexpected prefix reuse");
             const auto restored_pages = expected_hit.value_or(0) / duckinfer::PrefixCache::BLOCK_TOKENS;
-            expect(usage && usage->credited_pages == 3 && usage->leased_pages == restored_pages,
-                   "Prefill must hold the whole budget and bind only the restored prefix");
+            expect(usage.credited_pages == 3 && usage.leased_pages == restored_pages,
+                                         "Prefill must hold the whole budget and bind only the restored prefix");
         };
-        auto generation = runner.try_start_generation(prompt, 17, cache, { .temperature = 0.0 }, check_prefix);
+        auto generation = runner.try_start_generation(prompt, 17, { .temperature = 0.0 }, check_prefix);
         expect(prefilled && generation && generation->advance().reached_eos, "Expected early EOS");
         generation.reset();
-        const auto usage = runner.cpu_kv_usage();
-        expect(usage && usage->credited_pages == 0 && usage->leased_pages == 0 && usage->allocated_pages == 2,
-               "Early EOS left working KV occupied or allocated the unused output page");
+        const auto usage = runner.kv_usage();
+        expect(usage.credited_pages == 0 && usage.leased_pages == 0 && usage.allocated_pages == 2,
+                                     "Early EOS left working KV occupied or allocated the unused output page");
     };
 
-    duckinfer::PrefixCache disabled(0);
-    run(disabled, std::nullopt);
-    expect(disabled.memory_usage().resident_blocks == 0, "Disabled cache retained a prefix");
+    run(std::nullopt);
+    expect(runner.kv_usage().prefix_pages == 0, "Disabled cache retained a prefix");
 
-    duckinfer::PrefixCache prefix(4096);
-    run(prefix, 0);
-    run(prefix, 16);
-    expect(prefix.memory_usage().resident_blocks == 1, "Retirement discarded the independent prefix");
+    runner = duckinfer::ModelRunner(duckinfer::model::Checkpoint(directory.path()),
+                                    { .kind = duckinfer::model::DeviceKind::Cpu });
+    runner.configure_kv_memory({ .kv_bytes = 4096 }, 4096, true);
+    run(0);
+    run(16);
+    const auto usage = runner.kv_usage();
+    expect(usage.prefix_pages == 1 && usage.cached_only_pages == 1, "Retirement discarded the retained prefix");
 }
 
 void test_decode_batch_sampling_failure() {
@@ -959,8 +985,8 @@ int main(int argc, char ** argv) {
         test_cpu_page_admission_and_cancellation(Family::Qwen2);
         test_cpu_page_admission_and_cancellation(Family::Llama);
         test_paged_batch_capacity_rollback();
-        test_paged_prefix_snapshot(Family::Qwen2);
-        test_paged_prefix_snapshot(Family::Llama);
+        test_cpu_shared_prefix(Family::Qwen2);
+        test_cpu_shared_prefix(Family::Llama);
         test_generation_lease_lifetime(Family::Qwen2);
         test_generation_lease_lifetime(Family::Llama);
         test_decode_batch_sampling_failure();

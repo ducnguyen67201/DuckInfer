@@ -43,12 +43,6 @@ class CudaPageStore final : public KVPageStore {
     std::unique_ptr<Impl> impl_;
 };
 
-struct CudaKVRows {
-    float *     keys;
-    float *     values;
-    std::size_t token_count;
-};
-
 // A CUDA request uses one cache and one stream at a time. A successful drain must precede rollback and destruction.
 class CudaPagedKVCache {
   public:
@@ -62,15 +56,14 @@ class CudaPagedKVCache {
 
     // Reserve before submitting stream work. The decoder has selected the store's device.
     void reserve(std::size_t total_tokens);
-    // Uploads the new entries on the request stream. The cache retains their host storage until the caller drains it.
+    // The first upload includes attached prefix pages. Keep the host table alive until the stream drains.
     void upload(cudaStream_t stream);
 
     float * const * device_page_bases() const noexcept;
 
     bool healthy() const noexcept { return store_.healthy(); }
 
-    // Borrow one page's reserved rows for a device-to-device copy. The caller checks the committed range for reads.
-    CudaKVRows rows(std::size_t layer, std::size_t start, std::size_t max_tokens = CudaPageStore::PAGE_TOKENS) const;
+    std::size_t shared_tokens() const noexcept { return blocks_->shared_tokens(); }
 
     void rollback(std::size_t committed_tokens) noexcept;
     // If stream completion is uncertain, none of its storage is safe to lease to a new request.
@@ -80,7 +73,6 @@ class CudaPagedKVCache {
     std::unique_ptr<KVBlockLease>      blocks_;
     CudaPageStore &                    store_;
     std::unique_ptr<CudaKVDeviceTable> table_;
-    std::size_t                        reserved_tokens_ = 0;
 };
 
 }  // namespace duckinfer::model::cuda

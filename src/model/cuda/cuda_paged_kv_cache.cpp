@@ -244,7 +244,6 @@ CudaPagedKVCache::~CudaPagedKVCache() = default;
 
 void CudaPagedKVCache::reserve(std::size_t total_tokens) {
     blocks_->reserve(total_tokens);
-    reserved_tokens_ = std::max(reserved_tokens_, total_tokens);
 }
 
 void CudaPagedKVCache::upload(cudaStream_t stream) {
@@ -258,29 +257,11 @@ float * const * CudaPagedKVCache::device_page_bases() const noexcept {
     return table_ ? table_->bases() : nullptr;
 }
 
-CudaKVRows CudaPagedKVCache::rows(std::size_t layer, std::size_t start, std::size_t max_tokens) const {
-    constexpr auto PAGE_TOKENS = CudaPageStore::PAGE_TOKENS;
-    const auto &   layout      = *store_.impl_;
-    const auto     blocks      = blocks_->block_table();
-    const auto     index       = start / PAGE_TOKENS;
-    if (layer >= layout.layer_count || start >= reserved_tokens_ || index >= blocks.size()) {
-        throw std::out_of_range("CUDA working KV copy is outside the reserved rows");
-    }
-
-    const auto   slot        = start % PAGE_TOKENS;
-    const auto   side_width  = PAGE_TOKENS * layout.row_width;
-    const auto   layer_start = (layer * 2 * side_width) + slot * layout.row_width;
-    auto * const keys        = store_.page_base(blocks[index]) + layer_start;
-    const auto   count       = std::min({ max_tokens, reserved_tokens_ - start, PAGE_TOKENS - slot });
-    return { keys, keys + side_width, count };
-}
-
 void CudaPagedKVCache::rollback(std::size_t committed_tokens) noexcept {
     if (!table_) {
         return;
     }
     blocks_->truncate(committed_tokens);
-    reserved_tokens_       = std::min(reserved_tokens_, committed_tokens);
     table_->uploaded_pages = std::min(table_->uploaded_pages, blocks_->block_table().size());
 }
 

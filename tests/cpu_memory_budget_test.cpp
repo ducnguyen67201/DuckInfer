@@ -48,7 +48,7 @@ template <typename Error, typename Operation> void expect_error(Operation operat
 
 void test_issue_examples() {
     const MemorySnapshot host{ 10 * GIB, true, "host" };
-    MemoryCosts          costs{ 384 * KIB, 32'768, 64 * MIB, 1'984 * MIB };
+    MemoryCosts          costs{ 384 * KIB, 32'768, 0, 2 * GIB };
     const auto           defaults = plan_memory(host, {}, costs);
     expect(defaults.complete && defaults.available_bytes == 10 * GIB && defaults.inference_bytes == 8 * GIB &&
                defaults.binding == "memory",
@@ -71,8 +71,33 @@ void test_scratch_can_bind_before_manual_limit() {
            "A larger manual limit would still leave insufficient runtime space");
 }
 
+void test_shared_prefix_budget() {
+    constexpr std::size_t PAGE_BYTES  = 384 * KIB;
+    constexpr std::size_t ENTRY_BYTES = 256;
+    constexpr std::size_t THREE_PAGES = 3 * PAGE_BYTES;
+    const MemoryOptions   options{ 1'000'000, std::nullopt };
+    MemoryCosts           costs{ PAGE_BYTES, 10, PAGE_BYTES - 1, 0 };
+
+    const auto too_small = plan_memory({ THREE_PAGES, true, "host" }, options, costs);
+    expect(too_small.max_pages == 3 && too_small.runtime_bytes == 0,
+           "A prefix cap smaller than a page needs no index entries");
+
+    costs.prefix_cap_bytes = 2 * PAGE_BYTES;
+    const auto exact       = THREE_PAGES + (2 * ENTRY_BYTES);
+    const auto cached      = plan_memory({ exact, true, "host" }, options, costs);
+    expect(cached.max_pages == 3 && cached.runtime_bytes == 2 * ENTRY_BYTES,
+           "Shared prefix pages only add the index for retainable pages");
+    expect(plan_memory({ exact - 1, true, "host" }, options, costs).max_pages == 2,
+           "An index entry cannot exceed the inference budget");
+
+    costs.prefix_cap_bytes = MAX_BYTES;
+    const auto manual      = plan_memory({ 10 * MIB, true, "host" }, { 1'000'000, THREE_PAGES }, costs);
+    expect(manual.max_pages == 3 && manual.runtime_bytes == 3 * ENTRY_BYTES && manual.binding == "manual",
+           "The pool size bounds index growth even with a large prefix cap");
+}
+
 void test_missing_and_low_memory() {
-    const MemoryCosts    costs{ 64, 12, 32, 16 };
+    const MemoryCosts    costs{ 64, 12, 0, 48 };
     const MemoryOptions  manual{ 1'000'000, 128 };
     const MemorySnapshot missing{ std::nullopt, false, "unknown" };
     expect_error<std::runtime_error>(
@@ -113,8 +138,8 @@ void test_estimator() {
     expect(served.fixed_runtime > direct.fixed_runtime &&
                served.batch_rows == duckinfer::protocol::MAX_ACTIVE_GENERATIONS && direct.batch_rows == 1,
            "Serving must include the gateway and batch state");
-    expect(cached.prefix_growth == 64 * MIB && cached.fixed_runtime >= served.fixed_runtime + served.page_bytes,
-           "Reserve retained snapshots and the in-flight block copy separately");
+    expect(cached.prefix_cap_bytes == 64 * MIB && cached.fixed_runtime == served.fixed_runtime,
+           "Prefix sharing must not reserve a separate copy buffer");
     config.num_hidden_layers = MAX_BYTES;
     expect_error<std::overflow_error>(
         [&] {
@@ -136,7 +161,8 @@ std::size_t exhaustive_limit(const MemoryCosts & costs, std::size_t budget) {
         const auto rows    = std::max(costs.batch_rows, std::min(16 * pages, costs.max_prompt_rows));
         const auto scratch = rows * costs.scratch_per_row;
         const auto storage = pages * (costs.page_bytes + costs.metadata_per_page);
-        if (costs.fixed_runtime + costs.prefix_growth + scratch + storage <= budget) {
+        const auto index   = std::min(pages, costs.prefix_cap_bytes / costs.page_bytes) * 256;
+        if (costs.fixed_runtime + scratch + storage + index <= budget) {
             expected = pages;
         }
     }
@@ -149,14 +175,20 @@ void test_capacity_search() {
            "Scaling a large reading overflowed");
     // Cross both the point where prompt scratch stops growing and the context limit.
     constexpr std::array PROFILES{
-        MemoryCosts{ 8, 15, 1, 3, 1, 2, 45, 5 },
-        MemoryCosts{ 9, 7, 2, 7, 3, 1, 3, 5 },
+        MemoryCosts{ 8, 15, 0, 3, 1, 2, 45, 5 },
+        MemoryCosts{ 9, 7, 20, 7, 3, 1, 3, 5 },
     };
     for (const auto & costs : PROFILES) {
-        for (std::size_t available = 64; available <= 320; ++available) {
+        for (std::size_t available = 64; available <= 800; ++available) {
             const auto expected = exhaustive_limit(costs, available * 4 / 5);
-            expect(plan_memory({ available, true, "host" }, {}, costs).max_pages == expected,
-                   "Page search disagrees with exhaustive capacity check");
+            const auto plan     = [&] {
+                return plan_memory({ available, true, "host" }, {}, costs);
+            };
+            if (expected == 0) {
+                expect_error<std::runtime_error>(plan, "one CPU working KV page");
+            } else {
+                expect(plan().max_pages == expected, "Page search disagrees with exhaustive capacity check");
+            }
         }
     }
 }
@@ -167,6 +199,7 @@ int main() {
     try {
         test_issue_examples();
         test_scratch_can_bind_before_manual_limit();
+        test_shared_prefix_budget();
         test_missing_and_low_memory();
         test_estimator();
         test_capacity_search();

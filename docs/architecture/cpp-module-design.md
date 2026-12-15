@@ -54,7 +54,7 @@ The first two diagrams preserve the original #9 proposal. The class diagram show
 
 The five slots start as `Unused`. A chat enters `Waiting` on submission and stays there if KV credits are busy. After the first token it enters `Running` if more tokens are needed. A one-token response can go directly from `Waiting` to `Finished`. Either queue can lose a chat to cancellation or failure. A slot is immediately reusable after `Finished`, `Cancelled`, or `Failed` and keeps that outcome until reuse.
 
-`Scheduler::next()` returns a turn. The engine reads `turn.slot_ids()` to find the requests to run. On CPU, the scheduler alternates one whole prompt with all ready decode rows when both are available. Prefill samples the first output token. Each later turn consumes the last sampled token for each selected row. CUDA selects one chat per turn in arrival and rotation order. If the oldest prompt must wait for page credits, running chats advance and the prompt keeps its place. Completion or cancellation releases the slot and private working KV. The separate [prefix cache](#kv-prefix-cache) can retain prompt blocks.
+`Scheduler::next()` returns a turn. The engine reads `turn.slot_ids()` to find the requests to run. On CPU, the scheduler alternates one whole prompt with all ready decode rows when both are available. Prefill samples the first output token. Each later turn consumes the last sampled token for each selected row. CUDA selects one chat per turn in arrival and rotation order. If the oldest prompt must wait for page credits, running chats advance and the prompt keeps its place. Completion or cancellation releases the slot and the request’s page references. The [prefix cache](#kv-prefix-cache) can retain completed prompt pages.
 
 `ModelRunner` submits the rows to the shared Qwen2 and Llama CPU decoder. The projection and feed-forward operations work on the batch's activation matrix and use matrix multiplication via Accelerate or OpenBLAS when available. Within each layer, the CPU visits the rows in sequence for position encoding and attention. A can attend to 100 previous KV positions while B attends to three, and each row appends to its own working KV state. The forward returns a separate logits row for each sampler. If sampling fails for one row, that request ends and the other rows can continue. The CLI uses the same generation state to run one request to completion. [`@/src/engine/model_runner.cpp`](/src/engine/model_runner.cpp) · [`@/src/model/cpu/dense_decoder.cpp`](/src/model/cpu/dense_decoder.cpp) · [`@/src/model/cpu/cpu_ops.cpp`](/src/model/cpu/cpu_ops.cpp)
 
@@ -68,21 +68,27 @@ Local verification on macOS arm64 with Accelerate covered native CPU fixtures fo
 
 | Outcome | What happens to the chat |
 | --- | --- |
-| `Ready` | The decoder takes the exclusive lease and begins prefill. Physical pages bind as the request writes KV. |
+| `Ready` | The decoder takes its lease with any matching pages attached. New pages bind as the request writes KV. |
 | `Wait` | The scheduler keeps the prompt queued without consuming credits. Running chats can advance. |
 | `Reject` | The request exceeds the entire pool. HTTP chat returns 400. |
 
 A 30-token prompt with a 10-token output allowance reserves three 16-token pages. Prefill uses two. Position 32 binds the third, and position 34 uses slot 2 in that page. Each handle contains an ID, a generation that changes on reuse, and a manager epoch. The CPU and CUDA stores resolve handles to local addresses.
 
-A failed allocation rolls back new bindings. A failed prefix restore due to memory pressure can retry full prefill under the same reservation. Retirement, cancellation and errors release the lease once execution is safe. The [manager tests](/tests/kv_block_manager_test.cpp) exercise contention, rollback and reuse. Phase 3 will introduce `StepPlan` and `StepResult`.
+If a new page allocation fails, the manager can retry once with an idle cached page. A failed reservation rolls back new bindings. Retirement, cancellation and errors release the lease once execution is safe. The [manager tests](/tests/kv_block_manager_test.cpp) exercise contention, rollback and reuse. Phase 3 will introduce `StepPlan` and `StepResult`.
 
 ### KV prefix cache
 
-On December 6, 2026, Duc agreed in the Codex discussion on one prefix cache manager per serving engine for its selected model and device. The engine owns one `PrefixCache` for the serving loop and passes it by reference. A zero budget skips lookup and publication and reports `hit_pct=n/a`. CPU and CUDA share matching, accounting, and eviction. The manager controls snapshot retention, and each decoder defines its snapshot layout and allocates storage on its selected device.
+**December 15, 2026 · Local change for [#88](https://github.com/ducnguyen67201/DuckInfer/issues/88).** Duc approved sharing complete prompt pages on CPU and CUDA in the Codex review. The earlier design copied each retained block into a snapshot and copied it back on a hit. Each engine now has one pool on its selected device. Its `KVBlockManager` owns the [exact prefix index](/src/engine/kv_cache/prefix_cache.hpp) and serializes page retention, attachment and eviction.
 
-`ModelRunner` looks up the longest exact prefix of complete 16-token blocks. Each backend copies matching keys and values into its request's private working pages. CUDA copies within the selected GPU, splitting a range at page boundaries. The restore finishes before the decoder advances its position, and the lease keeps the snapshot alive until the copy completes. Prefill runs on the remaining suffix, including at least the final prompt token for its logits, and the sampler receives the full prompt. [Snapshot interface](/src/model/cacheable_decoder_request.hpp) · [CUDA implementation](/src/model/cuda/cuda_dense_decoder_model.cpp)
+![Two requests in one engine share read-only page 7 and write to private pages 2 and 9. The manager recycles a page after the last reference is released.](/docs/architecture/shared-kv-pages-architecture.svg)
 
-After prefill succeeds, the engine retains immutable prompt blocks for later requests. `PrefixCache` indexes each block by its parent and exact token IDs and checks the generation of each block ID when resolving a slot. The payload budget covers retained snapshots in the selected backend’s memory. The CPU chat fixture passed on macOS arm64. The same fixture can exercise CUDA on a Linux host with an NVIDIA GPU. [Prefix cache](/src/engine/kv_cache/prefix_cache.hpp) · [Cache settings and logs](/README.md#kv-prefix-cache) · [CUDA fixture](/docs/build.md#verify-cuda-prefix-reuse) · [Logging issue #74](https://github.com/ducnguyen67201/DuckInfer/issues/74)
+[Editable sharing diagram](/docs/architecture/shared-kv-pages-architecture.json) · [Cache settings and logs](/README.md#kv-prefix-cache) · [Prefix tests](/tests/prefix_cache_test.cpp)
+
+1. **Attach.** After reserving the full request budget, [ModelRunner](/src/engine/model_runner.cpp) attaches pages matching the parent prefix and all 16 token IDs. It leaves at least the last prompt token for logits. Both readers keep full admission credits even when they share physical pages.
+2. **Publish.** After a successful prefill, the lease indexes complete pages and makes them read-only. Each request appends to its own tail. CUDA waits for its stream before publishing. A zero retention budget skips both lookup and publication.
+3. **Retire.** Each reader releases its references when execution is safe. If the pool needs a page or the retention cap is full, the manager evicts the least recently used idle leaf. An active request or a retained child protects the page. Rebinding changes the page generation.
+
+CPU fixtures passed on macOS arm64. CUDA host simulations passed. [NVIDIA runtime checks](/docs/build.md#verify-cuda-prefix-reuse) remain pending.
 
 ### CPU working KV pages
 
@@ -98,11 +104,11 @@ The mixed-length allocator fixture counts KV payload bytes. Live bytes cover wri
 | 3, 17 after two requests retire | 1,280 | 3,072 | 7,168 |
 | 3, 17, 49 after a new request reuses the pages | 4,416 | 7,168 | 7,168 |
 
-The Qwen2 and Llama fixtures compare logits across page boundaries with a scalar FP64 reference. Standalone requests verify batched decode, reservation failure and retry, retirement and page reuse, and prefix copies that cross a page boundary. The CPU HTTP fixture checks exact-prefix hits. An HTTP run with the pinned Qwen2.5-0.5B-Instruct checkpoint on macOS arm64 verified batched overlap and that the surviving stream matched standalone generation when the other stream was cancelled. [Native decoder fixture](/tests/native_cpu_decoder_test.cpp) · [Reproduce the HTTP check](/CONTRIBUTING.md#verify-cpu-decode-batching)
+The Qwen2 and Llama fixtures compare logits across page boundaries with a scalar FP64 reference. Standalone requests verify batched decode, reservation failure and retry, retirement and page reuse, and shared-page reads with divergent tails. The CPU HTTP fixture checks exact-prefix hits. An HTTP run with the pinned Qwen2.5-0.5B-Instruct checkpoint on macOS arm64 verified batched overlap and that the surviving stream matched standalone generation when the other stream was cancelled. [Native decoder fixture](/tests/native_cpu_decoder_test.cpp) · [Reproduce the HTTP check](/CONTRIBUTING.md#verify-cpu-decode-batching)
 
 #### CPU memory budget
 
-Duc approved the startup budget, launch options and request admission rules for Qwen2 and Llama in the December 14, 2026 Codex review of [#93](https://github.com/ducnguyen67201/DuckInfer/issues/93). The CPU implementation covers `serve` and `generate-tokens`, including automatic CPU selection. The [approved diagram](/docs/architecture/cpu-memory-budget-architecture.svg) and [editable source](/docs/architecture/cpu-memory-budget-architecture.json) reference the code at design time.
+Duc approved the startup budget, launch options and request admission rules for Qwen2 and Llama in the December 14, 2026 Codex review of [#93](https://github.com/ducnguyen67201/DuckInfer/issues/93). The CPU implementation covers `serve` and `generate-tokens`, including automatic CPU selection. The [approved diagram](/docs/architecture/cpu-memory-budget-architecture.svg) and [editable source](/docs/architecture/cpu-memory-budget-architecture.json) reference the code at design time. The December 15 change replaces the separate prefix payload allowance with index metadata.
 
 ![CPU startup example. Of 10 GiB available after loading weights, 80% gives 8 GiB. After 2 GiB for buffers and prefix growth, 6 GiB fits 16,384 pages of 384 KiB each.](/docs/architecture/cpu-memory-budget-architecture.svg)
 
@@ -114,7 +120,7 @@ Sizing by context length alone can exceed available RAM. To avoid querying the O
 | macOS | Free pages plus estimated reclaimable file-backed pages, subject to the resident limit. Apple silicon shares memory with the GPU. |
 | Windows | Available physical and virtual memory, commit limits and the current job’s limits |
 
-The [planner](/src/model/cpu/memory_budget.cpp) takes 80% of the smallest available memory estimate. Override the fraction with `--memory-utilization` (0 < value ≤ 1, up to six decimal places). After allowing for runtime buffers and [prefix cache](#kv-prefix-cache) growth, the planner rounds down to whole pages. The model context across all [request slots](/src/protocol/messages.hpp) sets an upper bound. Use `--cpu-kv-cache-mib` (positive integer) to lower it further.
+The [planner](/src/model/cpu/memory_budget.cpp) takes 80% of the smallest available memory estimate. Override the fraction with `--memory-utilization` (0 < value ≤ 1, up to six decimal places). After allowing for runtime buffers and [prefix index](#kv-prefix-cache) metadata, the planner rounds down to whole pages. The model context across all [request slots](/src/protocol/messages.hpp) sets an upper bound. Use `--cpu-kv-cache-mib` (positive integer) to lower it further.
 
 The startup log reports `max_pages` and the limiting factor (`binding=memory`, `manual` or `context`). Incomplete readings require a manual cap. Known limits still apply. Startup fails if the budget cannot fit one page.
 
@@ -128,7 +134,7 @@ On December 12, 2026, Duc approved the private CUDA paging proposal in the Codex
 
 With [engine-owned admission](#working-kv-admission), `CudaPageStore` resolves each handle to a VRAM address. The request uploads these addresses to its device table. Pages span 16 tokens across all layers and live in slabs allocated on demand. In each layer, cuBLAS projects new K/V rows into scratch. CUDA applies RoPE at the original positions and scatters rows into their slots. The existing 16-key attention tile resolves one page base and clips reads to the causal limit. Appending pages keeps the addresses of earlier K/V stable and avoids copying the computed context during growth. [CUDA pool](/src/model/cuda/cuda_paged_kv_cache.cpp) · [CUDA kernels](/src/model/cuda/cuda_ops.cu)
 
-One request stream orders the table upload, K/V writes, attention, and logits transfer. Completion, cancellation, and recoverable failure return capacity only after the relevant GPU work completes. If a stream cannot be drained, the store quarantines its device table and the manager stops admitting work or reusing those pages. Prefix snapshots keep their own storage. Sharing complete immutable prefix pages and preserving private writable tails is a later slice. [Engine scheduling](/src/engine/engine.cpp) · [CUDA budget and verification](/docs/build.md#verify-cuda-kv-paging)
+One request stream orders the table upload, K/V writes, attention, and logits transfer. Completion, cancellation, and recoverable failure return capacity only after the relevant GPU work completes. If a stream cannot be drained, the store quarantines its device table and the manager stops admitting work or reusing those pages. On a hit the device table points directly to [shared prefix pages](#kv-prefix-cache). Only the suffix receives new writes. [Engine scheduling](/src/engine/engine.cpp) · [CUDA budget and verification](/docs/build.md#verify-cuda-kv-paging)
 
 **Verification** · The earlier Qwen2 and Llama paging implementation passed on a Tesla T4. Phase 2 passed host compilation and simulated CUDA calls on macOS arm64. NVIDIA execution and numerical parity remain pending for this change. The engine interleaves CUDA requests one step at a time. Batched CUDA decode remains separate work. [Verification scope and commands](/docs/build.md#verify-cuda-kv-paging)
 

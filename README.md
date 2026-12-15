@@ -116,16 +116,16 @@ Add `temperature`, `top_k`, `min_p`, `top_p`, `repetition_penalty`, or `seed` to
 
 #### KV prefix cache
 
-Each `serve` engine retains up to 64 MiB of prompt KV data by default. CPU snapshots live in RAM, and CUDA snapshots live on the selected GPU. Use `DUCKINFER_KV_PREFIX_CACHE_MIB` to set a nonnegative integer budget in MiB. Set it to `0` to disable cross-request reuse. [Cache design](/docs/architecture/cpp-module-design.md#kv-prefix-cache)
+Each `serve` engine can retain up to 64 MiB of full prompt pages inside its KV pool by default. Requests with matching prefixes read those same pages in RAM or on the selected GPU. Use `DUCKINFER_KV_PREFIX_CACHE_MIB` to set a nonnegative integer budget in MiB. Set it to `0` to disable cross-request reuse. [Cache design](/docs/architecture/cpp-module-design.md#kv-prefix-cache)
 
 Each successful chat reports how much of its tokenized prompt came from the prefix cache. Reusing 16 of 17 tokens gives `hit_pct=94.1`. With reuse disabled, the log shows `hit_pct=n/a`.
 
 #### Working KV cache
 
-Qwen2 and Llama store each request’s keys and values in private 16-token pages. The [engine](/docs/architecture/cpp-module-design.md#working-kv-admission) reserves capacity before prefill. Pages are allocated on demand and reused after completion or cancellation.
+Qwen2 and Llama share complete 16-token prompt pages and keep writable pages private. The [engine](/docs/architecture/cpp-module-design.md#working-kv-admission) reserves capacity before prefill. Pages are allocated on demand and reused after completion or cancellation.
 
 - **CPU** · `serve` and `generate-tokens` budget 80% of available RAM once after loading weights. Use `--memory-utilization 0.60` for 60% or `--cpu-kv-cache-mib 512` to cap working KV at 512 MiB. [How DuckInfer sets the page limit](/docs/architecture/cpp-module-design.md#cpu-memory-budget)
-- **CUDA** · The GPU has a separate VRAM budget. The original paging path passed on a Tesla T4. The new block manager still needs NVIDIA verification. [CUDA settings and checks](/docs/build.md#verify-cuda-kv-paging)
+- **CUDA** · The GPU has a separate VRAM budget. The original paging path passed on a Tesla T4. The new block manager and page sharing still need NVIDIA verification. [CUDA settings and checks](/docs/build.md#verify-cuda-kv-paging)
 
 #### Memory logs
 
@@ -140,9 +140,10 @@ Terminals show total **Engine RAM** in cyan, **Working KV** in green and **Prefi
 | `engine_rss` | Resident RAM of the engine process, excluding the gateway. Cache memory overlaps this figure. |
 | `available` / `inference_budget` | RAM available after loading weights and the portion budgeted for further allocations. Both are startup estimates. |
 | `working_kv` | Allocated page memory / pool limit. Returned pages stay allocated for reuse. |
-| `working_in_use` / `pages` | Bytes and pages held by all active chats. The bar shows the share of the working KV pool in use. A newly admitted chat has yet to take pages. |
+| `working_in_use` / `pages` | Unique bytes and pages held by active chats. The bar shows the share of the working KV pool in use. A newly admitted chat has yet to take pages. |
 | `reserved_pages` | Total page credits held for prompts and possible output, including pages already in use. |
-| `prefix_kv` | Retained prompt data and its separate budget, or `disabled`. |
+| `prefix_kv` | Indexed bytes / retention cap, or `disabled`. The pool already includes these bytes. Active chats can use them too. |
+| `prefix_idle` | Indexed pages currently held only by the cache, in bytes. The pool can reclaim them under pressure. |
 
 ### Inspect a checkpoint
 

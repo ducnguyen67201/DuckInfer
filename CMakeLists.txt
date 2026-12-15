@@ -41,7 +41,10 @@ target_include_directories(duckinfer_checkpoint PUBLIC src model-catalog)
 target_link_libraries(duckinfer_checkpoint PUBLIC nlohmann_json::nlohmann_json PRIVATE duckinfer_storage)
 target_compile_features(duckinfer_checkpoint PUBLIC cxx_std_20)
 
-add_library(duckinfer_kv_blocks STATIC src/engine/kv_cache/kv_block_manager.cpp)
+add_library(duckinfer_kv_blocks STATIC
+    src/engine/kv_cache/kv_block_manager.cpp
+    src/engine/kv_cache/prefix_cache.cpp
+)
 target_include_directories(duckinfer_kv_blocks PUBLIC src)
 target_compile_features(duckinfer_kv_blocks PUBLIC cxx_std_20)
 target_link_libraries(duckinfer_kv_blocks PRIVATE Threads::Threads)
@@ -103,10 +106,6 @@ if(DUCKINFER_ENABLE_CUDA)
     target_link_libraries(duckinfer_decoder_backends INTERFACE duckinfer_cuda_decoder)
     target_compile_definitions(duckinfer_decoder_backends INTERFACE DUCKINFER_HAS_CUDA)
 endif()
-
-add_library(duckinfer_prefix_cache STATIC src/engine/kv_cache/prefix_cache.cpp)
-target_include_directories(duckinfer_prefix_cache PUBLIC src)
-target_compile_features(duckinfer_prefix_cache PUBLIC cxx_std_20)
 
 add_library(duckinfer_sampling STATIC
     src/sampling/sampling_json.cpp
@@ -215,7 +214,6 @@ target_link_libraries(duckinfer PRIVATE
     cppzmq
     duckinfer_https
     duckinfer_decoder_backends
-    duckinfer_prefix_cache
     duckinfer_terminal_color
     duckinfer_tokenizer
     nlohmann_json::nlohmann_json
@@ -267,7 +265,7 @@ if(BUILD_TESTING)
         tests/native_cpu_decoder_test.cpp
         src/engine/model_runner.cpp
     )
-    target_link_libraries(duckinfer_native_cpu_decoder_test PRIVATE duckinfer_decoder_backends duckinfer_prefix_cache)
+    target_link_libraries(duckinfer_native_cpu_decoder_test PRIVATE duckinfer_decoder_backends)
     add_test(NAME native_cpu_decoder COMMAND duckinfer_native_cpu_decoder_test)
     set_tests_properties(native_cpu_decoder PROPERTIES LABELS integration)
     add_test(NAME decoder_construction COMMAND duckinfer_native_cpu_decoder_test --test-construction)
@@ -288,7 +286,7 @@ if(BUILD_TESTING)
     set_tests_properties(kv_block_manager PROPERTIES LABELS unit)
 
     add_executable(duckinfer_prefix_cache_test tests/prefix_cache_test.cpp)
-    target_link_libraries(duckinfer_prefix_cache_test PRIVATE duckinfer_prefix_cache)
+    target_link_libraries(duckinfer_prefix_cache_test PRIVATE duckinfer_kv_blocks)
     add_test(NAME prefix_cache COMMAND duckinfer_prefix_cache_test)
     set_tests_properties(prefix_cache PROPERTIES LABELS unit)
 
@@ -378,7 +376,6 @@ if(BUILD_TESTING)
     )
     target_link_libraries(duckinfer_gateway_generation_ipc_test PRIVATE
         duckinfer_cpu_decoder
-        duckinfer_prefix_cache
         duckinfer_terminal_color
         nlohmann_json::nlohmann_json
         Threads::Threads

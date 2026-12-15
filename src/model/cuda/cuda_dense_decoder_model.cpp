@@ -1,7 +1,6 @@
 #include "model/cuda/cuda_dense_decoder_model.hpp"
 
 #include "engine/kv_cache/kv_block_manager.hpp"
-#include "model/cacheable_decoder_request.hpp"
 #include "model/cpu/cpu_ops.hpp"
 #include "model/cuda/cuda_ops.hpp"
 #include "model/cuda/cuda_paged_kv_cache.hpp"
@@ -15,7 +14,6 @@
 #include <driver_types.h>
 
 #include <algorithm>
-#include <atomic>
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
@@ -132,8 +130,6 @@ template <typename T> class DeviceBuffer {
     T * data() { return data_.get(); }
 
     const T * data() const { return data_.get(); }
-
-    void abandon() noexcept { static_cast<void>(data_.release()); }
 
   private:
     DeviceOwner<T *, cudaFree> data_;
@@ -260,55 +256,6 @@ std::size_t kv_page_capacity(const DenseDecoderConfig & config, std::optional<st
     return std::min(budget_bytes / page_bytes, cpu::matrix_size(protocol::MAX_ACTIVE_GENERATIONS, pages_per_request));
 }
 
-struct CudaKVLayout {
-    int         device;
-    std::size_t layer_count;
-    std::size_t start_position;
-    std::size_t token_count;
-    std::size_t kv_width;
-
-    friend bool operator==(const CudaKVLayout &, const CudaKVLayout &) = default;
-};
-
-class CudaKVCacheBlock final : public KVCacheBlock {
-  public:
-    explicit CudaKVCacheBlock(CudaKVLayout layout) :
-        layout_(layout),
-        values_per_side_(cpu::matrix_size(layout.token_count, layout.kv_width)),
-        elements_(cpu::matrix_size(layout.layer_count, cpu::matrix_size(2, values_per_side_))) {
-        values_.reserve(elements_);
-    }
-
-    ~CudaKVCacheBlock() override {
-        if (quarantined_.load(std::memory_order_relaxed)) {
-            values_.abandon();
-        }
-    }
-
-    std::size_t size_bytes() const override { return DeviceBuffer<float>::bytes(elements_); }
-
-    const CudaKVLayout & layout() const { return layout_; }
-
-    float * keys(std::size_t layer) { return values_.data() + layer_offset(layer); }
-
-    const float * keys(std::size_t layer) const { return values_.data() + layer_offset(layer); }
-
-    float * values(std::size_t layer) { return keys(layer) + values_per_side_; }
-
-    const float * values(std::size_t layer) const { return keys(layer) + values_per_side_; }
-
-    void quarantine() const noexcept { quarantined_.store(true, std::memory_order_relaxed); }
-
-  private:
-    std::size_t layer_offset(std::size_t layer) const { return layer * 2 * values_per_side_; }
-
-    CudaKVLayout             layout_;
-    std::size_t              values_per_side_;
-    std::size_t              elements_;
-    DeviceBuffer<float>      values_;
-    mutable std::atomic_bool quarantined_ = false;
-};
-
 struct LayerOperations {
     const Execution &        execution;
     const DenseLayerConfig & config;
@@ -428,19 +375,21 @@ struct CudaDenseDecoderModel::Weights {
     std::vector<LayerWeights> layers;
 };
 
-class CudaDenseDecoderModel::Request final : public CacheableDecoderRequest {
+class CudaDenseDecoderModel::Request final : public DecoderRequest {
   public:
     Request(std::shared_ptr<const Weights> weights, std::unique_ptr<KVBlockLease> blocks) :
         weights_(std::move(weights)),
         cache_(std::move(blocks), weights_->device, weights_->layers.size(), kv_row_width(weights_->config.layer)),
-        execution_(weights_->device) {}
+        execution_(weights_->device),
+        position_(cache_.shared_tokens()) {}
 
     std::vector<float> forward(std::span<const std::uint32_t> token_ids) override {
         const auto & config       = weights_->config;
         const auto & layer_config = config.layer;
         const auto   rows         = token_ids.size();
         const auto   width        = layer_config.hidden_size;
-        if (token_ids.empty() || rows > layer_config.max_position_embeddings - position_) {
+        if (token_ids.empty() || position_ >= layer_config.max_position_embeddings ||
+            rows > layer_config.max_position_embeddings - position_) {
             throw std::invalid_argument("Decoder request must append a nonempty sequence within the context length");
         }
         if (std::ranges::any_of(token_ids, [&config](std::uint32_t id) {
@@ -449,7 +398,12 @@ class CudaDenseDecoderModel::Request final : public CacheableDecoderRequest {
             throw std::out_of_range("Decoder request token ID is outside the model vocabulary");
         }
 
-        require_healthy();
+        if (!cache_.healthy()) {
+            throw std::runtime_error("CUDA working KV pool is unavailable after a stream failure");
+        }
+        if (position_ < cache_.shared_tokens()) {
+            throw std::logic_error("CUDA scatter cannot overwrite a shared KV page");
+        }
         const DeviceScope select(weights_->device);
         const auto        stream          = execution_.stream();
         const auto        hidden_elements = cpu::matrix_size(rows, width);
@@ -489,8 +443,11 @@ class CudaDenseDecoderModel::Request final : public CacheableDecoderRequest {
                        "Read CUDA logits");
             check_cuda(cudaStreamSynchronize(stream), "Finish CUDA forward pass");
         } catch (...) {
-            if (!fail_step()) {
-                // Completion is uncertain. The failed decoder must not release memory a copy could still reference.
+            if (cudaStreamSynchronize(stream) == cudaSuccess) {
+                cache_.rollback(position_);
+            } else {
+                // The stream may still read the prefix, the device table and the host transfers.
+                cache_.poison();
                 static_cast<void>(transfers_.release());
             }
             throw;
@@ -499,128 +456,11 @@ class CudaDenseDecoderModel::Request final : public CacheableDecoderRequest {
         return std::move(transfers_->logits);
     }
 
-    std::unique_ptr<const KVCacheBlock> copy_kv_block(std::size_t start_position,
-                                                      std::size_t token_count) const override {
-        if (token_count == 0 || start_position > position_ || token_count > position_ - start_position) {
-            throw std::invalid_argument("Cannot copy KV outside the computed token range");
-        }
-
-        require_healthy();
-        const DeviceScope  select(weights_->device);
-        const CudaKVLayout layout{
-            .device         = weights_->device,
-            .layer_count    = weights_->layers.size(),
-            .start_position = start_position,
-            .token_count    = token_count,
-            .kv_width       = kv_row_width(weights_->config.layer),
-        };
-        auto block = std::make_unique<CudaKVCacheBlock>(layout);
-        try {
-            for_prefix_rows(start_position, token_count, [&](auto layer, auto offset, auto rows) {
-                copy_prefix_rows(block->keys(layer) + offset, block->values(layer) + offset, rows.keys, rows.values,
-                                 rows.token_count * layout.kv_width);
-            });
-            check_cuda(cudaStreamSynchronize(execution_.stream()), "Finish copying CUDA prefix block");
-        } catch (...) {
-            if (!drain_failed_step()) {
-                block->quarantine();
-            }
-            throw;
-        }
-        return block;
-    }
-
-    void discard_restored_prefix() noexcept override {
-        cache_.rollback(0);
-        position_ = 0;
-    }
-
-    void restore_kv_block(const KVCacheBlock & block, std::size_t token_count) override {
-        const auto context_length = weights_->config.layer.max_position_embeddings;
-        if (token_count == 0 || token_count > context_length - position_) {
-            throw std::invalid_argument("Restored KV exceeds the model context limit");
-        }
-        const auto *       snapshot = dynamic_cast<const CudaKVCacheBlock *>(&block);
-        const CudaKVLayout layout{
-            .device         = weights_->device,
-            .layer_count    = weights_->layers.size(),
-            .start_position = position_,
-            .token_count    = token_count,
-            .kv_width       = kv_row_width(weights_->config.layer),
-        };
-        if (snapshot == nullptr || snapshot->layout() != layout) {
-            throw std::invalid_argument("KV block does not match the CUDA device or decoder layout");
-        }
-
-        require_healthy();
-        const DeviceScope select(weights_->device);
-        try {
-            cache_.reserve(position_ + token_count);
-            for_prefix_rows(position_, token_count, [&](auto layer, auto offset, auto rows) {
-                copy_prefix_rows(rows.keys, rows.values, snapshot->keys(layer) + offset,
-                                 snapshot->values(layer) + offset, rows.token_count * layout.kv_width);
-            });
-            check_cuda(cudaStreamSynchronize(execution_.stream()), "Finish restoring CUDA prefix block");
-        } catch (...) {
-            if (!fail_step()) {
-                snapshot->quarantine();
-            }
-            throw;
-        }
-        position_ += token_count;
-    }
-
   private:
     struct ForwardTransfers {
         std::vector<std::uint32_t> ids;
         std::vector<float>         logits;
     };
-
-    void require_healthy() const {
-        if (!cache_.healthy()) {
-            throw std::runtime_error("CUDA working KV pool is unavailable after a stream failure");
-        }
-    }
-
-    bool drain_failed_step() const noexcept {
-        if (cudaStreamSynchronize(execution_.stream()) == cudaSuccess) {
-            return true;
-        }
-        cache_.poison();
-        return false;
-    }
-
-    bool fail_step() noexcept {
-        if (!drain_failed_step()) {
-            return false;
-        }
-        cache_.rollback(position_);
-        return true;
-    }
-
-    template <typename Copy> void for_prefix_rows(std::size_t start, std::size_t token_count, Copy copy) const {
-        const auto width = kv_row_width(weights_->config.layer);
-        for (std::size_t layer = 0; layer < weights_->layers.size(); ++layer) {
-            for (std::size_t copied = 0; copied < token_count;) {
-                const auto rows = cache_.rows(layer, start + copied, token_count - copied);
-                copy(layer, copied * width, rows);
-                copied += rows.token_count;
-            }
-        }
-    }
-
-    void copy_prefix_rows(float *       dest_keys,
-                          float *       dest_values,
-                          const float * src_keys,
-                          const float * src_values,
-                          std::size_t   elements) const {
-        const auto bytes  = DeviceBuffer<float>::bytes(elements);
-        const auto stream = execution_.stream();
-        check_cuda(cudaMemcpyAsync(dest_keys, src_keys, bytes, cudaMemcpyDeviceToDevice, stream),
-                   "Copy CUDA prefix keys");
-        check_cuda(cudaMemcpyAsync(dest_values, src_values, bytes, cudaMemcpyDeviceToDevice, stream),
-                   "Copy CUDA prefix values");
-    }
 
     float * forward_layer(float * input, std::size_t layer, std::size_t rows) {
         const LayerOperations operations{
@@ -643,7 +483,7 @@ class CudaDenseDecoderModel::Request final : public CacheableDecoderRequest {
     }
 
     std::shared_ptr<const Weights>    weights_;
-    mutable CudaPagedKVCache          cache_;
+    CudaPagedKVCache                  cache_;
     Execution                         execution_;
     DeviceBuffer<std::uint32_t>       ids_;
     DeviceBuffer<float>               hidden_;
@@ -656,7 +496,7 @@ class CudaDenseDecoderModel::Request final : public CacheableDecoderRequest {
     DeviceBuffer<float>               up_;
     DeviceBuffer<float>               logits_;
     std::unique_ptr<ForwardTransfers> transfers_ = std::make_unique<ForwardTransfers>();
-    std::size_t                       position_  = 0;
+    std::size_t                       position_;
 };
 
 CudaDenseDecoderModel::CudaDenseDecoderModel(const DenseDecoderConfig & config,

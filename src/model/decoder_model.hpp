@@ -36,7 +36,7 @@ class DecoderModel {
     virtual ~DecoderModel() = default;
 
     virtual DecoderLimits                limits() const                                                             = 0;
-    // The engine owns the store and passes a private lease to each request.
+    // The engine owns the store. Each request keeps its lease alive through prefill and decode.
     virtual std::unique_ptr<KVPageStore> make_page_store(std::optional<std::size_t> max_pages = std::nullopt) const = 0;
     virtual std::unique_ptr<DecoderRequest> bind_request(std::unique_ptr<KVBlockLease> blocks) const                = 0;
 

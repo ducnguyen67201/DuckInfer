@@ -3,6 +3,7 @@
 #include <array>
 #include <barrier>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <exception>
 #include <future>
@@ -10,6 +11,7 @@
 #include <memory>
 #include <new>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -98,6 +100,33 @@ void test_competing_admissions() {
            "Cancellation before prefill did not restore the full budget");
 }
 
+void test_reader_attaches_during_producer_retirement() {
+    const KVBlockManager                    manager(std::make_unique<FakePageStore>(), 1024);
+    constexpr std::array<std::uint32_t, 17> PROMPT{};
+    auto                                    producer = manager.require(16);
+    producer->reserve(16);
+    producer->publish_prefix(std::span(PROMPT).first(16));
+    const auto   block  = producer->block_table().front();
+    auto         reader = manager.require(PROMPT.size());
+    std::barrier start(2);
+    auto         attach = std::async(std::launch::async, [&] {
+        start.arrive_and_wait();
+        return reader->attach_prefix(PROMPT);
+    });
+    start.arrive_and_wait();
+    producer.reset();
+    expect(attach.get() == 16 && reader->block_table().front() == block,
+           "A concurrent retirement invalidated a cached handle");
+    reader->reserve(PROMPT.size());
+    const auto live = manager.usage();
+    expect(live.credited_pages == 2 && live.leased_pages == 2 && live.cached_only_pages == 0,
+           "Producer retirement changed the reader's page counts");
+    reader.reset();
+    const auto idle = manager.usage();
+    expect(idle.credited_pages == 0 && idle.leased_pages == 0 && idle.cached_only_pages == 1,
+           "Last reader failed to return a shared page to the idle cache");
+}
+
 void test_boundaries_and_handle_identity() {
     const KVBlockManager manager(std::make_unique<FakePageStore>());
     const auto           lease = manager.require(33);
@@ -183,6 +212,7 @@ void test_failed_drain_quarantines_pages() {
 int main() {
     try {
         test_competing_admissions();
+        test_reader_attaches_during_producer_retirement();
         test_boundaries_and_handle_identity();
         test_bind_failure(true);
         test_bind_failure(false);

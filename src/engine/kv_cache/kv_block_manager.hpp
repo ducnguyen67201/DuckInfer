@@ -24,8 +24,12 @@ struct KVBlockUsage {
     std::size_t page_bytes;
     std::size_t max_pages;
     std::size_t allocated_pages;
+    // A physical page can be active and indexed. Count it only once in the store.
     std::size_t leased_pages;
     std::size_t credited_pages;
+    std::size_t prefix_pages;
+    std::size_t cached_only_pages;
+    std::size_t prefix_budget_bytes;
 };
 
 // Device addresses stay in the backend. The manager serializes binding, release and accounting.
@@ -74,6 +78,12 @@ class KVBlockLease {
     KVPageStore &                  store() const noexcept;
     // Reacquire the view after reserve or truncate.
     std::span<const KVBlockHandle> block_table() const noexcept;
+    // Before binding a decoder, attach full matches and leave one token for logits.
+    std::size_t                    attach_prefix(std::span<const std::uint32_t> prompt);
+    // Publish only after all layers have completed the prompt, including any GPU work.
+    void                           publish_prefix(std::span<const std::uint32_t> prompt);
+    std::size_t                    shared_tokens() const noexcept;
+    bool                           prefix_enabled() const noexcept;
     void                           reserve(std::size_t total_tokens);
     void                           truncate(std::size_t committed_tokens) noexcept;
     // A failed device drain makes reuse unsafe for the rest of this manager's lifetime.
@@ -101,7 +111,7 @@ class KVBlockManager {
 
     using Admission = std::variant<Ready, Wait, Reject>;
 
-    explicit KVBlockManager(std::unique_ptr<KVPageStore> store);
+    explicit KVBlockManager(std::unique_ptr<KVPageStore> store, std::size_t prefix_bytes = 0);
 
     // Ready holds the entire prompt and output budget. Wait and Reject consume no credits.
     [[nodiscard]] Admission       reserve(std::size_t token_capacity) const;

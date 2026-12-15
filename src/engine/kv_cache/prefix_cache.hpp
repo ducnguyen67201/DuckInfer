@@ -1,106 +1,59 @@
 #ifndef DUCKINFER_ENGINE_KV_CACHE_PREFIX_CACHE_HPP
 #define DUCKINFER_ENGINE_KV_CACHE_PREFIX_CACHE_HPP
 
-#include "model/cacheable_decoder_request.hpp"
+#include "engine/kv_cache/kv_block_manager.hpp"
 
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <memory>
 #include <optional>
 #include <span>
 #include <unordered_map>
-#include <vector>
 
 namespace duckinfer {
 
-// Owns retained KV for one prepared decoder in the serial engine. Request
-// working memory is outside this budget.
+// An exact index within one KVBlockManager. Its caller holds the manager lock.
+// Only the page store owns KV bytes. Each entry retains one complete page.
 class PrefixCache {
   public:
     static constexpr std::size_t BLOCK_TOKENS = 16;
-    using CopyBlock                           = std::function<std::unique_ptr<const model::KVCacheBlock>(std::size_t)>;
+    using Tokens                              = std::span<const std::uint32_t, BLOCK_TOKENS>;
 
-    struct MemoryUsage {
-        std::size_t resident_blocks;
-        std::size_t resident_bytes;
-        std::size_t budget_bytes;
+    struct Entry {
+        KVBlockHandle block;
+        std::size_t   children = 0;
+        std::uint64_t last_use = 0;
     };
 
-    struct BlockHandle {
-        std::size_t   block_id;
-        std::uint64_t generation;
-
-        friend bool operator==(const BlockHandle &, const BlockHandle &) = default;
-    };
-
-    struct PinnedBlock {
-        BlockHandle                                handle;
-        std::shared_ptr<const model::KVCacheBlock> block;
-    };
-
-    class PrefixLease {
-      public:
-        PrefixLease()                                    = default;
-        PrefixLease(PrefixLease &&) noexcept             = default;
-        PrefixLease & operator=(PrefixLease &&) noexcept = default;
-        PrefixLease(const PrefixLease &)                 = delete;
-        PrefixLease & operator=(const PrefixLease &)     = delete;
-
-        std::size_t                  token_count() const;
-        std::span<const PinnedBlock> blocks() const;
-
-      private:
-        friend class PrefixCache;
-        std::vector<PinnedBlock> blocks_;
-    };
-
-    explicit PrefixCache(std::size_t max_resident_bytes);
+    PrefixCache()                                = default;
     PrefixCache(const PrefixCache &)             = delete;
     PrefixCache & operator=(const PrefixCache &) = delete;
 
-    bool enabled() const noexcept { return max_resident_bytes_ != 0; }
+    std::size_t size() const noexcept { return index_.size(); }
 
-    PrefixLease acquire_prefix(std::span<const std::uint32_t> prompt, std::size_t max_reuse_tokens);
-    // After successful prefill, copy missing complete blocks at their start positions.
-    void        publish_prefill(std::span<const std::uint32_t> prompt, const CopyBlock & copy_block);
-
-    MemoryUsage memory_usage() const;
+    Entry *                      find(Entry * parent, Tokens tokens);
+    Entry *                      insert(Entry * parent, Tokens tokens, KVBlockHandle block);
+    std::optional<KVBlockHandle> evict_leaf(const std::function<bool(KVBlockHandle)> & idle);
 
   private:
-    struct PrefixKey {
-        std::optional<BlockHandle>              parent;
+    // Map entries have stable addresses across rehashes. Only leaves can be
+    // removed, so a parent lives at least as long as every key referring to it.
+    struct Key {
+        Entry *                                 parent;
         std::array<std::uint32_t, BLOCK_TOKENS> tokens;
 
-        friend bool operator==(const PrefixKey &, const PrefixKey &) = default;
+        friend bool operator==(const Key &, const Key &) = default;
     };
 
-    struct PrefixHash {
-        std::size_t operator()(const PrefixKey & key) const noexcept;
+    struct Hash {
+        std::size_t operator()(const Key & key) const noexcept;
     };
 
-    struct Slot {
-        std::uint64_t                              generation = 0;
-        PrefixKey                                  key{};
-        std::shared_ptr<const model::KVCacheBlock> block;
-        std::size_t                                bytes    = 0;
-        std::size_t                                children = 0;
-        std::uint64_t                              last_use = 0;
-    };
+    static Key make_key(Entry * parent, Tokens tokens);
 
-    static PrefixKey           make_key(std::optional<BlockHandle> parent, std::span<const std::uint32_t> tokens);
-    Slot *                     resolve(BlockHandle handle);
-    std::optional<PinnedBlock> find(const PrefixKey & key);
-    std::optional<PinnedBlock> insert(const PrefixKey & key, std::unique_ptr<const model::KVCacheBlock> block);
-    bool                       evict_leaf();
-    std::size_t                vacant_slot();
-
-    std::size_t                                            max_resident_bytes_;
-    std::size_t                                            resident_bytes_ = 0;
-    std::uint64_t                                          use_clock_      = 0;
-    std::vector<Slot>                                      slots_;
-    std::unordered_map<PrefixKey, BlockHandle, PrefixHash> prefix_index_;
+    std::uint64_t                        use_clock_ = 0;
+    std::unordered_map<Key, Entry, Hash> index_;
 };
 
 }  // namespace duckinfer

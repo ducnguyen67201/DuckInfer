@@ -25,8 +25,6 @@
 
 namespace duckinfer {
 
-class PrefixCache;
-
 void              require_cpu_support(const model::FamilyConfig & config);
 void              require_decoder_device(model::DeviceSpec device);
 model::DeviceSpec resolve_decoder_device(const model::FamilyConfig & config, model::DeviceSpec requested);
@@ -78,13 +76,14 @@ class ModelRunner {
                                       model::DeviceSpec                 device = {});
 
     // Called once by launch paths after the temporary checkpoint has been released.
-    std::optional<model::cpu::MemoryBudget> configure_cpu_memory(const model::cpu::MemoryOptions & options,
-                                                                 std::size_t                       prefix_bytes,
-                                                                 bool                              serving);
-    std::optional<KVBlockUsage>             cpu_kv_usage() const;
+    std::optional<model::cpu::MemoryBudget> configure_kv_memory(const model::cpu::MemoryOptions & options,
+                                                                std::size_t                       prefix_bytes,
+                                                                bool                              serving);
+    KVBlockUsage                            kv_usage() const;
+    bool                                    uses_cpu_decoder() const noexcept;
 
     std::unique_ptr<model::DecoderRequest> start_request() const;
-    // Standalone generation skips prefix reuse. The runner must outlive the generation.
+    // The runner must outlive the generation.
     Generation                             start_generation(std::span<const std::uint32_t> prompt,
                                                             std::size_t                    max_new_tokens,
                                                             const SamplingConfig &         sampling   = {},
@@ -100,11 +99,9 @@ class ModelRunner {
                                                     const PrefillHandler &         on_prefill = {}) const;
     bool                                   is_eos_token(std::uint32_t token_id) const;
 
-    // Borrow the engine's cache during prefill only. An empty result leaves a waiting
-    // request untouched. Impossible budgets are invalid arguments.
+    // A busy pool leaves the request waiting. Impossible budgets are invalid arguments.
     std::optional<Generation> try_start_generation(std::span<const std::uint32_t> prompt,
                                                    std::size_t                    max_new_tokens,
-                                                   PrefixCache &                  prefix_cache,
                                                    const SamplingConfig &         sampling   = {},
                                                    const PrefillHandler &         on_prefill = {}) const;
 
@@ -119,7 +116,8 @@ class ModelRunner {
         std::optional<KVBlockManager> manager;
     };
 
-    const KVBlockManager &      working_blocks(std::optional<std::size_t> max_pages = std::nullopt) const;
+    const KVBlockManager &      working_blocks(std::optional<std::size_t> max_pages    = std::nullopt,
+                                               std::size_t                prefix_bytes = 0) const;
     const model::DecoderModel & decoder() const;
     model::DecoderLimits        generation_limits(std::size_t prompt_tokens, std::size_t max_new_tokens) const;
 

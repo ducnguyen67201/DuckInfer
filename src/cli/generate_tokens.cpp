@@ -5,6 +5,7 @@
 #include "engine/model_runner.hpp"
 #include "model/cpu/memory_options.hpp"
 #include "model/device.hpp"
+#include "model/family_config.hpp"
 #include "sampling/sampling_config.hpp"
 
 #include <algorithm>
@@ -183,7 +184,7 @@ bool generate_tokens(std::span<const char * const> arguments, std::ostream & out
     auto        checkpoint = load_generation_checkpoint(std::filesystem::path{ arguments[0] }, check_config);
     ModelRunner runner(*checkpoint, selected_device);
     checkpoint.reset();
-    if (const auto plan = runner.configure_cpu_memory(options.memory, 0, false)) {
+    if (const auto plan = runner.configure_kv_memory(options.memory, 0, false)) {
         std::cerr << plan->diagnostics << '\n';
     }
     const auto result = nlohmann::json::object({

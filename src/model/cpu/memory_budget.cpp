@@ -49,16 +49,23 @@ std::size_t fraction(std::size_t available, std::uint32_t ppm) {
     return ((available / SCALE) * ppm) + static_cast<std::size_t>(remainder);
 }
 
+std::size_t prefix_index_bytes(const MemoryCosts & costs, std::size_t pages) {
+    constexpr std::size_t ENTRY_BYTES = 256;
+    const auto            entries     = std::min(pages, costs.prefix_cap_bytes / costs.page_bytes);
+    return product(entries, ENTRY_BYTES);
+}
+
 std::size_t runtime_bytes(const MemoryCosts & costs, std::size_t pages) {
     // A smaller pool also bounds the largest prompt that could be admitted.
-    const auto prompt  = pages > costs.max_prompt_rows / PAGE_TOKENS ? costs.max_prompt_rows : pages * PAGE_TOKENS;
-    const auto scratch = product(std::max(prompt, costs.batch_rows), costs.scratch_per_row);
-    return sum(costs.fixed_runtime, sum(scratch, product(pages, costs.metadata_per_page)));
+    const auto prompt   = pages > costs.max_prompt_rows / PAGE_TOKENS ? costs.max_prompt_rows : pages * PAGE_TOKENS;
+    const auto scratch  = product(std::max(prompt, costs.batch_rows), costs.scratch_per_row);
+    const auto metadata = sum(product(pages, costs.metadata_per_page), prefix_index_bytes(costs, pages));
+    return sum(costs.fixed_runtime, sum(scratch, metadata));
 }
 
 }  // namespace
 
-MemoryCosts estimate_memory_costs(const DenseDecoderConfig & config, std::size_t prefix_growth, bool serving) {
+MemoryCosts estimate_memory_costs(const DenseDecoderConfig & config, std::size_t prefix_bytes, bool serving) {
     const auto & layer = config.layer;
     if (layer.num_attention_heads == 0 || layer.num_key_value_heads == 0 || config.num_hidden_layers == 0 ||
         layer.hidden_size == 0 || layer.hidden_size % layer.num_attention_heads != 0 ||
@@ -85,17 +92,15 @@ MemoryCosts estimate_memory_costs(const DenseDecoderConfig & config, std::size_t
     if (serving) {
         fixed = sum(fixed, sum(32 * MIB, product(config.vocab_size, 256)));
     }
-    if (prefix_growth > 0) {
-        // One snapshot exists before eviction. Allow for each retained block's key and index.
-        fixed = sum(fixed, sum(page_bytes, product(prefix_growth / page_bytes, 256)));
-    }
-    // Include spare block table capacity, token IDs and repetition tracking.
-    constexpr auto BLOCK_METADATA = sizeof(std::size_t) + sizeof(std::uint64_t) + (2 * sizeof(KVBlockHandle));
-    constexpr auto METADATA       = CpuPageStore::metadata_per_page() + BLOCK_METADATA + (PAGE_TOKENS * 48);
+    // Include spare block table capacity, page references, token IDs and repetition tracking.
+    constexpr auto BLOCK_METADATA     = sizeof(std::size_t) + sizeof(std::uint64_t) + (2 * sizeof(KVBlockHandle));
+    constexpr auto REFERENCE_METADATA = (3 * sizeof(std::size_t)) + sizeof(std::uint64_t);
+    constexpr auto METADATA =
+        CpuPageStore::metadata_per_page() + BLOCK_METADATA + REFERENCE_METADATA + (PAGE_TOKENS * 48);
     return {
         .page_bytes        = page_bytes,
         .context_pages     = DenseDecoder::context_page_capacity(layer.max_position_embeddings),
-        .prefix_growth     = prefix_growth,
+        .prefix_cap_bytes  = prefix_bytes,
         .fixed_runtime     = fixed,
         .metadata_per_page = METADATA,
         .scratch_per_row   = scratch,
@@ -130,9 +135,8 @@ MemoryBudget plan_memory(const MemorySnapshot & snapshot, const MemoryOptions & 
     if (options.kv_bytes) {
         log << " manual_cap=" << *options.kv_bytes << "B";
     }
-    const auto after_prefix = remaining(budget, costs.prefix_growth);
-    const auto allowance    = [&](std::size_t runtime) {
-        return std::min(remaining(after_prefix, runtime), options.kv_bytes.value_or(MAX_BYTES));
+    const auto allowance = [&](std::size_t runtime) {
+        return std::min(remaining(budget, runtime), options.kv_bytes.value_or(MAX_BYTES));
     };
 
     // Feasibility is monotone: larger pools never reduce metadata or prefill scratch.
@@ -147,19 +151,21 @@ MemoryBudget plan_memory(const MemorySnapshot & snapshot, const MemoryOptions & 
         }
     }
 
-    const auto runtime = runtime_bytes(costs, std::max<std::size_t>(low, 1));
-    const auto payload = product(low, costs.page_bytes);
-    const auto working = low == costs.context_pages ? payload : allowance(runtime);
-    log << " runtime_estimate=" << runtime << "B prefix_growth=" << costs.prefix_growth
-        << "B working_budget=" << working << "B page=" << costs.page_bytes << "B context_pages=" << costs.context_pages
-        << " max_pages=" << low << " working_limit=" << payload << "B allocated_pages=0";
+    const auto estimated_pages = std::max<std::size_t>(low, 1);
+    const auto runtime         = runtime_bytes(costs, estimated_pages);
+    const auto payload         = product(low, costs.page_bytes);
+    const auto working         = low == costs.context_pages ? payload : allowance(runtime);
+    log << " runtime_estimate=" << runtime << "B prefix_growth=0B prefix_cap=" << costs.prefix_cap_bytes
+        << "B prefix_index_estimate=" << prefix_index_bytes(costs, estimated_pages) << "B working_budget=" << working
+        << "B page=" << costs.page_bytes << "B context_pages=" << costs.context_pages << " max_pages=" << low
+        << " working_limit=" << payload << "B allocated_pages=0";
     if (low == 0) {
         log << " | Cannot fit one CPU working KV page. Need " << costs.page_bytes << "B after costs, have " << working
             << "B. ";
         if (options.kv_bytes && *options.kv_bytes < costs.page_bytes) {
             log << "Increase --cpu-kv-cache-mib or choose a smaller model.";
         } else {
-            log << "Free RAM, reduce the prefix cache or choose a smaller model.";
+            log << "Free RAM or choose a smaller model.";
         }
         throw std::runtime_error(log.str());
     }
@@ -167,7 +173,7 @@ MemoryBudget plan_memory(const MemorySnapshot & snapshot, const MemoryOptions & 
     if (low == costs.context_pages) {
         binding = "context";
     } else if (options.kv_bytes && *options.kv_bytes / costs.page_bytes == low &&
-               remaining(after_prefix, runtime_bytes(costs, low + 1)) / costs.page_bytes > low) {
+               remaining(budget, runtime_bytes(costs, low + 1)) / costs.page_bytes > low) {
         // The next page must also fit the extra scratch space it would unlock.
         binding = "manual";
     }
