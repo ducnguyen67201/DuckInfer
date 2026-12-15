@@ -12,10 +12,10 @@
 #include "model/cpu/paged_kv_cache.hpp"
 #include "model/safetensors.hpp"
 #include "model_runner.hpp"
+#include "scheduler.hpp"
 
 #include <uv.h>
 
-#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <charconv>
@@ -28,7 +28,6 @@
 #include <exception>
 #include <iostream>
 #include <limits>
-#include <list>
 #include <optional>
 #include <span>
 #include <sstream>
@@ -231,7 +230,7 @@ class GenerationManager {
     void cancel(std::string_view routing_identity, const protocol::EngineRequestId & request_id);
     void advance();
 
-    bool has_active_requests() const { return !active_.empty(); }
+    bool has_active_requests() const { return !scheduler_.empty(); }
 
   private:
     struct ActiveGeneration {
@@ -242,26 +241,31 @@ class GenerationManager {
         std::uint32_t                          sequence = 0;
     };
 
-    using ActiveIterator = std::list<ActiveGeneration>::iterator;
-    using Clock          = std::chrono::steady_clock;
+    using Slot         = Scheduler::Slot;
+    using RequestState = Scheduler::RequestState;
+    using Clock        = std::chrono::steady_clock;
 
-    ActiveIterator          find(std::string_view routing_identity, const protocol::EngineRequestId & request_id);
+    std::optional<Slot>     find(std::string_view routing_identity, const protocol::EngineRequestId & request_id) const;
     bool                    send_event(std::string_view routing_identity, const auto & event);
     ModelRunner::Generation prefill(ActiveGeneration & active) const;
     void                    log_kv_progress(const std::string & request_id, std::string_view phase);
     void                    log_cache_memory(const ActiveGeneration & active) const;
-    void                    fail_generation(const ActiveGeneration & active, bool invalid_request, std::string message);
-    void publish_step(ActiveIterator entry, ModelRunner::Generation & generation, ModelRunner::GenerationStep step);
-    bool advance_one(ActiveIterator generation);
-    void advance_ready();
-    void log_decode_batch(std::span<const ActiveIterator> batch) const;
+    void                    fail_generation(Slot slot, bool invalid_request, std::string message);
+    ActiveGeneration &      request_at(Slot slot);
+    ModelRunner::Generation & running_at(Slot slot);
+    void                      retire(Slot slot, RequestState outcome);
+    void                      publish_step(Slot slot, ModelRunner::GenerationStep step);
+    bool                      advance_one(Slot slot);
+    void                      advance_batch(std::span<const Slot> batch);
+    void                      log_decode_batch(std::span<const Slot> batch);
 
-    zmq::socket_t &             socket_;
-    const ModelRunner *         model_runner_;
-    KVCacheManager *            kv_cache_;
-    KVCacheLogging              cache_logging_;
-    std::list<ActiveGeneration> active_;
-    bool                        prefill_next_ = true;
+    zmq::socket_t &     socket_;
+    const ModelRunner * model_runner_;
+    KVCacheManager *    kv_cache_;
+    KVCacheLogging      cache_logging_;
+    Scheduler           scheduler_;
+
+    std::array<std::optional<ActiveGeneration>, protocol::MAX_ACTIVE_GENERATIONS> requests_;
 
     std::optional<Clock::time_point> next_kv_update_;
     std::size_t                      last_leased_pages_ = 0;
@@ -274,7 +278,9 @@ GenerationManager::GenerationManager(zmq::socket_t &     socket,
     socket_(socket),
     model_runner_(model_runner),
     kv_cache_(kv_cache),
-    cache_logging_(cache_logging) {}
+    cache_logging_(cache_logging),
+    scheduler_(model_runner != nullptr && model_runner->supports_decode_batch() ? Scheduler::Mode::BatchedDecode :
+                                                                                  Scheduler::Mode::RoundRobin) {}
 
 bool GenerationManager::send_event(std::string_view routing_identity, const auto & event) {
     try {
@@ -361,21 +367,60 @@ ModelRunner::Generation GenerationManager::prefill(ActiveGeneration & active) co
     return state;
 }
 
-void GenerationManager::fail_generation(const ActiveGeneration & active, bool invalid_request, std::string message) {
+void GenerationManager::fail_generation(Slot slot, bool invalid_request, std::string message) {
+    const auto & active     = request_at(slot);
     const auto & request_id = active.request.request_id;
-    log_chat_event("failed", request_id.value());
     send_event(active.routing_identity, protocol::GenerationFailure{ request_id, invalid_request, std::move(message) });
+    retire(slot, RequestState::Failed);
 }
 
-void GenerationManager::publish_step(ActiveIterator              entry,
-                                     ModelRunner::Generation &   generation,
-                                     ModelRunner::GenerationStep step) {
-    const auto & active  = *entry;
+GenerationManager::ActiveGeneration & GenerationManager::request_at(Slot slot) {
+    auto & request = requests_.at(slot);
+    if (!request) {
+        throw std::logic_error("Scheduler selected a retired request");
+    }
+    return *request;
+}
+
+ModelRunner::Generation & GenerationManager::running_at(Slot slot) {
+    auto & generation = request_at(slot).generation;
+    if (!generation) {
+        throw std::logic_error("Scheduler selected a request before prefill");
+    }
+    return *generation;
+}
+
+void GenerationManager::retire(Slot slot, RequestState outcome) {
+    auto & active = request_at(slot);
+    if (!scheduler_.retire(slot, outcome)) {
+        throw std::logic_error("Invalid request retirement");
+    }
+    const auto & id = active.request.request_id.value();
+    if (outcome == RequestState::Finished) {
+        log_chat_event("completed", id);
+        // Release this request's KV before sampling the memory still in use.
+        active.generation.reset();
+        try {
+            log_cache_memory(active);
+        } catch (const std::exception & error) {
+            // The final reply is already queued. A logging failure must not produce a second reply.
+            std::fprintf(stderr, "WARNING: Failed to log KV memory: %s\n", error.what());
+        }
+    } else if (outcome == RequestState::Cancelled) {
+        log_chat_event("cancelled", id);
+    } else {
+        log_chat_event("failed", id);
+    }
+    requests_[slot].reset();
+}
+
+void GenerationManager::publish_step(Slot slot, ModelRunner::GenerationStep step) {
+    auto &       active  = request_at(slot);
     const auto & request = active.request;
     if (request.stream && !step.reached_eos) {
-        const protocol::GeneratedToken token{ request.request_id, ++entry->sequence, step.token_id };
+        const protocol::GeneratedToken token{ request.request_id, ++active.sequence, step.token_id };
         if (!send_event(active.routing_identity, token)) {
-            active_.erase(entry);
+            retire(slot, RequestState::Failed);
             return;
         }
     }
@@ -383,61 +428,55 @@ void GenerationManager::publish_step(ActiveIterator              entry,
         if (next_kv_update_ && Clock::now() >= *next_kv_update_) {
             log_kv_progress(request.request_id.value(), "decode");
         }
-        active_.splice(active_.end(), active_, entry);
+        scheduler_.keep_running(slot);
         return;
     }
 
-    log_chat_event("completed", request.request_id.value());
     const protocol::Generated result{
         request.request_id,
-        std::move(generation).take_tokens(),
+        std::move(running_at(slot)).take_tokens(),
         step.reached_eos,
     };
-    // Sample after retirement so in-use pages belong only to other active requests.
-    entry->generation.reset();
-    log_cache_memory(active);
-    send_event(active.routing_identity, result);
-    active_.erase(entry);
+    const bool sent = send_event(active.routing_identity, result);
+    retire(slot, sent ? RequestState::Finished : RequestState::Failed);
 }
 
-bool GenerationManager::advance_one(ActiveIterator generation) {
-    auto & active = *generation;
+bool GenerationManager::advance_one(Slot slot) {
+    auto & active = request_at(slot);
     try {
-        if (!active.generation) {
+        if (scheduler_.state(slot) == RequestState::Waiting) {
             if (!model_runner_->can_start_generation(active.request.token_ids.size(), active.request.max_new_tokens)) {
                 return false;
             }
             active.generation.emplace(prefill(active));
             log_kv_progress(active.request.request_id.value(), "prefilled");
         }
-        auto & state = *active.generation;
-        publish_step(generation, state, state.advance());
+        publish_step(slot, running_at(slot).advance());
         return true;
     } catch (const model::cpu::KVCapacityBusy &) {
         // Another request acquired the credits after the advisory capacity check.
         return false;
     } catch (const std::invalid_argument & error) {
-        fail_generation(active, true, error.what());
+        fail_generation(slot, true, error.what());
     } catch (const std::out_of_range & error) {
-        fail_generation(active, true, error.what());
+        fail_generation(slot, true, error.what());
     } catch (const zmq::error_t &) {
         throw;
     } catch (const std::exception & error) {
         const Palette diagnostics(stderr);
         std::cerr << diagnostics.apply(Style::Error, "Model generation failed:") << ' ' << error.what() << '\n';
-        fail_generation(active, false, "Model generation failed");
+        fail_generation(slot, false, "Model generation failed");
     }
-    active_.erase(generation);
     return true;
 }
 
-void GenerationManager::log_decode_batch(std::span<const ActiveIterator> batch) const {
+void GenerationManager::log_decode_batch(std::span<const Slot> batch) {
     if (cache_logging_ != KVCacheLogging::Verbose) {
         return;
     }
     std::string request_ids;
-    for (const auto generation : batch) {
-        const auto & request_id = generation->request.request_id.value();
+    for (const auto slot : batch) {
+        const auto & request_id = request_at(slot).request.request_id.value();
         if (is_chat_request_id(request_id)) {
             if (!request_ids.empty()) {
                 request_ids += ',';
@@ -451,63 +490,53 @@ void GenerationManager::log_decode_batch(std::span<const ActiveIterator> batch) 
     }
 }
 
-void GenerationManager::advance_ready() {
-    std::array<ActiveIterator, protocol::MAX_ACTIVE_GENERATIONS>            selected;
-    std::array<ModelRunner::Generation *, protocol::MAX_ACTIVE_GENERATIONS> rows;
-    std::size_t                                                             count = 0;
-    for (auto generation = active_.begin(); generation != active_.end(); ++generation) {
-        if (generation->generation) {
-            selected[count] = generation;
-            rows[count]     = &*generation->generation;
-            ++count;
-        }
+void GenerationManager::advance_batch(std::span<const Slot> batch) {
+    std::array<ModelRunner::Generation *, protocol::MAX_ACTIVE_GENERATIONS> rows{};
+    for (std::size_t i = 0; i < batch.size(); ++i) {
+        rows[i] = &running_at(batch[i]);
     }
-    if (count == 1) {
-        advance_one(selected.front());
-        return;
-    }
-
-    const auto                                  batch = std::span(selected).first(count);
     std::vector<ModelRunner::DecodeBatchResult> results;
     try {
-        results = model_runner_->advance_decode_batch(std::span(rows).first(count));
+        results = model_runner_->advance_decode_batch(std::span(rows).first(batch.size()));
     } catch (const std::exception & error) {
         const Palette diagnostics(stderr);
         std::cerr << diagnostics.apply(Style::Error, "CPU decode batch failed:") << ' ' << error.what() << '\n';
-        for (const auto generation : batch) {
-            fail_generation(*generation, false, "Model generation failed");
-            active_.erase(generation);
+        for (const auto slot : batch) {
+            fail_generation(slot, false, "Model generation failed");
         }
         return;
     }
     log_decode_batch(batch);
     for (std::size_t row = 0; row < batch.size(); ++row) {
-        const auto generation = batch[row];
+        const auto slot = batch[row];
         try {
             if (const auto * error = std::get_if<std::exception_ptr>(&results[row])) {
                 std::rethrow_exception(*error);
             }
-            publish_step(generation, *rows[row], std::get<ModelRunner::GenerationStep>(results[row]));
+            publish_step(slot, std::get<ModelRunner::GenerationStep>(results[row]));
         } catch (const zmq::error_t &) {
             throw;
         } catch (const std::exception & error) {
             const Palette diagnostics(stderr);
             std::cerr << diagnostics.apply(Style::Error, "Model generation failed:") << ' ' << error.what() << '\n';
-            fail_generation(*generation, false, "Model generation failed");
-            active_.erase(generation);
+            fail_generation(slot, false, "Model generation failed");
         }
     }
 }
 
-GenerationManager::ActiveIterator GenerationManager::find(std::string_view                  routing_identity,
-                                                          const protocol::EngineRequestId & request_id) {
-    return std::ranges::find_if(active_, [&](const ActiveGeneration & generation) {
-        return generation.routing_identity == routing_identity && generation.request.request_id == request_id;
-    });
+std::optional<GenerationManager::Slot> GenerationManager::find(std::string_view                  routing_identity,
+                                                               const protocol::EngineRequestId & request_id) const {
+    for (Slot slot = 0; slot < requests_.size(); ++slot) {
+        const auto & active = requests_[slot];
+        if (active && active->routing_identity == routing_identity && active->request.request_id == request_id) {
+            return slot;
+        }
+    }
+    return std::nullopt;
 }
 
 void GenerationManager::admit(std::string routing_identity, protocol::Generate request) {
-    if (find(routing_identity, request.request_id) != active_.end()) {
+    if (find(routing_identity, request.request_id)) {
         std::fputs("WARNING: Ignoring duplicate active generation request\n", stderr);
         return;
     }
@@ -516,65 +545,50 @@ void GenerationManager::admit(std::string routing_identity, protocol::Generate r
                    protocol::GenerationFailure{ request.request_id, false, "The engine has no loaded model" });
         return;
     }
-    if (active_.size() == protocol::MAX_ACTIVE_GENERATIONS) {
+    const auto slot = scheduler_.submit();
+    if (!slot) {
         send_event(routing_identity,
                    protocol::GenerationFailure{ request.request_id, false, "The engine generation slots are full" });
         return;
     }
-    active_.push_back({ std::move(routing_identity), std::move(request), std::nullopt, std::nullopt });
-    const auto & request_id = active_.back().request.request_id.value();
+    const auto & active =
+        requests_[*slot].emplace(std::move(routing_identity), std::move(request), std::nullopt, std::nullopt);
+    const auto & request_id = active.request.request_id.value();
     log_chat_event("admitted", request_id);
     log_kv_progress(request_id, "admitted");
 }
 
 void GenerationManager::cancel(std::string_view routing_identity, const protocol::EngineRequestId & request_id) {
-    const auto generation = find(routing_identity, request_id);
-    if (generation == active_.end()) {
-        return;
+    if (const auto slot = find(routing_identity, request_id)) {
+        retire(*slot, RequestState::Cancelled);
     }
-    active_.erase(generation);
-    log_chat_event("cancelled", request_id.value());
 }
 
 void GenerationManager::advance() {
-    if (active_.empty()) {
+    auto turn = scheduler_.next();
+    if (turn.slot_ids().empty()) {
         return;
     }
-    if (!model_runner_->supports_decode_batch()) {
-        if (!advance_one(active_.begin())) {
-            const auto ready = std::ranges::find_if(active_, [](const ActiveGeneration & active) {
-                return active.generation.has_value();
-            });
-            if (ready != active_.end()) {
-                advance_one(ready);
+    if (turn.prefill()) {
+        const auto slot = turn.slot_ids().front();
+        if (advance_one(slot)) {
+            return;
+        }
+        turn = scheduler_.blocked();
+        if (turn.slot_ids().empty()) {
+            // The CPU pool has no other owner that could release capacity.
+            // A single-row backend can still become ready on a later poll.
+            if (model_runner_->supports_decode_batch()) {
+                fail_generation(slot, false, "No CPU working KV capacity available");
             }
-        }
-        return;
-    }
-
-    const auto pending      = std::ranges::find_if(active_, [](const ActiveGeneration & active) {
-        return !active.generation;
-    });
-    const bool decode_ready = std::ranges::any_of(active_, [](const ActiveGeneration & active) {
-        return active.generation.has_value();
-    });
-    // Give both whole-prompt prefill and ongoing decodes a turn while both are ready.
-    if (pending != active_.end() && (prefill_next_ || !decode_ready)) {
-        prefill_next_ = false;
-        if (advance_one(pending)) {
             return;
         }
-        if (!decode_ready) {
-            // There is no active owner that could release capacity. Do not poll forever.
-            fail_generation(*pending, false, "No CPU working KV capacity available");
-            active_.erase(pending);
-            return;
-        }
-        // A busy prefill yields this turn to requests that can release their credits.
     }
-
-    prefill_next_ = true;
-    advance_ready();
+    if (turn.slot_ids().size() == 1) {
+        advance_one(turn.slot_ids().front());
+    } else {
+        advance_batch(turn.slot_ids());
+    }
 }
 
 void reply_to_submit(zmq::socket_t &          socket,

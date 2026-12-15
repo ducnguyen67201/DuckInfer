@@ -199,6 +199,7 @@ add_executable(duckinfer
     src/server/engine_process.cpp
     src/engine/engine.cpp
     src/engine/model_runner.cpp
+    src/engine/scheduler.cpp
     src/protocol/messages.cpp
     src/transport/http_message.cpp
     src/transport/ipc_address.cpp
@@ -346,12 +347,19 @@ if(BUILD_TESTING)
     add_test(NAME chat_completions COMMAND duckinfer_chat_completions_test)
     set_tests_properties(chat_completions PROPERTIES LABELS integration)
 
+    add_executable(duckinfer_scheduler_test tests/scheduler_test.cpp src/engine/scheduler.cpp)
+    target_include_directories(duckinfer_scheduler_test PRIVATE src)
+    target_compile_features(duckinfer_scheduler_test PRIVATE cxx_std_20)
+    add_test(NAME scheduler COMMAND duckinfer_scheduler_test)
+    set_tests_properties(scheduler PROPERTIES LABELS unit)
+
     add_executable(duckinfer_gateway_generation_ipc_test
         tests/gateway_generation_ipc_test.cpp
         src/cli/arguments.cpp
         src/cli/progress_bar.cpp
         src/engine/engine.cpp
         src/engine/model_runner.cpp
+        src/engine/scheduler.cpp
         src/gateway/engine_client.cpp
         src/gateway/engine_worker.cpp
         src/protocol/messages.cpp
