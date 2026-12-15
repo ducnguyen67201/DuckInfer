@@ -10,7 +10,10 @@
 
 namespace duckinfer::model {
 
-enum class NormKind : std::uint8_t { RmsNorm, LayerNorm };
+enum class NormKind : std::uint8_t {
+    RmsNorm,
+    LayerNorm
+};
 
 struct NormConfig {
     NormKind kind;

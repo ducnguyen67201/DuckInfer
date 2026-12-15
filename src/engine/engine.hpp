@@ -13,7 +13,11 @@
 
 namespace duckinfer {
 
-enum class KVCacheLogging : std::uint8_t { Off, Summary, Verbose };
+enum class KVCacheLogging : std::uint8_t {
+    Off,
+    Summary,
+    Verbose
+};
 
 class EngineEndpoint {
   public:

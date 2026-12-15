@@ -47,7 +47,11 @@ constexpr std::string_view CONFIG_URL =
 constexpr std::string_view WEIGHTS_URL =
     "https://huggingface.co/test-owner/tiny-qwen/resolve/0123456789abcdef0123456789abcdef01234567/model.safetensors";
 
-enum class Response : std::uint8_t { Checkpoint, UnsupportedModel, InterruptedWeights };
+enum class Response : std::uint8_t {
+    Checkpoint,
+    UnsupportedModel,
+    InterruptedWeights
+};
 
 class FakeHub {
   public:

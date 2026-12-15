@@ -7,7 +7,12 @@
 
 namespace duckinfer::model {
 
-enum class DeviceKind : std::uint8_t { Cpu, Cuda, Metal, Auto };
+enum class DeviceKind : std::uint8_t {
+    Cpu,
+    Cuda,
+    Metal,
+    Auto
+};
 
 struct DeviceSpec {
     DeviceKind                   kind  = DeviceKind::Cpu;

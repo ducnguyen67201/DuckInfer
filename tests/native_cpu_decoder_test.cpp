@@ -48,7 +48,10 @@ namespace {
 using duckinfer::test::expect;
 using duckinfer::test::Json;
 
-enum class Family : std::uint8_t { Qwen2, Llama };
+enum class Family : std::uint8_t {
+    Qwen2,
+    Llama
+};
 
 template <std::unsigned_integral Integer> void append_le(std::string & destination, Integer value) {
     for (std::size_t byte = 0; byte < sizeof(Integer); ++byte) {
