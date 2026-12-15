@@ -1,14 +1,12 @@
 #include "model_runner.hpp"
 
 #include "backend/execution_backend.hpp"
-#include "engine/kv_cache/kv_cache_manager.hpp"
-#include "model/cacheable_decoder_request.hpp"
+#include "engine/kv_cache/kv_block_manager.hpp"
 #include "model/checkpoint.hpp"
 #include "model/cpu/available_memory.hpp"
 #include "model/cpu/dense_decoder_model.hpp"
 #include "model/cpu/memory_budget.hpp"
 #include "model/cpu/memory_options.hpp"
-#include "model/cpu/paged_kv_cache.hpp"
 #include "model/decoder_model.hpp"
 #include "model/device.hpp"
 #include "model/family_config.hpp"
@@ -33,7 +31,7 @@
 #include <iostream>
 #include <limits>
 #include <memory>
-#include <new>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -52,13 +50,17 @@ void check_cpu_config(const model::llama::LlamaConfig & config) {
     model::llama::require_cpu_support(config);
 }
 
-std::unique_ptr<model::DecoderModel> build_cpu_decoder(const model::qwen2::Qwen2Config &  config,
-                                                       std::span<const model::TensorView> tensors) {
+std::unique_ptr<model::DecoderModel> build_cpu_decoder(
+    const model::qwen2::Qwen2Config &  config,
+    std::span<const model::TensorView> tensors
+) {
     return std::make_unique<model::qwen2::Qwen2Model>(config, tensors);
 }
 
-std::unique_ptr<model::DecoderModel> build_cpu_decoder(const model::llama::LlamaConfig &  config,
-                                                       std::span<const model::TensorView> tensors) {
+std::unique_ptr<model::DecoderModel> build_cpu_decoder(
+    const model::llama::LlamaConfig &  config,
+    std::span<const model::TensorView> tensors
+) {
     return std::make_unique<model::llama::LlamaModel>(config, tensors);
 }
 
@@ -82,13 +84,18 @@ void require_cuda_model_support(const model::FamilyConfig & config) {
     std::visit(check_config, config);
 }
 
-std::unique_ptr<model::DecoderModel> make_cuda_decoder(const model::Checkpoint & checkpoint, int ordinal) {
+std::unique_ptr<model::DecoderModel>
+make_cuda_decoder(const model::Checkpoint & checkpoint, int ordinal) {
     const auto tensors           = checkpoint.tensors();
     const auto build_from_config = [tensors, ordinal](const auto & config) {
         // The family checks its architecture and binds its checkpoint tensor names.
         const auto dense_config  = require_dense_config(config, "CUDA");
         const auto dense_tensors = bind_model_tensors(config, tensors);
-        return std::make_unique<model::cuda::CudaDenseDecoderModel>(dense_config, dense_tensors, ordinal);
+        return std::make_unique<model::cuda::CudaDenseDecoderModel>(
+            dense_config,
+            dense_tensors,
+            ordinal
+        );
     };
     return std::visit(build_from_config, checkpoint.family_config());
 }
@@ -106,7 +113,8 @@ bool can_select_cuda(const model::FamilyConfig & config, model::DeviceSpec devic
 }
 #endif
 
-std::unique_ptr<model::DecoderModel> make_decoder(const model::Checkpoint & checkpoint, model::DeviceSpec device) {
+std::unique_ptr<model::DecoderModel>
+make_decoder(const model::Checkpoint & checkpoint, model::DeviceSpec device) {
     if (device.kind == model::DeviceKind::Auto) {
         device = resolve_decoder_device(checkpoint.family_config(), device);
     }
@@ -118,22 +126,6 @@ std::unique_ptr<model::DecoderModel> make_decoder(const model::Checkpoint & chec
 #endif
     require_decoder_device(device);
     return make_cpu_decoder(checkpoint);
-}
-
-std::vector<float> prefill_with_cache(model::CacheableDecoderRequest & request,
-                                      std::span<const std::uint32_t>   prompt,
-                                      std::size_t                      reused_tokens,
-                                      KVCacheManager &                 kv_cache) {
-    auto logits = request.forward(prompt.subspan(reused_tokens));
-    try {
-        kv_cache.publish_prefill(prompt, [&request](std::size_t position) {
-            return request.copy_kv_block(position, KVCacheManager::BLOCK_TOKENS);
-        });
-    } catch (const std::bad_alloc &) {
-        // A successful prefill can still be used if retaining a copy fails.
-        return logits;
-    }
-    return logits;
 }
 
 }  // namespace
@@ -152,7 +144,9 @@ void require_decoder_device(model::DeviceSpec device) {
     }
 #endif
     if (device.kind != model::DeviceKind::Cpu) {
-        throw std::runtime_error("Device '" + model::format_device(device) + "' is unavailable for inference");
+        throw std::runtime_error(
+            "Device '" + model::format_device(device) + "' is unavailable for inference"
+        );
     }
     if (device.index) {
         throw std::invalid_argument("The CPU device does not take an index");
@@ -164,10 +158,12 @@ void require_cpu_support(const model::FamilyConfig & config) {
         [](const auto & settings) {
             check_cpu_config(settings);
         },
-        config);
+        config
+    );
 }
 
-model::DeviceSpec resolve_decoder_device(const model::FamilyConfig & config, model::DeviceSpec requested) {
+model::DeviceSpec
+resolve_decoder_device(const model::FamilyConfig & config, model::DeviceSpec requested) {
     require_decoder_device(requested);
 #ifdef DUCKINFER_HAS_CUDA
     if (requested.kind == model::DeviceKind::Cuda) {
@@ -183,7 +179,10 @@ model::DeviceSpec resolve_decoder_device(const model::FamilyConfig & config, mod
     return { .kind = model::DeviceKind::Cpu };
 }
 
-ModelRunner::ModelRunner(std::unique_ptr<ExecutionBackend> backend, const model::Checkpoint & checkpoint) :
+ModelRunner::ModelRunner(
+    std::unique_ptr<ExecutionBackend> backend,
+    const model::Checkpoint &         checkpoint
+) :
     backend_(std::move(backend)),
     model_sampling_defaults_(checkpoint.generation_defaults()) {
     if (!backend_) {
@@ -191,7 +190,8 @@ ModelRunner::ModelRunner(std::unique_ptr<ExecutionBackend> backend, const model:
     }
 
     const auto tensors = checkpoint.tensors();
-    const auto weights = std::ranges::find(tensors, EMBEDDING_WEIGHT_NAME, &model::TensorView::name);
+    const auto weights =
+        std::ranges::find(tensors, EMBEDDING_WEIGHT_NAME, &model::TensorView::name);
     if (weights == tensors.end()) {
         throw std::invalid_argument("The checkpoint is missing its embedding weights");
     }
@@ -202,38 +202,59 @@ ModelRunner::ModelRunner(const model::Checkpoint & checkpoint, model::DeviceSpec
     decoder_(make_decoder(checkpoint, device)),
     model_sampling_defaults_(checkpoint.generation_defaults()) {}
 
-ModelRunner ModelRunner::for_generation(std::unique_ptr<ExecutionBackend> embedding_backend,
-                                        const model::Checkpoint &         checkpoint,
-                                        model::DeviceSpec                 device) {
+ModelRunner ModelRunner::for_generation(
+    std::unique_ptr<ExecutionBackend> embedding_backend,
+    const model::Checkpoint &         checkpoint,
+    model::DeviceSpec                 device
+) {
     auto        decoder = make_decoder(checkpoint, device);
     ModelRunner runner(std::move(embedding_backend), checkpoint);
     runner.decoder_ = std::move(decoder);
     return runner;
 }
 
-std::optional<model::cpu::MemoryBudget> ModelRunner::configure_cpu_memory(const model::cpu::MemoryOptions & options,
-                                                                          std::size_t prefix_bytes,
-                                                                          bool        serving) {
+std::optional<model::cpu::MemoryBudget> ModelRunner::configure_kv_memory(
+    const model::cpu::MemoryOptions & options,
+    std::size_t                       prefix_bytes,
+    bool                              serving
+) {
     auto * cpu = dynamic_cast<model::cpu::DenseDecoderModel *>(decoder_.get());
     if (cpu == nullptr) {
         if (options.utilization_ppm || options.kv_bytes) {
             std::cerr << "CPU memory options ignored for the selected non-CPU decoder\n";
         }
+        if (decoder_) {
+            working_blocks(std::nullopt, prefix_bytes);
+        }
         return std::nullopt;
     }
-    auto &     decoder  = cpu->decoder();
-    const auto snapshot = model::cpu::available_memory();
-    const auto costs    = model::cpu::estimate_memory_costs(decoder.config(), prefix_bytes, serving);
-    auto       plan     = model::cpu::plan_memory(snapshot, options, costs);
-    decoder.configure_kv_pool(plan.max_pages);
+    const auto & decoder  = cpu->decoder();
+    const auto   snapshot = model::cpu::available_memory();
+    const auto   costs = model::cpu::estimate_memory_costs(decoder.config(), prefix_bytes, serving);
+    auto         plan  = model::cpu::plan_memory(snapshot, options, costs);
+    working_blocks(plan.max_pages, prefix_bytes);
     return plan;
 }
 
-std::optional<model::cpu::KVPageUsage> ModelRunner::cpu_kv_usage() const {
-    if (auto * cpu = dynamic_cast<model::cpu::DenseDecoderModel *>(decoder_.get())) {
-        return cpu->decoder().kv_usage();
+const KVBlockManager &
+ModelRunner::working_blocks(std::optional<std::size_t> max_pages, std::size_t prefix_bytes) const {
+    const std::lock_guard lock(working_kv_->mutex);
+    auto &                manager = working_kv_->manager;
+    if (!manager) {
+        manager.emplace(decoder().make_page_store(max_pages), prefix_bytes);
+    } else if (max_pages || prefix_bytes != 0) {
+        throw std::logic_error("Working KV pool has already been configured");
     }
-    return std::nullopt;
+    return *manager;
+}
+
+bool ModelRunner::uses_cpu_decoder() const noexcept {
+    return dynamic_cast<model::cpu::DenseDecoderModel *>(decoder_.get()) != nullptr;
+}
+
+KVBlockUsage ModelRunner::kv_usage() const {
+    const std::lock_guard lock(working_kv_->mutex);
+    return working_kv_->manager ? working_kv_->manager->usage() : KVBlockUsage{};
 }
 
 const model::DecoderModel & ModelRunner::decoder() const {
@@ -244,13 +265,15 @@ const model::DecoderModel & ModelRunner::decoder() const {
 }
 
 std::unique_ptr<model::DecoderRequest> ModelRunner::start_request() const {
-    return decoder().start_request();
+    return decoder().bind_request(working_blocks().direct());
 }
 
-ModelRunner::Generation::Generation(std::unique_ptr<model::DecoderRequest> request,
-                                    TokenSampler                           sampler,
-                                    model::DecoderLimits                   limits,
-                                    std::size_t                            max_new_tokens) :
+ModelRunner::Generation::Generation(
+    std::unique_ptr<model::DecoderRequest> request,
+    TokenSampler                           sampler,
+    model::DecoderLimits                   limits,
+    std::size_t                            max_new_tokens
+) :
     request_(std::move(request)),
     sampler_(std::move(sampler)),
     limits_(limits),
@@ -262,8 +285,8 @@ ModelRunner::GenerationStep ModelRunner::Generation::advance() {
     if (finished_) {
         throw std::logic_error("Generation has already finished");
     }
-    const auto logits =
-        tokens_.empty() ? std::move(prefill_logits_) : request_->forward(std::span{ &tokens_.back(), 1 });
+    const auto logits = tokens_.empty() ? std::move(prefill_logits_) :
+                                          request_->forward(std::span{ &tokens_.back(), 1 });
     return sample_step(logits);
 }
 
@@ -271,8 +294,9 @@ ModelRunner::GenerationStep ModelRunner::Generation::sample_step(std::span<const
     const auto token_id = sampler_.select(logits, limits_.vocabulary_size);
     tokens_.push_back(token_id);
 
-    const bool reached_eos = std::ranges::find(limits_.eos_token_ids, token_id) != limits_.eos_token_ids.end();
-    finished_              = reached_eos || tokens_.size() == max_new_tokens_;
+    const bool reached_eos =
+        std::ranges::find(limits_.eos_token_ids, token_id) != limits_.eos_token_ids.end();
+    finished_ = reached_eos || tokens_.size() == max_new_tokens_;
     return { token_id, reached_eos, finished_ };
 }
 
@@ -280,63 +304,76 @@ std::vector<std::uint32_t> ModelRunner::Generation::take_tokens() && {
     return std::move(tokens_);
 }
 
-model::DecoderLimits ModelRunner::generation_limits(std::size_t prompt_tokens, std::size_t max_new_tokens) const {
+model::DecoderLimits
+ModelRunner::generation_limits(std::size_t prompt_tokens, std::size_t max_new_tokens) const {
     const auto limits = decoder().limits();
     if (prompt_tokens == 0 || max_new_tokens == 0) {
-        throw std::invalid_argument("Generation needs a nonempty prompt and a positive token budget");
+        throw std::invalid_argument("Generation needs a nonempty prompt and a positive token budget"
+        );
     }
-    if (limits.vocabulary_size == 0 || limits.vocabulary_size - 1 > std::numeric_limits<std::uint32_t>::max()) {
+    if (limits.vocabulary_size == 0 ||
+        limits.vocabulary_size - 1 > std::numeric_limits<std::uint32_t>::max()) {
         throw std::logic_error("Decoder vocabulary does not fit in token IDs");
     }
-    if (prompt_tokens > limits.context_length || max_new_tokens > limits.context_length - prompt_tokens) {
+    if (prompt_tokens > limits.context_length ||
+        max_new_tokens > limits.context_length - prompt_tokens) {
         throw std::invalid_argument("Prompt and token budget exceed the model context limit");
     }
     return limits;
 }
 
-bool ModelRunner::can_start_generation(std::size_t prompt_tokens, std::size_t max_new_tokens) const {
-    static_cast<void>(generation_limits(prompt_tokens, max_new_tokens));
-    return decoder().can_start_request(prompt_tokens + max_new_tokens);
+ModelRunner::Generation ModelRunner::start_generation(
+    std::span<const std::uint32_t> prompt,
+    std::size_t                    max_new_tokens,
+    const SamplingConfig &         sampling,
+    const PrefillHandler &         on_prefill
+) const {
+    auto generation = try_start_generation(prompt, max_new_tokens, sampling, on_prefill);
+    if (!generation) {
+        throw KVCapacityBusy("Other requests hold the required working KV pages");
+    }
+    return std::move(*generation);
 }
 
-ModelRunner::Generation ModelRunner::start_generation(std::span<const std::uint32_t> prompt,
-                                                      std::size_t                    max_new_tokens,
-                                                      const SamplingConfig &         sampling,
-                                                      const PrefillHandler &         on_prefill,
-                                                      KVCacheManager *               kv_cache) const {
-    const auto limits         = generation_limits(prompt.size(), max_new_tokens);
-    const auto token_capacity = prompt.size() + max_new_tokens;
-
-    TokenSampler sampler(merge_sampling_config(model_sampling_defaults_, sampling), prompt);
-    Generation   generation(decoder().start_request_with_capacity(token_capacity), std::move(sampler), limits,
-                            max_new_tokens);
-    auto &       request = generation.request_;
-
-    auto * cache_request =
-        kv_cache == nullptr ? nullptr : dynamic_cast<model::CacheableDecoderRequest *>(request.get());
-    std::optional<std::size_t> reused_tokens;
-    if (cache_request != nullptr) {
-        reused_tokens = 0;
-        try {
-            const auto prefix = kv_cache->acquire_prefix(prompt, prompt.size() - 1);
-            for (const auto & pinned : prefix.blocks()) {
-                cache_request->restore_kv_block(*pinned.block, KVCacheManager::BLOCK_TOKENS);
-            }
-            reused_tokens = prefix.token_count();
-        } catch (const std::bad_alloc &) {
-            // A request can fall back to full prefill if restoring its private copy fails.
-            request.reset();
-            request       = decoder().start_request_with_capacity(token_capacity);
-            cache_request = nullptr;
-        }
+std::optional<ModelRunner::Generation> ModelRunner::try_start_generation(
+    std::span<const std::uint32_t> prompt,
+    std::size_t                    max_new_tokens,
+    const SamplingConfig &         sampling,
+    const PrefillHandler &         on_prefill
+) const {
+    const auto limits    = generation_limits(prompt.size(), max_new_tokens);
+    auto       admission = working_blocks().reserve(prompt.size() + max_new_tokens);
+    if (std::holds_alternative<KVBlockManager::Wait>(admission)) {
+        return std::nullopt;
     }
+    if (const auto * rejected = std::get_if<KVBlockManager::Reject>(&admission)) {
+        throw std::invalid_argument(rejected->reason);
+    }
+    auto blocks = std::move(std::get<KVBlockManager::Ready>(admission).lease);
+
+    // The decoder request owns the lease for its lifetime. Borrow it through prefill.
+    auto &                     lease = *blocks;
+    std::optional<std::size_t> reused_tokens;
+    if (lease.prefix_enabled()) {
+        reused_tokens = lease.attach_prefix(prompt);
+    }
+    TokenSampler sampler(merge_sampling_config(model_sampling_defaults_, sampling), prompt);
+    Generation   generation(
+        decoder().bind_request(std::move(blocks)),
+        std::move(sampler),
+        limits,
+        max_new_tokens
+    );
     if (on_prefill) {
         on_prefill(prompt.size(), reused_tokens);
     }
 
-    generation.prefill_logits_ = cache_request != nullptr ?
-                                     prefill_with_cache(*cache_request, prompt, reused_tokens.value_or(0), *kv_cache) :
-                                     request->forward(prompt);
+    generation.prefill_logits_ =
+        generation.request_->forward(prompt.subspan(reused_tokens.value_or(0)));
+    if (reused_tokens.has_value()) {
+        // CUDA forward returns only after the stream has completed.
+        lease.publish_prefix(prompt);
+    }
     return generation;
 }
 
@@ -345,7 +382,8 @@ bool ModelRunner::supports_decode_batch() const noexcept {
 }
 
 std::vector<ModelRunner::DecodeBatchResult> ModelRunner::advance_decode_batch(
-    std::span<Generation * const> generations) const {
+    std::span<Generation * const> generations
+) const {
     if (generations.empty()) {
         return {};
     }
@@ -353,7 +391,8 @@ std::vector<ModelRunner::DecodeBatchResult> ModelRunner::advance_decode_batch(
     std::vector<model::DecodeBatchRow> rows;
     rows.reserve(generations.size());
     for (const auto * generation : generations) {
-        if (generation == nullptr || !generation->request_ || generation->finished_ || generation->tokens_.empty()) {
+        if (generation == nullptr || !generation->request_ || generation->finished_ ||
+            generation->tokens_.empty()) {
             throw std::logic_error("A generation in the batch is not ready for decode");
         }
         rows.push_back({ *generation->request_, generation->tokens_.back() });
@@ -385,13 +424,14 @@ std::vector<ModelRunner::DecodeBatchResult> ModelRunner::advance_decode_batch(
     return results;
 }
 
-std::vector<std::uint32_t> ModelRunner::generate(std::span<const std::uint32_t> prompt,
-                                                 std::size_t                    max_new_tokens,
-                                                 const SamplingConfig &         sampling,
-                                                 const TokenHandler &           on_token,
-                                                 const PrefillHandler &         on_prefill,
-                                                 KVCacheManager *               kv_cache) const {
-    auto generation = start_generation(prompt, max_new_tokens, sampling, on_prefill, kv_cache);
+std::vector<std::uint32_t> ModelRunner::generate(
+    std::span<const std::uint32_t> prompt,
+    std::size_t                    max_new_tokens,
+    const SamplingConfig &         sampling,
+    const TokenHandler &           on_token,
+    const PrefillHandler &         on_prefill
+) const {
+    auto generation = start_generation(prompt, max_new_tokens, sampling, on_prefill);
     for (;;) {
         const auto step = generation.advance();
         if (step.reached_eos || (on_token && !on_token(step.token_id)) || step.finished) {

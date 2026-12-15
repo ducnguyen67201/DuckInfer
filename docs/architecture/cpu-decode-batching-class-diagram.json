@@ -2,13 +2,14 @@
   "schema_version": 1,
   "diagram_type": "class",
   "meta": {
-    "title": "DuckInfer #95 · Phase 1 scheduler design",
+    "title": "DuckInfer #95 Phase 2 · Shared KV pages for #88",
+    "subtitle": "Local CPU and CUDA implementation. NVIDIA runtime verification is pending. Source links show the #100 baseline.",
     "output": "cpu-decode-batching-class-diagram.html",
     "quality_profile": "showcase",
     "locale": "en",
     "repository": {
       "url": "https://github.com/ducnguyen67201/DuckInfer.git",
-      "revision": "f3af3693680acc5c8a917ea0a944d6cbb757d1a4"
+      "revision": "466ef8183952fcf8870b8eb71646033b6b180b08"
     }
   },
   "layout": { "mode": "grid", "typeW": 200, "typeMaxW": 268, "gapX": 92, "gapY": 76 },
@@ -23,8 +24,8 @@
         { "name": "serve", "visibility": "public" }
       ],
       "sources": [
-        { "path": "src/engine/engine.hpp", "line": 18, "end_line": 36, "label": "ROUTER socket and serve entry" },
-        { "path": "src/engine/engine.cpp", "line": 645, "end_line": 670, "label": "Creates the manager and drives each turn" }
+        { "path": "src/engine/engine.hpp", "line": 22, "end_line": 40, "label": "ROUTER socket and serve entry" },
+        { "path": "src/engine/engine.cpp", "line": 659, "end_line": 684, "label": "Creates the manager and drives each turn" }
       ]
     },
     {
@@ -34,8 +35,8 @@
       "sublabel": "One engine instance per child PID",
       "row": 0, "col": 1,
       "sources": [
-        { "path": "src/engine/engine.hpp", "line": 38, "end_line": 52, "label": "Engine ownership" },
-        { "path": "src/engine/engine.cpp", "line": 683, "end_line": 710, "label": "One model-backed serving loop" }
+        { "path": "src/engine/engine.hpp", "line": 42, "end_line": 55, "label": "Engine ownership" },
+        { "path": "src/engine/engine.cpp", "line": 697, "end_line": 724, "label": "One model-backed serving loop" }
       ]
     },
     {
@@ -43,14 +44,14 @@
       "label": "ModelRunner",
       "kind": "class",
       "sublabel": "Prefill and decode execution",
-      "row": 0, "col": 2,
+      "row": 1, "col": 1,
       "methods": [
-        { "name": "start_generation", "parameters": "prompt, …", "returns": "Generation", "visibility": "public" },
+        { "name": "try_start_generation", "parameters": "prompt, …", "returns": "optional<Generation>", "visibility": "public" },
         { "name": "advance_decode_batch", "parameters": "rows", "returns": "DecodeBatchResult[]", "visibility": "public" }
       ],
       "sources": [
         { "path": "src/engine/model_runner.hpp", "line": 114, "end_line": 117, "label": "Runner owns one decoder" },
-        { "path": "src/engine/model_runner.cpp", "line": 297, "end_line": 313, "label": "Check capacity and start a request" },
+        { "path": "src/engine/model_runner.cpp", "line": 297, "end_line": 313, "label": "Baseline capacity check before prefill" },
         { "path": "src/engine/model_runner.cpp", "line": 347, "end_line": 382, "label": "Batched forward and per-row sampling" }
       ]
     },
@@ -66,18 +67,17 @@
         { "name": "advance", "visibility": "public" }
       ],
       "sources": [
-        { "path": "src/engine/engine.cpp", "line": 223, "end_line": 267, "label": "Manager and borrowed runner before extraction" },
-        { "path": "src/engine/engine.cpp", "line": 370, "end_line": 401, "label": "Ordered events and retirement" },
-        { "path": "src/engine/engine.cpp", "line": 502, "end_line": 537, "label": "Route and ID matching, admission and cancel" }
+        { "path": "src/engine/engine.cpp", "line": 222, "end_line": 268, "label": "Scheduler, request records and borrowed runner" },
+        { "path": "src/engine/engine.cpp", "line": 393, "end_line": 442, "label": "Ordered events and retirement" },
+        { "path": "src/engine/engine.cpp", "line": 527, "end_line": 592, "label": "Admission, cancellation and turn dispatch" }
       ]
     },
     {
       "id": "scheduler",
       "label": "Scheduler",
       "kind": "class",
-      "emphasis": true,
-      "sublabel": "Tracks slot state and selects work",
-      "row": 1, "col": 1,
+      "sublabel": "Phase 1 · Selects waiting or running slots",
+      "row": 2, "col": 0,
       "attributes": [
         { "name": "slots_", "type": "SlotInfo[]", "visibility": "private" },
         { "name": "waiting_", "type": "Slot[]", "visibility": "private" },
@@ -92,8 +92,8 @@
         { "name": "retire", "parameters": "slot, outcome", "returns": "bool", "visibility": "public" }
       ],
       "sources": [
-        { "path": "src/engine/engine.cpp", "line": 539, "end_line": 578, "label": "Turn policy extracted from the #99 baseline" },
-        { "path": "src/engine/engine.cpp", "line": 454, "end_line": 473, "label": "Baseline decode row order" },
+        { "path": "src/engine/scheduler.hpp", "line": 15, "end_line": 84, "label": "Slot states and the two queues" },
+        { "path": "src/engine/scheduler.cpp", "line": 36, "end_line": 82, "label": "Turn selection, blocked prefill and rotation" },
         { "path": "src/protocol/messages.hpp", "line": 17, "label": "Combined five-slot limit" }
       ]
     },
@@ -102,15 +102,16 @@
       "label": "DecoderModel",
       "kind": "interface",
       "sublabel": "Loaded backend · optional CPU batch",
-      "row": 1, "col": 2,
+      "row": 2, "col": 1,
       "methods": [
-        { "name": "start_request_with_capacity", "parameters": "tokens", "visibility": "public" },
-        { "name": "forward_decode_batch", "parameters": "DecodeBatchRow[]", "visibility": "public" }
+        { "name": "make_page_store", "parameters": "max_pages", "visibility": "public" },
+        { "name": "bind_request", "parameters": "lease", "visibility": "public" },
+        { "name": "forward_decode_batch", "parameters": "rows", "visibility": "public" }
       ],
       "sources": [
         { "path": "src/model/decoder_model.hpp", "line": 27, "end_line": 52, "label": "Backend request and optional batch interface" },
-        { "path": "src/model/cpu/dense_decoder.cpp", "line": 243, "end_line": 255, "label": "CPU page credits" },
-        { "path": "src/model/cuda/cuda_dense_decoder_model.cpp", "line": 680, "end_line": 690, "label": "CUDA page credits" }
+        { "path": "src/model/cpu/dense_decoder.cpp", "line": 243, "end_line": 255, "label": "Baseline CPU request creation" },
+        { "path": "src/model/cuda/cuda_dense_decoder_model.cpp", "line": 680, "end_line": 690, "label": "Baseline CUDA request creation" }
       ]
     },
     {
@@ -118,7 +119,7 @@
       "label": "ActiveGeneration",
       "kind": "record",
       "sublabel": "One record per admitted request",
-      "row": 2, "col": 0,
+      "row": 3, "col": 0,
       "attributes": [
         { "name": "request", "type": "Generate", "visibility": "public" },
         { "name": "routing_identity", "type": "string", "visibility": "public" },
@@ -126,8 +127,8 @@
         { "name": "generation", "type": "optional<Generation>", "visibility": "public" }
       ],
       "sources": [
-        { "path": "src/engine/engine.cpp", "line": 237, "end_line": 243, "label": "Admitted request record" },
-        { "path": "src/engine/engine.cpp", "line": 403, "end_line": 415, "label": "Generation appears at prefill" }
+        { "path": "src/engine/engine.cpp", "line": 236, "end_line": 242, "label": "Admitted request record" },
+        { "path": "src/engine/engine.cpp", "line": 444, "end_line": 454, "label": "Generation appears at prefill" }
       ]
     },
     {
@@ -135,7 +136,7 @@
       "label": "ModelRunner::Generation",
       "kind": "class",
       "sublabel": "Per-chat token and sampling state",
-      "row": 2, "col": 1,
+      "row": 3, "col": 1,
       "attributes": [
         { "name": "sampler_", "type": "TokenSampler", "visibility": "private" },
         { "name": "tokens_", "type": "TokenId[]", "visibility": "private" }
@@ -152,15 +153,111 @@
       "id": "decoder-request",
       "label": "DecoderRequest",
       "kind": "interface",
-      "sublabel": "Backend owns this chat’s working KV",
-      "row": 2, "col": 2,
+      "sublabel": "Reads shared pages, writes private tails",
+      "row": 3, "col": 2,
       "methods": [
         { "name": "forward", "parameters": "token_ids", "returns": "Logits", "visibility": "public", "abstract": true }
       ],
       "sources": [
         { "path": "src/model/decoder_model.hpp", "line": 19, "end_line": 25, "label": "Single-request forward contract" },
-        { "path": "src/model/cpu/dense_decoder.cpp", "line": 181, "end_line": 188, "label": "CPU request owns KV and position" },
-        { "path": "src/model/cuda/cuda_dense_decoder_model.cpp", "line": 644, "end_line": 659, "label": "CUDA request owns KV and position" }
+        { "path": "src/model/cpu/dense_decoder.cpp", "line": 181, "end_line": 188, "label": "Baseline CPU request state" },
+        { "path": "src/model/cuda/cuda_dense_decoder_model.cpp", "line": 644, "end_line": 659, "label": "Baseline CUDA request state" }
+      ]
+    },
+    {
+      "id": "prefix-cache",
+      "label": "PrefixCache",
+      "kind": "class",
+      "sublabel": "Exact 16-token keys and page handles",
+      "row": 0, "col": 2,
+      "methods": [
+        { "name": "find", "parameters": "parent, tokens", "returns": "Entry*", "visibility": "public" },
+        { "name": "insert", "parameters": "parent, tokens, block", "returns": "Entry*", "visibility": "public" },
+        { "name": "evict_leaf", "parameters": "idle", "visibility": "public" }
+      ],
+      "sources": [
+        { "path": "src/engine/kv_cache/kv_cache_manager.hpp", "line": 18, "end_line": 67, "label": "Baseline prefix index before page sharing" },
+        { "path": "src/engine/model_runner.cpp", "line": 315, "end_line": 339, "label": "Baseline restore path replaced by attachment" }
+      ]
+    },
+    {
+      "id": "block-manager",
+      "label": "KVBlockManager",
+      "kind": "class",
+      "emphasis": true,
+      "sublabel": "Phase 2 · Credits, tables and page readers",
+      "row": 1, "col": 2,
+      "methods": [
+        { "name": "reserve", "parameters": "token_capacity", "returns": "Ready | Wait | Reject", "visibility": "public" },
+        { "name": "usage", "returns": "KVBlockUsage", "visibility": "public" }
+      ],
+      "sources": [
+        { "path": "src/model/cpu/paged_kv_cache.cpp", "line": 54, "end_line": 73, "label": "Baseline decoder-owned CPU credits" },
+        { "path": "src/model/cuda/cuda_paged_kv_cache.cpp", "line": 216, "end_line": 233, "label": "Baseline decoder-owned CUDA credits" }
+      ]
+    },
+    {
+      "id": "block-lease",
+      "label": "KVBlockLease",
+      "kind": "class",
+      "emphasis": true,
+      "sublabel": "One table per request · full pages shared",
+      "row": 2, "col": 2,
+      "methods": [
+        { "name": "block_table", "returns": "KVBlockHandle[]", "visibility": "public" },
+        { "name": "attach_prefix", "parameters": "prompt", "returns": "size_t", "visibility": "public" },
+        { "name": "publish_prefix", "parameters": "prompt", "visibility": "public" },
+        { "name": "reserve", "parameters": "total_tokens", "visibility": "public" },
+        { "name": "truncate", "parameters": "committed_tokens", "visibility": "public" }
+      ],
+      "sources": [
+        { "path": "src/model/cpu/paged_kv_cache.hpp", "line": 90, "end_line": 111, "label": "Baseline CPU block table and rollback" },
+        { "path": "src/model/cuda/cuda_paged_kv_cache.hpp", "line": 95, "end_line": 120, "label": "Baseline CUDA pages and device table" }
+      ]
+    },
+    {
+      "id": "page-store",
+      "label": "KVPageStore",
+      "kind": "interface",
+      "emphasis": true,
+      "sublabel": "Maps handles to pages on demand",
+      "row": 4, "col": 1,
+      "methods": [
+        { "name": "bind", "parameters": "KVBlockHandle", "visibility": "public", "abstract": true },
+        { "name": "unbind", "parameters": "KVBlockHandle", "visibility": "public", "abstract": true }
+      ],
+      "sources": [
+        { "path": "src/model/cpu/paged_kv_cache.cpp", "line": 129, "end_line": 149, "label": "Baseline CPU page binding and rollback" },
+        { "path": "src/model/cuda/cuda_paged_kv_cache.cpp", "line": 314, "end_line": 341, "label": "Baseline CUDA page binding and upload" }
+      ]
+    },
+    {
+      "id": "cpu-pages",
+      "label": "CpuPageStore",
+      "kind": "class",
+      "sublabel": "Allocates or reuses RAM pages",
+      "row": 4, "col": 0,
+      "methods": [
+        { "name": "layer_storage", "parameters": "block, layer", "returns": "span<float>", "visibility": "private" }
+      ],
+      "sources": [
+        { "path": "src/model/cpu/paged_kv_cache.cpp", "line": 112, "end_line": 116, "label": "Baseline host layer access" },
+        { "path": "src/model/cpu/paged_kv_cache.cpp", "line": 75, "end_line": 98, "label": "Baseline lazy RAM allocation and reuse" }
+      ]
+    },
+    {
+      "id": "cuda-pages",
+      "label": "CudaPageStore",
+      "kind": "class",
+      "sublabel": "VRAM slabs · wait before reuse",
+      "row": 4, "col": 2,
+      "methods": [
+        { "name": "page_base", "parameters": "block", "returns": "float*", "visibility": "private" }
+      ],
+      "sources": [
+        { "path": "src/model/cuda/cuda_paged_kv_cache.cpp", "line": 250, "end_line": 272, "label": "Baseline lazy VRAM slabs" },
+        { "path": "src/model/cuda/cuda_paged_kv_cache.hpp", "line": 95, "end_line": 120, "label": "Backend keeps the device address table" },
+        { "path": "src/model/cuda/cuda_dense_decoder_model.cpp", "line": 584, "end_line": 598, "label": "Drain before rollback or quarantine" }
       ]
     }
   ],
@@ -168,38 +265,47 @@
     { "id": "engine-owns-endpoint", "from": "engine", "to": "engine-endpoint", "kind": "composition", "label": "1 endpoint" },
     { "id": "engine-owns-runner", "from": "engine", "to": "model-runner", "kind": "composition", "label": "0..1 runner" },
     { "id": "endpoint-creates-manager", "from": "engine-endpoint", "to": "generation-manager", "kind": "dependency", "label": "Creates 1 per serve loop" },
-    { "id": "manager-borrows-runner", "from": "generation-manager", "to": "model-runner", "kind": "association", "label": "Dispatches selected rows" },
-    { "id": "manager-owns-scheduler", "from": "generation-manager", "to": "scheduler", "kind": "composition", "label": "1 scheduler", "emphasis": true },
-    { "id": "manager-owns-records", "from": "generation-manager", "to": "active-generation", "kind": "composition", "label": "0..5 active records" },
+    { "id": "manager-borrows-runner", "from": "generation-manager", "to": "model-runner", "kind": "association", "label": "Dispatches" },
+    { "id": "manager-owns-scheduler", "from": "generation-manager", "to": "scheduler", "kind": "composition", "label": "Phase 1 scheduler" },
+    { "id": "manager-owns-records", "from": "generation-manager", "to": "active-generation", "kind": "composition", "label": "0..5 active records", "fromSide": "left", "toSide": "left" },
     { "id": "record-owns-generation", "from": "active-generation", "to": "generation", "kind": "composition", "label": "0..1" },
     { "id": "runner-owns-model", "from": "model-runner", "to": "decoder-model", "kind": "composition", "label": "1 loaded backend" },
     { "id": "generation-owns-request", "from": "generation", "to": "decoder-request", "kind": "composition", "label": "1 private request" },
-    { "id": "model-creates-request", "from": "decoder-model", "to": "decoder-request", "kind": "dependency", "label": "Creates on prefill" }
+    { "id": "model-creates-request", "from": "decoder-model", "to": "decoder-request", "kind": "dependency", "label": "Binds on prefill" },
+    { "id": "manager-owns-prefix", "from": "block-manager", "to": "prefix-cache", "kind": "composition", "label": "1 index within the pool", "emphasis": true },
+    { "id": "runner-owns-blocks", "from": "model-runner", "to": "block-manager", "kind": "composition", "label": "1 manager", "emphasis": true },
+    { "id": "manager-issues-lease", "from": "block-manager", "to": "block-lease", "kind": "dependency", "label": "Ready reserves prompt + output", "emphasis": true },
+    { "id": "request-holds-lease", "from": "decoder-request", "to": "block-lease", "kind": "association", "label": "Owns lease after binding" },
+    { "id": "lease-binds-pages", "from": "block-lease", "to": "page-store", "kind": "dependency", "label": "Binds (id, generation, epoch) on demand", "toSide": "top" },
+    { "id": "cpu-implements-store", "from": "cpu-pages", "to": "page-store", "kind": "realization", "label": "RAM pages" },
+    { "id": "cuda-implements-store", "from": "cuda-pages", "to": "page-store", "kind": "realization", "label": "VRAM slabs" }
   ],
   "cards": [
     {
       "dot": "cyan",
       "title": "Phase 1 slots",
       "items": [
-        "Five slots start as Unused. Only Waiting and Running chats occupy slots. Each SlotInfo records state and turn order.",
-        "A slot is reusable immediately after retirement. It keeps the Finished, Cancelled or Failed outcome until the next submission takes it.",
-        "Sources show the selection policy before extraction at f3af369."
+        "The scheduler tracks up to five Waiting or Running slots. GenerationManager keeps the request and event sequence for each slot.",
+        "A slot starts Unused and retains Finished, Cancelled or Failed until reused.",
+        "CPU batches running rows. CUDA rotates one request per turn."
       ]
     },
     {
       "dot": "violet",
-      "title": "CPU turns",
+      "title": "Phase 2 · Atomic reservation",
       "items": [
-        "Alternate one whole prompt with all running rows when both are ready.",
-        "If the oldest prompt cannot get page credits, decode running chats and retry it later."
+        "Ready reserves all prompt and output pages per request, even on a prefix hit. Wait and Reject spend no credits.",
+        "Wait lets running chats advance before retry. Reject ends an oversized request and frees the slot."
       ]
     },
     {
       "dot": "emerald",
-      "title": "Single-request turns",
+      "title": "#88 · Full pages shared by handle",
       "items": [
-        "CUDA rotates one chat at a time, preserving arrival and turn order.",
-        "The CPU and CUDA decoders retain their own page pools. Cancellation releases the matching request’s slot and working KV."
+        "ModelRunner asks KVBlockLease to attach exact matches before binding the decoder. The last prompt token still runs through the model for logits.",
+        "After prefill, the lease publishes complete 16-token pages. New requests read those same pages and write their own tails.",
+        "KVBlockManager owns the PrefixCache index. The retention cap applies within the pool. Under pressure the manager evicts the least recently used leaf with no active readers.",
+        "CUDA waits for stream completion before publication or reuse. A failed drain quarantines the affected pages. NVIDIA runtime verification is pending."
       ]
     }
   ]

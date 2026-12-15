@@ -30,8 +30,10 @@ const std::string & ClientRequestId::value() const {
     return value_;
 }
 
-protocol::EngineRequestId RequestStreamRouter::register_request(GatewayEndpoint::ConnectionId connection,
-                                                                const ClientRequestId &       request_id) {
+protocol::EngineRequestId RequestStreamRouter::register_request(
+    GatewayEndpoint::ConnectionId connection,
+    const ClientRequestId &       request_id
+) {
     const auto duplicate = std::ranges::any_of(routes_, [&](const auto & entry) {
         const auto & route = entry.second;
         return route.connection == connection && route.client_request_id == request_id;
@@ -48,7 +50,8 @@ protocol::EngineRequestId RequestStreamRouter::register_request(GatewayEndpoint:
     return engine_request_id;
 }
 
-std::optional<RequestRoute> RequestStreamRouter::find(const protocol::EngineRequestId & request_id) const {
+std::optional<RequestRoute> RequestStreamRouter::find(const protocol::EngineRequestId & request_id
+) const {
     const auto route = routes_.find(request_id.value());
     if (route == routes_.end()) {
         return std::nullopt;
@@ -60,7 +63,9 @@ void RequestStreamRouter::finish(const protocol::EngineRequestId & request_id) {
     routes_.erase(request_id.value());
 }
 
-std::vector<protocol::EngineRequestId> RequestStreamRouter::disconnect(GatewayEndpoint::ConnectionId connection) {
+std::vector<protocol::EngineRequestId> RequestStreamRouter::disconnect(
+    GatewayEndpoint::ConnectionId connection
+) {
     std::vector<protocol::EngineRequestId> disconnected;
     std::erase_if(routes_, [&](const auto & entry) {
         if (entry.second.connection != connection) {

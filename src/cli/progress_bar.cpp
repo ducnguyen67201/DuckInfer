@@ -25,7 +25,8 @@ std::string format_bar(int percent, bool in_use = false) {
         bar.front() = '>';
     }
     std::ostringstream output;
-    output << std::setw(3) << (in_use && percent == 0 ? "<1" : std::to_string(percent)) << "% [" << bar << ']';
+    output << std::setw(3) << (in_use && percent == 0 ? "<1" : std::to_string(percent)) << "% ["
+           << bar << ']';
     return output.str();
 }
 
@@ -69,15 +70,17 @@ std::string ProgressBar::format_usage(std::size_t used, std::size_t capacity) {
     if (capacity == 0) {
         return "n/a";
     }
-    const auto percent =
-        static_cast<int>(100.0 * static_cast<double>(std::min(used, capacity)) / static_cast<double>(capacity));
+    const auto percent = static_cast<int>(
+        100.0 * static_cast<double>(std::min(used, capacity)) / static_cast<double>(capacity)
+    );
     return format_bar(percent, used > 0);
 }
 
 std::string ProgressBar::format_detail(const ProgressUpdate & progress, bool complete) {
     std::ostringstream output;
     if (progress.fraction) {
-        const int percent = complete ? 100 : static_cast<int>(std::clamp(*progress.fraction * 100.0, 0.0, 99.0));
+        const int percent =
+            complete ? 100 : static_cast<int>(std::clamp(*progress.fraction * 100.0, 0.0, 99.0));
         output << ' ' << format_bar(percent);
     }
     output << ' ' << progress.detail;
@@ -99,7 +102,8 @@ void ProgressBar::write_line(std::string detail, bool complete) {
         detail.push_back('\n');
     }
     std::ostringstream line;
-    line << (terminal_ ? "\r" : "") << palette_.apply(terminal_color::Style::Accent, label_) << detail;
+    line << (terminal_ ? "\r" : "") << palette_.apply(terminal_color::Style::Accent, label_)
+         << detail;
     std::cerr << line.str();
 }
 

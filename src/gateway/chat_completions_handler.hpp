@@ -22,7 +22,8 @@ namespace duckinfer {
 class ChatCompletionsHandler {
   public:
     using GenerationCallback = std::function<void(protocol::GenerationResult)>;
-    using Generate = std::function<bool(std::vector<std::uint32_t>, std::uint32_t, SamplingConfig, GenerationCallback)>;
+    using Generate           = std::function<
+                  bool(std::vector<std::uint32_t>, std::uint32_t, SamplingConfig, GenerationCallback)>;
 
     struct StreamCallbacks {
         std::function<void(std::uint32_t)>      token;
@@ -30,16 +31,18 @@ class ChatCompletionsHandler {
         std::shared_ptr<const std::atomic_bool> cancelled;
     };
 
-    using StreamGenerate =
-        std::function<bool(std::vector<std::uint32_t>, std::uint32_t, SamplingConfig, StreamCallbacks)>;
+    using StreamGenerate = std::function<
+        bool(std::vector<std::uint32_t>, std::uint32_t, SamplingConfig, StreamCallbacks)>;
 
     ChatCompletionsHandler(std::string model_id, const std::filesystem::path & tokenizer_snapshot);
 
-    void                reply(std::string_view            body,
-                              const Generate &            generate,
-                              GatewayEndpoint::HttpReply  respond,
-                              const StreamGenerate &      stream_generate = {},
-                              GatewayEndpoint::HttpStream stream          = {});
+    void reply(
+        std::string_view            body,
+        const Generate &            generate,
+        GatewayEndpoint::HttpReply  respond,
+        const StreamGenerate &      stream_generate = {},
+        GatewayEndpoint::HttpStream stream          = {}
+    );
     static HttpResponse unavailable();
 
   private:

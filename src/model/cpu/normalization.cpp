@@ -14,7 +14,12 @@
 
 namespace duckinfer::model::cpu {
 
-Normalization::Normalization(Kernel kernel, float epsilon, std::vector<float> scale, std::vector<float> bias) :
+Normalization::Normalization(
+    Kernel             kernel,
+    float              epsilon,
+    std::vector<float> scale,
+    std::vector<float> bias
+) :
     kernel_(kernel),
     epsilon_(epsilon),
     scale_(std::move(scale)),
@@ -27,7 +32,8 @@ std::vector<float> Normalization::apply(std::span<const float> input) const {
     return kernel_(input, *this);
 }
 
-std::vector<float> Normalization::rms_norm(std::span<const float> input, const Normalization & norm) {
+std::vector<float>
+Normalization::rms_norm(std::span<const float> input, const Normalization & norm) {
     const auto         width          = norm.scale_.size();
     const auto         width_as_float = static_cast<float>(width);
     std::vector<float> normalized(input.size());
@@ -43,7 +49,8 @@ std::vector<float> Normalization::rms_norm(std::span<const float> input, const N
     return normalized;
 }
 
-std::vector<float> Normalization::layer_norm(std::span<const float> input, const Normalization & norm) {
+std::vector<float>
+Normalization::layer_norm(std::span<const float> input, const Normalization & norm) {
     const auto         width           = norm.scale_.size();
     const auto         width_as_double = static_cast<double>(width);
     std::vector<float> normalized(input.size());
@@ -58,8 +65,9 @@ std::vector<float> Normalization::layer_norm(std::span<const float> input, const
         }
         const auto inverse_stddev = 1.0 / std::sqrt((square_sum / width_as_double) + norm.epsilon_);
         for (std::size_t feature = 0; feature < width; ++feature) {
-            const auto centered          = static_cast<double>(row[feature]) - mean;
-            const auto value             = (centered * inverse_stddev) * norm.scale_[feature] + norm.bias_[feature];
+            const auto centered = static_cast<double>(row[feature]) - mean;
+            const auto value =
+                (centered * inverse_stddev) * norm.scale_[feature] + norm.bias_[feature];
             normalized[offset + feature] = static_cast<float>(value);
         }
     }
@@ -85,8 +93,11 @@ Normalization build_norm(NormConfig config, const TensorView & scale, const Tens
             if (bias != nullptr && bias->shape != scale.shape) {
                 throw std::invalid_argument("LayerNorm bias shape must match its scale shape");
             }
-            return { Normalization::layer_norm, epsilon, read_floats(scale),
-                     bias == nullptr ? std::vector<float>(scale.shape.front(), 0.0F) : read_floats(*bias) };
+            return { Normalization::layer_norm,
+                     epsilon,
+                     read_floats(scale),
+                     bias == nullptr ? std::vector<float>(scale.shape.front(), 0.0F) :
+                                       read_floats(*bias) };
     }
     throw std::invalid_argument("Unsupported CPU normalization kind");
 }

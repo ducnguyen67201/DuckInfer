@@ -21,9 +21,11 @@ namespace memory_detail {
 
 using ReadFile = std::function<std::optional<std::string>(const std::string &)>;
 
-MemorySnapshot linux_memory(const ReadFile &           read_file,
-                            std::optional<std::size_t> address_limit,
-                            std::optional<std::size_t> data_limit = std::nullopt);
+MemorySnapshot linux_memory(
+    const ReadFile &           read_file,
+    std::optional<std::size_t> address_limit,
+    std::optional<std::size_t> data_limit = std::nullopt
+);
 
 struct MacPages {
     std::size_t free;

@@ -85,11 +85,13 @@ class EngineProcess::Impl {
         uv_loop_close(&loop_);
     }
 
-    void start(const std::optional<std::string> & model_source,
-               model::DeviceSpec                  device,
-               bool                               log_kv_cache,
-               bool                               verbose,
-               const model::cpu::MemoryOptions &  memory) {
+    void start(
+        const std::optional<std::string> & model_source,
+        model::DeviceSpec                  device,
+        bool                               log_kv_cache,
+        bool                               verbose,
+        const model::cpu::MemoryOptions &  memory
+    ) {
         check_uv(uv_pipe_init(&loop_, &output_, 0), "Initialize the engine output pipe");
         check_uv(uv_timer_init(&loop_, &startup_timer_), "Initialize the engine startup timer");
         check_uv(uv_async_init(&loop_, &stop_, on_stop), "Initialize the engine shutdown signal");
@@ -106,11 +108,19 @@ class EngineProcess::Impl {
         // The engine resolves auto after reading the model's config.
         spawn(model_source, device, log_kv_cache, verbose, memory);
 
-        check_uv(uv_read_start(reinterpret_cast<uv_stream_t *>(&output_), allocate_output, on_engine_output),
-                 "Read engine readiness");
+        check_uv(
+            uv_read_start(
+                reinterpret_cast<uv_stream_t *>(&output_),
+                allocate_output,
+                on_engine_output
+            ),
+            "Read engine readiness"
+        );
         const auto startup_timeout = model_source ? MODEL_STARTUP_TIMEOUT_MS : STARTUP_TIMEOUT_MS;
-        check_uv(uv_timer_start(&startup_timer_, on_startup_timeout, startup_timeout, 0),
-                 "Start the engine startup timer");
+        check_uv(
+            uv_timer_start(&startup_timer_, on_startup_timeout, startup_timeout, 0),
+            "Start the engine startup timer"
+        );
         uv_run(&loop_, UV_RUN_DEFAULT);
 
         if (!startup_error_.empty()) {
@@ -119,10 +129,12 @@ class EngineProcess::Impl {
         if (uv_is_active(reinterpret_cast<uv_handle_t *>(&child_)) == 0) {
             throw std::runtime_error("The engine process exited before startup completed");
         }
-        endpoint_ = parse_ready_endpoint(std::string_view(readiness_line_.data(), readiness_length_));
+        endpoint_ =
+            parse_ready_endpoint(std::string_view(readiness_line_.data(), readiness_length_));
         if (model_source) {
             const terminal_color::Palette diagnostics(stderr);
-            std::cerr << diagnostics.apply(terminal_color::Style::Accent, "Engine PID:") << ' ' << child_.pid << '\n';
+            std::cerr << diagnostics.apply(terminal_color::Style::Accent, "Engine PID:") << ' '
+                      << child_.pid << '\n';
         }
 
         uv_close(reinterpret_cast<uv_handle_t *>(&startup_timer_), nullptr);
@@ -139,14 +151,19 @@ class EngineProcess::Impl {
     void watch_startup_signal(uv_signal_t & watcher, int signal) {
         check_uv(uv_signal_init(&loop_, &watcher), "Initialize the engine startup signal watcher");
         watcher.data = this;
-        check_uv(uv_signal_start(&watcher, on_startup_signal, signal), "Watch for engine startup interruption");
+        check_uv(
+            uv_signal_start(&watcher, on_startup_signal, signal),
+            "Watch for engine startup interruption"
+        );
     }
 
-    void spawn(const std::optional<std::string> & model_source,
-               model::DeviceSpec                  device,
-               bool                               log_kv_cache,
-               bool                               verbose,
-               const model::cpu::MemoryOptions &  memory) {
+    void spawn(
+        const std::optional<std::string> & model_source,
+        model::DeviceSpec                  device,
+        bool                               log_kv_cache,
+        bool                               verbose,
+        const model::cpu::MemoryOptions &  memory
+    ) {
         auto                executable        = executable_path();
         std::string         mode              = "engine";
         std::string         automatic         = "--automatic";
@@ -193,9 +210,16 @@ class EngineProcess::Impl {
         check_uv(uv_spawn(&loop_, &child_, &options), "Start the engine process");
     }
 
-    static void allocate_output(uv_handle_t * handle, [[maybe_unused]] std::size_t suggested_size, uv_buf_t * buffer) {
+    static void allocate_output(
+        uv_handle_t *                handle,
+        [[maybe_unused]] std::size_t suggested_size,
+        uv_buf_t *                   buffer
+    ) {
         auto & self = *static_cast<Impl *>(handle->data);
-        *buffer     = uv_buf_init(self.output_buffer_.data(), static_cast<unsigned int>(self.output_buffer_.size()));
+        *buffer     = uv_buf_init(
+            self.output_buffer_.data(),
+            static_cast<unsigned int>(self.output_buffer_.size())
+        );
     }
 
     static void on_engine_output(uv_stream_t * stream, ssize_t length, const uv_buf_t * buffer) {
@@ -204,7 +228,8 @@ class EngineProcess::Impl {
             uv_close(reinterpret_cast<uv_handle_t *>(stream), nullptr);
             self.finish_startup("The engine output closed before it reported readiness");
         } else if (length > 0 && !self.startup_complete_) {
-            self.receive_readiness(std::string_view(buffer->base, static_cast<std::size_t>(length)));
+            self.receive_readiness(std::string_view(buffer->base, static_cast<std::size_t>(length))
+            );
         }
     }
 
@@ -236,8 +261,10 @@ class EngineProcess::Impl {
         auto & self = *static_cast<Impl *>(process->data);
         uv_close(reinterpret_cast<uv_handle_t *>(process), nullptr);
         const bool exited_successfully = exit_status == 0 && signal == 0;
-        self.finish_startup(exited_successfully ? "The engine process exited before it reported readiness" :
-                                                  "The engine process failed before it reported readiness");
+        self.finish_startup(
+            exited_successfully ? "The engine process exited before it reported readiness" :
+                                  "The engine process failed before it reported readiness"
+        );
     }
 
     void finish_startup(std::string_view error) {
@@ -263,7 +290,8 @@ class EngineProcess::Impl {
                     uv_close(handle, nullptr);
                 }
             },
-            nullptr);
+            nullptr
+        );
     }
 
     uv_loop_t             loop_{};
@@ -286,11 +314,13 @@ void EngineProcess::initialize(int argc, char ** argv) {
     uv_setup_args(argc, argv);
 }
 
-EngineProcess::EngineProcess(const std::optional<std::string> & model_source,
-                             model::DeviceSpec                  device,
-                             bool                               log_kv_cache,
-                             bool                               verbose,
-                             model::cpu::MemoryOptions          memory) :
+EngineProcess::EngineProcess(
+    const std::optional<std::string> & model_source,
+    model::DeviceSpec                  device,
+    bool                               log_kv_cache,
+    bool                               verbose,
+    model::cpu::MemoryOptions          memory
+) :
     impl_(std::make_unique<Impl>()) {
     impl_->start(model_source, device, log_kv_cache, verbose, memory);
 }

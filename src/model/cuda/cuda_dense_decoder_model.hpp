@@ -14,27 +14,29 @@ namespace duckinfer::model::cuda {
 int  require_device(DeviceSpec device);
 void require_cuda_support(const DenseDecoderConfig & config);
 
-class CudaKVPagePool;
-
 class CudaDenseDecoderModel final : public DecoderModel {
   public:
     // The family adapter binds tensor views and validates their shapes.
-    CudaDenseDecoderModel(const DenseDecoderConfig & config,
-                          const DenseModelTensors &  tensors,
-                          int                        device,
-                          std::optional<std::size_t> kv_budget_bytes = std::nullopt);
+    CudaDenseDecoderModel(
+        const DenseDecoderConfig & config,
+        const DenseModelTensors &  tensors,
+        int                        device,
+        std::optional<std::size_t> kv_budget_bytes = std::nullopt
+    );
 
-    DecoderLimits                   limits() const override;
-    std::unique_ptr<DecoderRequest> start_request() const override;
-    bool                            can_start_request(std::size_t token_capacity) const override;
-    std::unique_ptr<DecoderRequest> start_request_with_capacity(std::size_t token_capacity) const override;
+    DecoderLimits                limits() const override;
+    std::unique_ptr<KVPageStore> make_page_store(
+        std::optional<std::size_t> max_pages = std::nullopt
+    ) const override;
+    std::unique_ptr<DecoderRequest> bind_request(std::unique_ptr<KVBlockLease> blocks
+    ) const override;
 
   private:
     struct Weights;
     class Request;
 
-    std::shared_ptr<const Weights>  weights_;
-    std::shared_ptr<CudaKVPagePool> kv_pool_;
+    std::shared_ptr<const Weights> weights_;
+    std::size_t                    max_pages_;
 };
 
 }  // namespace duckinfer::model::cuda

@@ -40,7 +40,9 @@ const std::string & read_string(const Json & message, const char * key) {
 std::uint64_t read_sequence(const Json & message, const char * key) {
     const auto & field = required_field(message, key);
     if (!field.is_number_unsigned()) {
-        throw std::invalid_argument(std::string("Expected a nonnegative integer for IPC message field: ") + key);
+        throw std::invalid_argument(
+            std::string("Expected a nonnegative integer for IPC message field: ") + key
+        );
     }
     return field.get<std::uint64_t>();
 }
@@ -57,27 +59,34 @@ std::uint32_t read_uint32(const Json & field, const char * key) {
             return static_cast<std::uint32_t>(value);
         }
     }
-    throw std::invalid_argument(std::string("Expected a uint32 integer for IPC message field: ") + key);
+    throw std::invalid_argument(
+        std::string("Expected a uint32 integer for IPC message field: ") + key
+    );
 }
 
 bool read_bool(const Json & message, const char * key) {
     const auto & field = required_field(message, key);
     if (!field.is_boolean()) {
-        throw std::invalid_argument(std::string("Expected a boolean for IPC message field: ") + key);
+        throw std::invalid_argument(
+            std::string("Expected a boolean for IPC message field: ") + key
+        );
     }
     return field.get<bool>();
 }
 
 void check_generation_budget(std::uint32_t max_new_tokens) {
     if (max_new_tokens == 0 || max_new_tokens > MAX_GENERATION_TOKENS) {
-        throw std::invalid_argument("IPC max_new_tokens must be between 1 and " +
-                                    std::to_string(MAX_GENERATION_TOKENS));
+        throw std::invalid_argument(
+            "IPC max_new_tokens must be between 1 and " + std::to_string(MAX_GENERATION_TOKENS)
+        );
     }
 }
 
 void check_generation_sequence(std::uint32_t sequence) {
     if (sequence == 0 || sequence > MAX_GENERATION_TOKENS) {
-        throw std::invalid_argument("Generated token IPC sequence is outside the generation token limit");
+        throw std::invalid_argument(
+            "Generated token IPC sequence is outside the generation token limit"
+        );
     }
 }
 
@@ -112,7 +121,9 @@ Submit read_submit(const Json & message) {
 
 void check_message_size(std::string_view payload) {
     if (payload.size() > MAX_MESSAGE_BYTES) {
-        throw std::invalid_argument("IPC message exceeds the " + std::to_string(MAX_MESSAGE_BYTES) + "-byte limit");
+        throw std::invalid_argument(
+            "IPC message exceeds the " + std::to_string(MAX_MESSAGE_BYTES) + "-byte limit"
+        );
     }
 }
 
@@ -143,7 +154,8 @@ std::string dump_generation_message(const Json & message) {
     return payload;
 }
 
-template <typename Result> Result read_generation_result(const Json & message, std::string_view type) {
+template <typename Result>
+Result read_generation_result(const Json & message, std::string_view type) {
     if (type == "generated") {
         return Generated{
             .request_id  = read_request_id(message),
@@ -175,7 +187,8 @@ template <typename Result> Result read_event(const Json & message, std::string_v
     throw std::invalid_argument("Expected a Delta or Finished IPC message");
 }
 
-template <typename Result> Result read_generation_update(const Json & message, std::string_view type) {
+template <typename Result>
+Result read_generation_update(const Json & message, std::string_view type) {
     if (type == "generated_token") {
         const auto sequence = read_uint32(required_field(message, "seq"), "seq");
         check_generation_sequence(sequence);
@@ -277,15 +290,17 @@ Request decode_request(std::string_view payload) {
         return read_submit(message);
     }
     if (type == "generate") {
-        const auto max_new_tokens = read_uint32(required_field(message, "max_new_tokens"), "max_new_tokens");
+        const auto max_new_tokens =
+            read_uint32(required_field(message, "max_new_tokens"), "max_new_tokens");
         check_generation_budget(max_new_tokens);
         const auto sampling = message.find("sampling");
         return Generate{
             .request_id     = read_request_id(message),
             .token_ids      = read_token_ids(message, MAX_MESSAGE_BYTES),
             .max_new_tokens = max_new_tokens,
-            .sampling       = sampling == message.end() ? SamplingConfig{} : sampling_json::parse(*sampling),
-            .stream         = message.contains("stream") && read_bool(message, "stream"),
+            .sampling =
+                sampling == message.end() ? SamplingConfig{} : sampling_json::parse(*sampling),
+            .stream = message.contains("stream") && read_bool(message, "stream"),
         };
     }
     if (type == "cancel_generation") {

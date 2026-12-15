@@ -42,7 +42,8 @@ Scheduler::Turn Scheduler::next() {
         // Round-robin compares the queue heads in arrival and rotation order.
         const bool prefill =
             running_.empty() ||
-            (mode_ == Mode::BatchedDecode ? prefill_next_ : slots_[pending].order < slots_[running_.front()].order);
+            (mode_ == Mode::BatchedDecode ? prefill_next_ :
+                                            slots_[pending].order < slots_[running_.front()].order);
         if (prefill) {
             prefill_next_ = false;
             return Turn(pending);
@@ -85,7 +86,8 @@ void Scheduler::keep_running(Slot slot) {
 }
 
 bool Scheduler::retire(Slot slot, RequestState outcome) {
-    if (outcome != RequestState::Finished && outcome != RequestState::Cancelled && outcome != RequestState::Failed) {
+    if (outcome != RequestState::Finished && outcome != RequestState::Cancelled &&
+        outcome != RequestState::Failed) {
         return false;
     }
     if (slot >= slots_.size() || !slots_[slot].active()) {

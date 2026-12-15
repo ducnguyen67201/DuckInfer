@@ -300,7 +300,7 @@ def check_cpu_ram_logs(logs):
     assert len(completed) == 4, completed
     for i, (line, prefix_blocks) in enumerate(zip(completed, (1, 1, 2, 2)), 1):
         assert f"request_id=chat-{i} " in line and re.search(r"engine_rss=(?:[\d.]+ \w+|n/a) ", line), line
-        # Each 17-token prompt needs two pages. The next chat can reuse both.
+        # One page per distinct full prefix stays in the pool. Each 17-token prompt needs one private tail.
         admitted, prefilled = [item for item in logs if f"CPU KV request_id=chat-{i} " in item
                                and "phase=decode" not in item]
         assert logs.index(admitted) < logs.index(prefilled) < logs.index(line), logs
@@ -308,8 +308,10 @@ def check_cpu_ram_logs(logs):
         assert "phase=prefilled" in prefilled and f"working_in_use=512 B pages=2/{capacity}" in prefilled, prefilled
         assert f"{200 // capacity}% [" in prefilled and "] reserved_pages=2" in prefilled, prefilled
         assert f"prefix_kv={prefix_blocks * 256} B/64.0 MiB" in prefilled, prefilled
-        assert "working_kv=512 B/" in line and "working_in_use=0 B " in line, line
+        assert f"prefix_idle={(prefix_blocks - 1) * 256} B " in prefilled, prefilled
+        assert f"working_kv={(prefix_blocks + 1) * 256} B/" in line and "working_in_use=0 B " in line, line
         assert f"prefix_kv={prefix_blocks * 256} B/64.0 MiB" in line, line
+        assert f"prefix_idle={prefix_blocks * 256} B " in line, line
         assert f"hit_pct={0.0 if i % 2 else 94.1}" in line, line
 
 
@@ -541,7 +543,8 @@ def check_cpu_memory(binary, model):
                         memory_options=("--memory-utilization", "0.60", "--cpu-kv-cache-mib", "2"))
     [startup] = [line for line in logs if "CPU memory " in line]
     assert all(value in startup for value in ("utilization=0.6 ", "max_pages=5 ", "allocated_pages=0 ",
-                                               "prefix_growth=1048576B ", "binding=manual ")), startup
+                                               "prefix_growth=0B ", "prefix_cap=1048576B ",
+                                               "prefix_index_estimate=512B ", "binding=manual ")), startup
 
     def event(part):
         return next(index for index, line in enumerate(logs) if part in line)

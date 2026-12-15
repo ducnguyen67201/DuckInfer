@@ -33,11 +33,13 @@ class GatewayEndpoint {
     // Invoke the reply and stream operations on the endpoint's I/O thread.
     using ChatHandler                = std::function<void(std::string_view, HttpReply, HttpStream)>;
 
-    GatewayEndpoint(boost::asio::io_context &  io,
-                    std::uint16_t              port,
-                    WebSocketMessageHandler    on_websocket_message,
-                    WebSocketDisconnectHandler on_websocket_disconnect,
-                    ChatHandler                on_chat);
+    GatewayEndpoint(
+        boost::asio::io_context &  io,
+        std::uint16_t              port,
+        WebSocketMessageHandler    on_websocket_message,
+        WebSocketDisconnectHandler on_websocket_disconnect,
+        ChatHandler                on_chat
+    );
     ~GatewayEndpoint();
 
     GatewayEndpoint(const GatewayEndpoint &)             = delete;

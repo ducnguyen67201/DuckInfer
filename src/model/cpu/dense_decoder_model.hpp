@@ -8,22 +8,25 @@
 
 namespace duckinfer::model::cpu {
 
-// The two families bind different tensors, then share one CPU admission and execution path.
+// The two families bind different tensors, then share one CPU execution path.
 class DenseDecoderModel : public DecoderModel {
   public:
     DecoderLimits limits() const final { return decoder_.limits(); }
 
-    std::unique_ptr<DecoderRequest> start_request() const final { return decoder_.start_request(); }
+    std::unique_ptr<KVPageStore> make_page_store(
+        std::optional<std::size_t> max_pages = std::nullopt
+    ) const final {
+        return decoder_.make_page_store(max_pages);
+    }
 
-    bool can_start_request(std::size_t tokens) const final { return decoder_.can_start_request(tokens); }
-
-    std::unique_ptr<DecoderRequest> start_request_with_capacity(std::size_t tokens) const final {
-        return decoder_.start_request_with_capacity(tokens);
+    std::unique_ptr<DecoderRequest> bind_request(std::unique_ptr<KVBlockLease> blocks) const final {
+        return decoder_.bind_request(std::move(blocks));
     }
 
     bool supports_decode_batch() const noexcept final { return true; }
 
-    std::optional<std::vector<float>> forward_decode_batch(std::span<const DecodeBatchRow> rows) const final {
+    std::optional<std::vector<float>> forward_decode_batch(std::span<const DecodeBatchRow> rows
+    ) const final {
         return decoder_.forward_decode_batch(rows);
     }
 

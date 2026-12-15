@@ -39,8 +39,9 @@ class ExecutionBackend {
   public:
     virtual ~ExecutionBackend() = default;
 
-    virtual std::unique_ptr<BackendTensor> prepare_tensor(const model::TensorView & tensor) const = 0;
-    virtual std::vector<std::byte>         read_back(const BackendTensor & tensor) const          = 0;
+    virtual std::unique_ptr<BackendTensor> prepare_tensor(const model::TensorView & tensor
+    ) const                                                                              = 0;
+    virtual std::vector<std::byte>         read_back(const BackendTensor & tensor) const = 0;
 };
 
 }  // namespace duckinfer

@@ -9,8 +9,11 @@ namespace duckinfer::transport {
 
 void validate_ipc_address(std::string_view address) {
     constexpr std::string_view IPC_PREFIX = "ipc://";
-    if (!address.starts_with(IPC_PREFIX) || address.size() == IPC_PREFIX.size() || address == "ipc://*") {
-        throw std::invalid_argument("Expected a concrete local endpoint such as ipc:///tmp/duckinfer/engine.sock");
+    if (!address.starts_with(IPC_PREFIX) || address.size() == IPC_PREFIX.size() ||
+        address == "ipc://*") {
+        throw std::invalid_argument(
+            "Expected a concrete local endpoint such as ipc:///tmp/duckinfer/engine.sock"
+        );
     }
 }
 

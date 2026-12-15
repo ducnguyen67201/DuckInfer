@@ -28,12 +28,15 @@ void require_cpu_support(const Qwen2Config & config) {
 
 DenseDecoderConfig require_dense_config(const Qwen2Config & config, std::string_view device) {
     const auto model_and_device = "Qwen2 " + std::string(device);
-    if (config.uses_sliding_attention || config.uses_rope_scaling || config.uses_custom_head_width ||
-        config.hidden_act != "silu") {
-        throw std::invalid_argument(model_and_device +
-                                    " requires full attention, standard RoPE, default head width, and SiLU");
+    if (config.uses_sliding_attention || config.uses_rope_scaling ||
+        config.uses_custom_head_width || config.hidden_act != "silu") {
+        throw std::invalid_argument(
+            model_and_device +
+            " requires full attention, standard RoPE, default head width, and SiLU"
+        );
     }
-    const auto dense_config = dense_decoder_config(config, { NormKind::RmsNorm, config.rms_norm_eps });
+    const auto dense_config =
+        dense_decoder_config(config, { NormKind::RmsNorm, config.rms_norm_eps });
     require_dense_support(dense_config, model_and_device);
     return dense_config;
 }

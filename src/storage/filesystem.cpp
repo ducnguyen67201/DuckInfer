@@ -43,7 +43,9 @@ StagingDirectory::StagingDirectory(const fs::path & parent, std::string_view pre
             return;
         }
     }
-    throw std::runtime_error("Could not create a temporary directory in '" + path_to_utf8(parent) + "'");
+    throw std::runtime_error(
+        "Could not create a temporary directory in '" + path_to_utf8(parent) + "'"
+    );
 }
 
 StagingDirectory::~StagingDirectory() {

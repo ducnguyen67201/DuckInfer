@@ -29,9 +29,11 @@ bool                  is_hugging_face_model_id(std::string_view source);
 std::filesystem::path default_checkpoint_cache();
 
 std::vector<CachedModel> list_cached_models(const std::filesystem::path & cache_root);
-bool                     remove_cached_model(std::string_view              model_id,
-                                             const std::filesystem::path & cache_root,
-                                             const CacheRemovalProgress &  on_progress = {});
+bool                     remove_cached_model(
+                        std::string_view              model_id,
+                        const std::filesystem::path & cache_root,
+                        const CacheRemovalProgress &  on_progress = {}
+                    );
 
 namespace checkpoint_cache {
 
@@ -49,18 +51,30 @@ struct SnapshotPublication {
     bool                  published_from_staging;
 };
 
-std::filesystem::path model_directory(const std::filesystem::path & cache_root, std::string_view model_id);
-std::optional<std::filesystem::path> cached_snapshot_path(const std::filesystem::path & model_directory);
-std::filesystem::path prepare_snapshot_directory(const std::filesystem::path & staging, std::string_view revision);
-bool                  has_checkpoint(const std::filesystem::path & snapshot);
-bool                  has_tokenizer(const std::filesystem::path & snapshot);
+std::filesystem::path
+model_directory(const std::filesystem::path & cache_root, std::string_view model_id);
+std::optional<std::filesystem::path> cached_snapshot_path(
+    const std::filesystem::path & model_directory
+);
+std::filesystem::path
+     prepare_snapshot_directory(const std::filesystem::path & staging, std::string_view revision);
+bool has_checkpoint(const std::filesystem::path & snapshot);
+bool has_tokenizer(const std::filesystem::path & snapshot);
 
 // Returns the active snapshot if another process published the model first.
-SnapshotPublication publish_snapshot(const std::filesystem::path & model_directory,
-                                     storage::StagingDirectory &   staging,
-                                     const std::filesystem::path & staged_snapshot);
-void publish_snapshot_file(const std::filesystem::path & staged, const std::filesystem::path & destination);
-void publish_checkpoint_files(const std::filesystem::path & staged, const std::filesystem::path & snapshot);
+SnapshotPublication publish_snapshot(
+    const std::filesystem::path & model_directory,
+    storage::StagingDirectory &   staging,
+    const std::filesystem::path & staged_snapshot
+);
+void publish_snapshot_file(
+    const std::filesystem::path & staged,
+    const std::filesystem::path & destination
+);
+void publish_checkpoint_files(
+    const std::filesystem::path & staged,
+    const std::filesystem::path & snapshot
+);
 
 }  // namespace checkpoint_cache
 }  // namespace duckinfer::model

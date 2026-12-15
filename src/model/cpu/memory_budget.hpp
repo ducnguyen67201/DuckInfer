@@ -16,7 +16,8 @@ namespace duckinfer::model::cpu {
 struct MemoryCosts {
     std::size_t page_bytes;
     std::size_t context_pages;
-    std::size_t prefix_growth;
+    std::size_t
+        prefix_cap_bytes;  // Retained pages share the working pool. Only the index needs extra RAM.
     std::size_t fixed_runtime;
     std::size_t metadata_per_page = 0;
     std::size_t scratch_per_row   = 0;
@@ -35,9 +36,14 @@ struct MemoryBudget {
     bool                       complete;
 };
 
-MemoryCosts estimate_memory_costs(const DenseDecoderConfig & config, std::size_t prefix_growth, bool serving);
+MemoryCosts
+estimate_memory_costs(const DenseDecoderConfig & config, std::size_t prefix_bytes, bool serving);
 
-MemoryBudget plan_memory(const MemorySnapshot & snapshot, const MemoryOptions & options, const MemoryCosts & costs);
+MemoryBudget plan_memory(
+    const MemorySnapshot & snapshot,
+    const MemoryOptions &  options,
+    const MemoryCosts &    costs
+);
 
 }  // namespace duckinfer::model::cpu
 

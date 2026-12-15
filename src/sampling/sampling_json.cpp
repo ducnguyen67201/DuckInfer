@@ -41,8 +41,8 @@ template <class Integer> Integer read_unsigned_integer(const Json & value, std::
 }  // namespace
 
 bool is_field(std::string_view name) {
-    return name == "temperature" || name == "top_k" || name == "min_p" || name == "top_p" || name == "seed" ||
-           name == "repetition_penalty";
+    return name == "temperature" || name == "top_k" || name == "min_p" || name == "top_p" ||
+           name == "seed" || name == "repetition_penalty";
 }
 
 SamplingConfig parse(const Json & object) {
@@ -85,7 +85,10 @@ SamplingConfig parse_model_defaults(const Json & object) {
     auto defaults = Json::object();
     if (do_sample != object.end() && *do_sample == true) {
         defaults["temperature"] = 1.0;
-        constexpr std::array<std::string_view, 4> SAMPLING_FIELDS{ "temperature", "top_k", "min_p", "top_p" };
+        constexpr std::array<std::string_view, 4> SAMPLING_FIELDS{ "temperature",
+                                                                   "top_k",
+                                                                   "min_p",
+                                                                   "top_p" };
         for (const auto name : SAMPLING_FIELDS) {
             const auto field = object.find(name);
             if (field != object.end() && !field->is_null()) {

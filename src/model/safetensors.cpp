@@ -38,21 +38,27 @@ struct TensorRange {
 };
 
 [[noreturn]] void fail(const std::filesystem::path & path, std::string_view reason) {
-    throw std::runtime_error("SafeTensors file '" + storage::path_to_utf8(path) + "': " + std::string(reason));
+    throw std::runtime_error(
+        "SafeTensors file '" + storage::path_to_utf8(path) + "': " + std::string(reason)
+    );
 }
 
-[[noreturn]] void fail_tensor(const std::filesystem::path & path,
-                              std::string_view              tensor_name,
-                              std::string_view              reason) {
+[[noreturn]] void fail_tensor(
+    const std::filesystem::path & path,
+    std::string_view              tensor_name,
+    std::string_view              reason
+) {
     std::string message = "Tensor '";
     message.append(tensor_name).append("': ").append(reason);
     fail(path, message);
 }
 
-void read_exact(std::ifstream &               file,
-                std::span<char>               buffer,
-                const std::filesystem::path & path,
-                std::string_view              part) {
+void read_exact(
+    std::ifstream &               file,
+    std::span<char>               buffer,
+    const std::filesystem::path & path,
+    std::string_view              part
+) {
     if (!std::in_range<std::streamsize>(buffer.size())) {
         fail(path, "Unsupported size for " + std::string(part));
     }
@@ -61,7 +67,8 @@ void read_exact(std::ifstream &               file,
     }
 }
 
-std::size_t read_header_size(std::ifstream & file, std::size_t file_size, const std::filesystem::path & path) {
+std::size_t
+read_header_size(std::ifstream & file, std::size_t file_size, const std::filesystem::path & path) {
     std::array<char, HEADER_PREFIX_BYTES> prefix{};
     read_exact(file, prefix, path, "the header length");
 
@@ -69,7 +76,8 @@ std::size_t read_header_size(std::ifstream & file, std::size_t file_size, const 
     for (const auto byte : std::views::reverse(prefix)) {
         header_size = (header_size << 8U) | static_cast<unsigned char>(byte);
     }
-    if (header_size == 0 || header_size > MAX_HEADER_BYTES || header_size > file_size - HEADER_PREFIX_BYTES) {
+    if (header_size == 0 || header_size > MAX_HEADER_BYTES ||
+        header_size > file_size - HEADER_PREFIX_BYTES) {
         fail(path, "Invalid header length");
     }
     return static_cast<std::size_t>(header_size);
@@ -105,18 +113,26 @@ Json parse_header(std::string_view text, const std::filesystem::path & path) {
     return header;
 }
 
-std::size_t read_tensor_size(const Json &                  value,
-                             std::string_view              field,
-                             std::string_view              tensor_name,
-                             const std::filesystem::path & path) {
+std::size_t read_tensor_size(
+    const Json &                  value,
+    std::string_view              field,
+    std::string_view              tensor_name,
+    const std::filesystem::path & path
+) {
     if (!value.is_number_unsigned() || !std::in_range<std::size_t>(value.get<std::uint64_t>())) {
         fail_tensor(path, tensor_name, "Expected a nonnegative integer for " + std::string(field));
     }
     return value.get<std::size_t>();
 }
 
-TensorDType read_dtype(std::string_view dtype_name, std::string_view tensor_name, const std::filesystem::path & path) {
-    constexpr std::array SUPPORTED_DTYPES{ TensorDType::BF16, TensorDType::FP16, TensorDType::FP32 };
+TensorDType read_dtype(
+    std::string_view              dtype_name,
+    std::string_view              tensor_name,
+    const std::filesystem::path & path
+) {
+    constexpr std::array SUPPORTED_DTYPES{ TensorDType::BF16,
+                                           TensorDType::FP16,
+                                           TensorDType::FP32 };
     for (const auto dtype : SUPPORTED_DTYPES) {
         if (dtype_name == safetensors_dtype_name(dtype)) {
             return dtype;
@@ -125,7 +141,8 @@ TensorDType read_dtype(std::string_view dtype_name, std::string_view tensor_name
     fail_tensor(path, tensor_name, "Unsupported dtype '" + std::string(dtype_name) + "'");
 }
 
-TensorRange read_tensor(std::string_view name, const Json & entry, const std::filesystem::path & path) {
+TensorRange
+read_tensor(std::string_view name, const Json & entry, const std::filesystem::path & path) {
     if (!entry.is_object()) {
         fail_tensor(path, name, "Expected a JSON object");
     }
@@ -133,8 +150,9 @@ TensorRange read_tensor(std::string_view name, const Json & entry, const std::fi
     const auto dtype_field = entry.find("dtype");
     const auto shape       = entry.find("shape");
     const auto offsets     = entry.find("data_offsets");
-    if (dtype_field == entry.end() || !dtype_field->is_string() || shape == entry.end() || !shape->is_array() ||
-        offsets == entry.end() || !offsets->is_array() || offsets->size() != 2) {
+    if (dtype_field == entry.end() || !dtype_field->is_string() || shape == entry.end() ||
+        !shape->is_array() || offsets == entry.end() || !offsets->is_array() ||
+        offsets->size() != 2) {
         fail_tensor(path, name, "Invalid dtype, shape, or data offsets");
     }
 
@@ -166,7 +184,8 @@ TensorRange read_tensor(std::string_view name, const Json & entry, const std::fi
     };
 }
 
-std::vector<TensorRange> read_ranges(const Json & header, std::size_t data_size, const std::filesystem::path & path) {
+std::vector<TensorRange>
+read_ranges(const Json & header, std::size_t data_size, const std::filesystem::path & path) {
     std::vector<TensorRange> ranges;
     ranges.reserve(header.size());
     for (const auto & [name, entry] : header.items()) {
@@ -241,8 +260,10 @@ std::string_view safetensors_dtype_name(TensorDType dtype) {
 float tensor_value(const TensorView & tensor, std::size_t index) {
     const auto element_size = tensor_element_size(tensor.dtype);
     if (index >= tensor.bytes.size() / element_size) {
-        throw std::out_of_range("Element index " + std::to_string(index) + " is out of range for tensor '" +
-                                tensor.name + "'");
+        throw std::out_of_range(
+            "Element index " + std::to_string(index) + " is out of range for tensor '" +
+            tensor.name + "'"
+        );
     }
 
     const auto    bytes = tensor.bytes.subspan(index * element_size, element_size);
@@ -268,7 +289,8 @@ SafetensorsFile::SafetensorsFile(const std::filesystem::path & path) {
         fail(path, "Could not open the file");
     }
     const auto file_end = static_cast<std::streamoff>(file.tellg());
-    if (!std::in_range<std::size_t>(file_end) || static_cast<std::size_t>(file_end) < HEADER_PREFIX_BYTES) {
+    if (!std::in_range<std::size_t>(file_end) ||
+        static_cast<std::size_t>(file_end) < HEADER_PREFIX_BYTES) {
         fail(path, "Invalid file length");
     }
     const auto file_size = static_cast<std::size_t>(file_end);
@@ -284,7 +306,12 @@ SafetensorsFile::SafetensorsFile(const std::filesystem::path & path) {
         fail(path, "Weight data is too large for the host buffer");
     }
     data_.resize(data_size);
-    read_exact(file, std::span(reinterpret_cast<char *>(data_.data()), data_.size()), path, "the weight data");
+    read_exact(
+        file,
+        std::span(reinterpret_cast<char *>(data_.data()), data_.size()),
+        path,
+        "the weight data"
+    );
 
     tensors_.reserve(ranges.size());
     const std::span<const std::byte> data = data_;

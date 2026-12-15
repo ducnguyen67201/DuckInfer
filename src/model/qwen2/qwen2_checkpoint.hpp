@@ -10,9 +10,10 @@
 
 namespace duckinfer::model::qwen2 {
 
-Qwen2Config       read_config(const nlohmann::json & json);
-void              validate_weights(const Qwen2Config & config, std::span<const TensorView> weights);
-DenseModelTensors bind_model_tensors(const Qwen2Config & config, std::span<const TensorView> weights);
+Qwen2Config read_config(const nlohmann::json & json);
+void        validate_weights(const Qwen2Config & config, std::span<const TensorView> weights);
+DenseModelTensors
+bind_model_tensors(const Qwen2Config & config, std::span<const TensorView> weights);
 
 }  // namespace duckinfer::model::qwen2
 

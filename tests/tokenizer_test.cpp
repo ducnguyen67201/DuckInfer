@@ -64,12 +64,15 @@ constexpr std::string_view WORDPIECE_JSON = R"json(
 }
 )json";
 
-template <typename Action> void expect_runtime_error(const Action & action, std::string_view diagnostic) {
+template <typename Action>
+void expect_runtime_error(const Action & action, std::string_view diagnostic) {
     try {
         action();
     } catch (const std::runtime_error & error) {
-        expect(std::string_view(error.what()).find(diagnostic) != std::string_view::npos,
-               "Unexpected tokenizer diagnostic: " + std::string(error.what()));
+        expect(
+            std::string_view(error.what()).find(diagnostic) != std::string_view::npos,
+            "Unexpected tokenizer diagnostic: " + std::string(error.what())
+        );
         return;
     }
     throw std::runtime_error("Expected a tokenizer exception");
@@ -79,8 +82,14 @@ void test_bpe(const fs::path & fixture) {
     write_file(fixture, BPE_JSON);
     const Tokenizer tokenizer(fixture);
 
-    expect(tokenizer.encode("ab") == std::vector<std::uint32_t>{ 3 }, "BPE encoded ab to the wrong ID");
-    expect(tokenizer.encode("abc") == std::vector<std::uint32_t>{ 5 }, "BPE applied the wrong merge order");
+    expect(
+        tokenizer.encode("ab") == std::vector<std::uint32_t>{ 3 },
+        "BPE encoded ab to the wrong ID"
+    );
+    expect(
+        tokenizer.encode("abc") == std::vector<std::uint32_t>{ 5 },
+        "BPE applied the wrong merge order"
+    );
 
     constexpr auto                   BYTES = "abc\0\xc3\xa9"sv;
     const std::vector<std::uint32_t> ids{ 5, 8, 6, 7 };
@@ -108,7 +117,8 @@ void test_bpe(const fs::path & fixture) {
         [&tokenizer] {
             static_cast<void>(tokenizer.encode("\xff"sv));
         },
-        "Could not encode text");
+        "Could not encode text"
+    );
 }
 
 void test_wordpiece(const fs::path & fixture) {
@@ -119,8 +129,14 @@ void test_wordpiece(const fs::path & fixture) {
 
     expect(tokenizer.encode(PROMPT) == ids, "WordPiece encoded the prompt to the wrong IDs");
     expect(tokenizer.decode(ids) == PROMPT, "WordPiece did not reconstruct the prompt");
-    expect(tokenizer.encode("missing") == std::vector<std::uint32_t>{ 0 }, "WordPiece did not use the unknown token");
-    expect(tokenizer.decode(std::array<std::uint32_t, 1>{ 4 }) == "[SEP]", "The decoder skipped a special token");
+    expect(
+        tokenizer.encode("missing") == std::vector<std::uint32_t>{ 0 },
+        "WordPiece did not use the unknown token"
+    );
+    expect(
+        tokenizer.decode(std::array<std::uint32_t, 1>{ 4 }) == "[SEP]",
+        "The decoder skipped a special token"
+    );
 
     auto stream = tokenizer.start_decode_stream();
     expect(stream.push(1) == "low", "The initial WordPiece was changed");
@@ -134,7 +150,8 @@ void test_invalid_files(const fs::path & directory) {
         [&directory] {
             static_cast<void>(Tokenizer(directory / "missing.json"));
         },
-        "Could not open tokenizer file");
+        "Could not open tokenizer file"
+    );
 
     const auto malformed = directory / "malformed.json";
     write_file(malformed, R"({"model":)");
@@ -142,7 +159,8 @@ void test_invalid_files(const fs::path & directory) {
         [&malformed] {
             static_cast<void>(Tokenizer(malformed));
         },
-        "Could not load tokenizer file");
+        "Could not load tokenizer file"
+    );
 }
 
 }  // namespace

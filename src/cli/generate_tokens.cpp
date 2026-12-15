@@ -5,6 +5,7 @@
 #include "engine/model_runner.hpp"
 #include "model/cpu/memory_options.hpp"
 #include "model/device.hpp"
+#include "model/family_config.hpp"
 #include "sampling/sampling_config.hpp"
 
 #include <algorithm>
@@ -73,14 +74,17 @@ constexpr std::array GENERATION_OPTIONS{
     GenerationOption{
         "--temperature",
         [](GenerationOptions & options, std::string_view value) {
-            options.sampling.temperature = read_real(value, "--temperature expects a finite number");
+            options.sampling.temperature =
+                read_real(value, "--temperature expects a finite number");
         },
     },
     GenerationOption{
         "--top-k",
         [](GenerationOptions & options, std::string_view value) {
-            options.sampling.top_k =
-                read_unsigned<std::uint32_t>(value, "--top-k expects an integer from 0 to 4294967295");
+            options.sampling.top_k = read_unsigned<std::uint32_t>(
+                value,
+                "--top-k expects an integer from 0 to 4294967295"
+            );
         },
     },
     GenerationOption{
@@ -105,7 +109,8 @@ constexpr std::array GENERATION_OPTIONS{
     GenerationOption{
         "--seed",
         [](GenerationOptions & options, std::string_view value) {
-            options.sampling.seed = read_unsigned<std::uint64_t>(value, "--seed expects an unsigned 64-bit integer");
+            options.sampling.seed =
+                read_unsigned<std::uint64_t>(value, "--seed expects an unsigned 64-bit integer");
         },
     },
 };
@@ -121,7 +126,9 @@ GenerationOptions parse_generation_options(std::span<const char * const> argumen
         const decltype(GENERATION_OPTIONS)::const_iterator option =
             std::ranges::find(GENERATION_OPTIONS, name, &GenerationOption::name);
         if (option == GENERATION_OPTIONS.end()) {
-            throw std::invalid_argument("Unknown generate-tokens option '" + std::string(name) + "'");
+            throw std::invalid_argument(
+                "Unknown generate-tokens option '" + std::string(name) + "'"
+            );
         }
         const auto index = static_cast<std::size_t>(option - GENERATION_OPTIONS.begin());
         if (seen[index]) {
@@ -153,11 +160,14 @@ bool generate_tokens(std::span<const char * const> arguments, std::ostream & out
     if (std::ranges::any_of(arguments.subspan(1), [](std::string_view argument) {
             return argument == MODEL_OPTION;
         })) {
-        throw std::invalid_argument("Specify the model only once with --model or a positional argument");
+        throw std::invalid_argument(
+            "Specify the model only once with --model or a positional argument"
+        );
     }
 
-    constexpr auto TOKEN_BUDGET_ERROR = "max-new-tokens must be a positive integer from 1 to 4294967295";
-    const auto     token_budget       = read_unsigned<std::uint32_t>(arguments[1], TOKEN_BUDGET_ERROR);
+    constexpr auto TOKEN_BUDGET_ERROR =
+        "max-new-tokens must be a positive integer from 1 to 4294967295";
+    const auto token_budget = read_unsigned<std::uint32_t>(arguments[1], TOKEN_BUDGET_ERROR);
     if (token_budget == 0) {
         throw std::invalid_argument(TOKEN_BUDGET_ERROR);
     }
@@ -166,8 +176,10 @@ bool generate_tokens(std::span<const char * const> arguments, std::ostream & out
     std::vector<std::uint32_t> prompt;
     prompt.reserve(remaining.size());
     while (!remaining.empty() && !std::string_view{ remaining.front() }.starts_with("--")) {
-        prompt.push_back(
-            read_unsigned<std::uint32_t>(remaining.front(), "token-id must be an integer from 0 to 4294967295"));
+        prompt.push_back(read_unsigned<std::uint32_t>(
+            remaining.front(),
+            "token-id must be an integer from 0 to 4294967295"
+        ));
         remaining = remaining.subspan(1);
     }
     if (prompt.empty()) {
@@ -180,10 +192,11 @@ bool generate_tokens(std::span<const char * const> arguments, std::ostream & out
     const auto check_config    = [&](const model::FamilyConfig & config) {
         selected_device = resolve_decoder_device(config, options.device);
     };
-    auto        checkpoint = load_generation_checkpoint(std::filesystem::path{ arguments[0] }, check_config);
+    auto checkpoint =
+        load_generation_checkpoint(std::filesystem::path{ arguments[0] }, check_config);
     ModelRunner runner(*checkpoint, selected_device);
     checkpoint.reset();
-    if (const auto plan = runner.configure_cpu_memory(options.memory, 0, false)) {
+    if (const auto plan = runner.configure_kv_memory(options.memory, 0, false)) {
         std::cerr << plan->diagnostics << '\n';
     }
     const auto result = nlohmann::json::object({

@@ -79,12 +79,17 @@ bool EngineWorker::enqueue_request(protocol::Submit request) {
     return enqueue(PendingRequest{ std::move(request), Clock::now() + REQUEST_TIMEOUT });
 }
 
-bool EngineWorker::enqueue_generation(protocol::Generate                      request,
-                                      GenerationHandler                       deliver,
-                                      TokenHandler                            on_token,
-                                      std::shared_ptr<const std::atomic_bool> cancelled) {
+bool EngineWorker::enqueue_generation(
+    protocol::Generate                      request,
+    GenerationHandler                       deliver,
+    TokenHandler                            on_token,
+    std::shared_ptr<const std::atomic_bool> cancelled
+) {
     return enqueue(PendingRequest{
-        PendingGeneration{ std::move(request), std::move(deliver), std::move(on_token), std::move(cancelled) },
+        PendingGeneration{ std::move(request),
+                           std::move(deliver),
+                           std::move(on_token),
+                           std::move(cancelled) },
         Clock::now() + GENERATION_TIMEOUT,
     });
 }
@@ -107,7 +112,8 @@ void EngineWorker::discard(std::span<const protocol::EngineRequestId> request_id
     const std::lock_guard lock(mutex_);
     std::erase_if(requests_, [&](const PendingRequest & pending) {
         const auto * request = std::get_if<protocol::Submit>(&pending.request);
-        return request != nullptr && std::ranges::find(request_ids, request->request_id) != request_ids.end();
+        return request != nullptr &&
+               std::ranges::find(request_ids, request->request_id) != request_ids.end();
     });
 }
 
@@ -119,14 +125,14 @@ bool EngineWorker::wait_for_work() {
     return !stopping_.load();
 }
 
-std::optional<EngineWorker::PendingRequest> EngineWorker::take_next_request(bool generation_available,
-                                                                            bool submit_available) {
+std::optional<EngineWorker::PendingRequest>
+EngineWorker::take_next_request(bool generation_available, bool submit_available) {
     const std::lock_guard lock(mutex_);
-    const auto            now  = Clock::now();
+    const auto            now = Clock::now();
     // A queued generation must not prevent a fixed WebSocket reply from being submitted.
-    const auto            next = std::ranges::find_if(requests_, [&](const PendingRequest & pending) {
-        return (pending.is_generation() ? generation_available : submit_available) || pending.cancelled() ||
-               now >= pending.deadline;
+    const auto next = std::ranges::find_if(requests_, [&](const PendingRequest & pending) {
+        return (pending.is_generation() ? generation_available : submit_available) ||
+               pending.cancelled() || now >= pending.deadline;
     });
     if (stopping_.load() || next == requests_.end()) {
         return std::nullopt;
@@ -137,12 +143,15 @@ std::optional<EngineWorker::PendingRequest> EngineWorker::take_next_request(bool
 }
 
 void EngineWorker::prepare_requests(std::vector<InFlightRequest> & active, bool admit_generations) {
-    auto generation_count = static_cast<std::size_t>(std::ranges::count_if(active, [](const auto & entry) {
-        return entry.pending.is_generation();
-    }));
+    auto generation_count =
+        static_cast<std::size_t>(std::ranges::count_if(active, [](const auto & entry) {
+            return entry.pending.is_generation();
+        }));
     bool submit_available = generation_count == active.size();
-    while (auto pending = take_next_request(admit_generations && generation_count < protocol::MAX_ACTIVE_GENERATIONS,
-                                            submit_available)) {
+    while (auto pending = take_next_request(
+               admit_generations && generation_count < protocol::MAX_ACTIVE_GENERATIONS,
+               submit_available
+           )) {
         if (pending->cancelled()) {
             continue;
         }
@@ -162,8 +171,9 @@ void EngineWorker::prepare_requests(std::vector<InFlightRequest> & active, bool 
             if (generation != nullptr && generation->request.stream && !generation->on_token) {
                 throw std::invalid_argument("Streaming IPC requests require a token handler");
             }
-            auto payload = generation != nullptr ? protocol::encode(generation->request) :
-                                                   protocol::encode(std::get<protocol::Submit>(pending->request));
+            auto payload = generation != nullptr ?
+                               protocol::encode(generation->request) :
+                               protocol::encode(std::get<protocol::Submit>(pending->request));
             if (payload.size() > protocol::MAX_MESSAGE_BYTES) {
                 throw std::invalid_argument("IPC request exceeds the message size limit");
             }
@@ -180,8 +190,10 @@ void EngineWorker::prepare_requests(std::vector<InFlightRequest> & active, bool 
     }
 }
 
-void EngineWorker::retire_requests(std::vector<InFlightRequest> &          active,
-                                   std::deque<protocol::EngineRequestId> & cancels) {
+void EngineWorker::retire_requests(
+    std::vector<InFlightRequest> &          active,
+    std::deque<protocol::EngineRequestId> & cancels
+) {
     const auto now = Clock::now();
     for (auto entry = active.begin(); entry != active.end();) {
         if (!entry->pending.cancelled() && now < entry->pending.deadline) {
@@ -197,30 +209,42 @@ void EngineWorker::retire_requests(std::vector<InFlightRequest> &          activ
     }
 }
 
-void EngineWorker::deliver_reply(std::vector<InFlightRequest> &          active,
-                                 std::deque<protocol::EngineRequestId> & cancels,
-                                 protocol::Reply                         reply) {
+void EngineWorker::deliver_reply(
+    std::vector<InFlightRequest> &          active,
+    std::deque<protocol::EngineRequestId> & cancels,
+    protocol::Reply                         reply
+) {
     const auto & reply_id = std::visit(
         [](const auto & event) -> const protocol::EngineRequestId & {
             return event.request_id;
         },
-        reply);
+        reply
+    );
     const auto entry = std::ranges::find_if(active, [&](const auto & request) {
         return request.pending.id() == reply_id && request.unsent_payload.empty();
     });
-    if (entry == active.end() || entry->pending.cancelled() || Clock::now() >= entry->pending.deadline) {
+    if (entry == active.end() || entry->pending.cancelled() ||
+        Clock::now() >= entry->pending.deadline) {
         return;
     }
 
     try {
         if (const auto * generation = std::get_if<PendingGeneration>(&entry->pending.request)) {
             if (const auto * token = std::get_if<protocol::GeneratedToken>(&reply)) {
-                engine_reply::accept_generated_token(generation->request, *token, entry->streamed_tokens);
+                engine_reply::accept_generated_token(
+                    generation->request,
+                    *token,
+                    entry->streamed_tokens
+                );
                 generation->on_token(token->token_id);
                 return;
             }
             if (const auto * generated = std::get_if<protocol::Generated>(&reply)) {
-                engine_reply::check_generated(generation->request, *generated, entry->streamed_tokens);
+                engine_reply::check_generated(
+                    generation->request,
+                    *generated,
+                    entry->streamed_tokens
+                );
             } else if (!std::holds_alternative<protocol::GenerationFailure>(reply)) {
                 throw std::runtime_error("Unexpected IPC reply for a generation request");
             }
@@ -266,16 +290,19 @@ void EngineWorker::fail_request(PendingRequest & pending, std::string error, boo
         return;
     }
     if (const auto * generation = std::get_if<PendingGeneration>(&pending.request)) {
-        generation->deliver(
-            protocol::GenerationFailure{ generation->request.request_id, invalid_request, std::move(error) });
+        generation->deliver(protocol::GenerationFailure{ generation->request.request_id,
+                                                         invalid_request,
+                                                         std::move(error) });
     } else {
         on_error_(pending.id(), std::move(error));
     }
 }
 
-void EngineWorker::exchange_replies(EngineClient &                          client,
-                                    std::vector<InFlightRequest> &          active,
-                                    std::deque<protocol::EngineRequestId> & cancels) {
+void EngineWorker::exchange_replies(
+    EngineClient &                          client,
+    std::vector<InFlightRequest> &          active,
+    std::deque<protocol::EngineRequestId> & cancels
+) {
     for (auto & entry : active) {
         if (!entry.unsent_payload.empty() && client.try_send(entry.unsent_payload)) {
             entry.unsent_payload.clear();
@@ -303,7 +330,8 @@ void EngineWorker::process_requests(std::string endpoint) {
     std::deque<protocol::EngineRequestId> cancels;
 
     const auto send_cancels = [&] {
-        while (!cancels.empty() && client.try_send(protocol::encode(protocol::CancelGeneration{ cancels.front() }))) {
+        while (!cancels.empty() &&
+               client.try_send(protocol::encode(protocol::CancelGeneration{ cancels.front() }))) {
             cancels.pop_front();
         }
     };
@@ -339,7 +367,11 @@ void EngineWorker::process_requests(std::string endpoint) {
     try {
         send_cancels();
     } catch (const zmq::error_t & error) {
-        std::fprintf(stderr, "WARNING: Could not cancel engine requests during shutdown: %s\n", error.what());
+        std::fprintf(
+            stderr,
+            "WARNING: Could not cancel engine requests during shutdown: %s\n",
+            error.what()
+        );
     }
 }
 

@@ -29,15 +29,17 @@ constexpr std::string_view SNAPSHOTS_DIRECTORY = "snapshots";
 constexpr std::size_t      REVISION_LENGTH     = 40;
 
 bool valid_repo_component(std::string_view component) {
-    if (component.empty() || component.size() > 96 || component.starts_with('.') || component.starts_with('-') ||
-        component.ends_with('.') || component.ends_with('-') || component.find("..") != std::string_view::npos ||
+    if (component.empty() || component.size() > 96 || component.starts_with('.') ||
+        component.starts_with('-') || component.ends_with('.') || component.ends_with('-') ||
+        component.find("..") != std::string_view::npos ||
         component.find("--") != std::string_view::npos) {
         return false;
     }
 
     return std::ranges::all_of(component, [](char character) {
         return (character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z') ||
-               (character >= '0' && character <= '9') || character == '_' || character == '-' || character == '.';
+               (character >= '0' && character <= '9') || character == '_' || character == '-' ||
+               character == '.';
     });
 }
 
@@ -62,8 +64,8 @@ std::optional<std::string> model_id_from_key(std::string_view key) {
         return std::nullopt;
     }
 
-    auto model_id =
-        std::string(key.substr(0, separator)) + '/' + std::string(key.substr(separator + MODEL_KEY_SEPARATOR.size()));
+    auto model_id = std::string(key.substr(0, separator)) + '/' +
+                    std::string(key.substr(separator + MODEL_KEY_SEPARATOR.size()));
     if (!is_hugging_face_model_id(model_id)) {
         return std::nullopt;
     }
@@ -93,8 +95,10 @@ std::optional<std::string> read_revision_reference(const fs::path & reference) {
     std::array<char, REVISION_LENGTH + 2> contents{};
     input.read(contents.data(), static_cast<std::streamsize>(contents.size()));
     if (!input.is_open() || input.bad()) {
-        throw std::runtime_error("Could not read the cached Hugging Face checkpoint revision: " +
-                                 storage::path_to_utf8(reference));
+        throw std::runtime_error(
+            "Could not read the cached Hugging Face checkpoint revision: " +
+            storage::path_to_utf8(reference)
+        );
     }
     return std::string(contents.data(), static_cast<std::size_t>(input.gcount()));
 }
@@ -136,7 +140,8 @@ std::vector<std::string> cached_revisions(const fs::path & model_directory) {
     for (const auto & snapshot : fs::directory_iterator(model_directory / SNAPSHOTS_DIRECTORY)) {
         auto revision = storage::path_to_utf8(snapshot.path().filename());
         if (valid_revision(revision) && fs::is_directory(snapshot.symlink_status()) &&
-            (checkpoint_cache::has_checkpoint(snapshot.path()) || checkpoint_cache::has_tokenizer(snapshot.path()))) {
+            (checkpoint_cache::has_checkpoint(snapshot.path()) ||
+             checkpoint_cache::has_tokenizer(snapshot.path()))) {
             revisions.push_back(std::move(revision));
         }
     }
@@ -154,7 +159,10 @@ std::uintmax_t cache_size_bytes(const fs::path & model_directory) {
     return size_bytes;
 }
 
-void remove_with_progress(const fs::path & model_directory, const CacheRemovalProgress & on_progress) {
+void remove_with_progress(
+    const fs::path &             model_directory,
+    const CacheRemovalProgress & on_progress
+) {
     std::vector<fs::path> paths{ model_directory };
     if (fs::is_directory(fs::symlink_status(model_directory))) {
         for (const auto & entry : fs::recursive_directory_iterator(model_directory)) {
@@ -176,7 +184,8 @@ void remove_with_progress(const fs::path & model_directory, const CacheRemovalPr
 
 bool is_hugging_face_model_id(std::string_view source) {
     const auto separator = source.find('/');
-    return separator != std::string_view::npos && valid_repo_component(source.substr(0, separator)) &&
+    return separator != std::string_view::npos &&
+           valid_repo_component(source.substr(0, separator)) &&
            valid_repo_component(source.substr(separator + 1));
 }
 
@@ -200,7 +209,9 @@ fs::path default_checkpoint_cache() {
         return *home / ".cache" / "duckinfer";
     }
 #endif
-    throw std::runtime_error("Could not find a user cache directory. Set DUCKINFER_CACHE_DIR to a writable path");
+    throw std::runtime_error(
+        "Could not find a user cache directory. Set DUCKINFER_CACHE_DIR to a writable path"
+    );
 }
 
 std::vector<CachedModel> list_cached_models(const fs::path & cache_root) {
@@ -214,7 +225,9 @@ std::vector<CachedModel> list_cached_models(const fs::path & cache_root) {
 
             auto revisions = cached_revisions(entry.path());
             if (!revisions.empty()) {
-                models.push_back({ std::move(*model_id), std::move(revisions), cache_size_bytes(entry.path()) });
+                models.push_back(
+                    { std::move(*model_id), std::move(revisions), cache_size_bytes(entry.path()) }
+                );
             }
         } catch (const fs::filesystem_error & error) {
             if (error.code() != std::errc::no_such_file_or_directory) {
@@ -226,9 +239,11 @@ std::vector<CachedModel> list_cached_models(const fs::path & cache_root) {
     return models;
 }
 
-bool remove_cached_model(std::string_view             model_id,
-                         const fs::path &             cache_root,
-                         const CacheRemovalProgress & on_progress) {
+bool remove_cached_model(
+    std::string_view             model_id,
+    const fs::path &             cache_root,
+    const CacheRemovalProgress & on_progress
+) {
     const fs::path model_key = model_cache_key(model_id);
     for (const auto & entry : cache_entries(cache_root)) {
         // Match the directory entry's spelling even on case-insensitive filesystems.
@@ -296,9 +311,11 @@ bool has_tokenizer(const fs::path & snapshot) {
     return fs::is_regular_file(fs::symlink_status(snapshot / TOKENIZER_FILENAME));
 }
 
-SnapshotPublication publish_snapshot(const fs::path &            model_directory,
-                                     storage::StagingDirectory & staging,
-                                     const fs::path &            staged_snapshot) {
+SnapshotPublication publish_snapshot(
+    const fs::path &            model_directory,
+    storage::StagingDirectory & staging,
+    const fs::path &            staged_snapshot
+) {
     auto       destination = model_directory / staged_snapshot.lexically_relative(staging.path());
     const auto error       = staging.publish(model_directory);
     if (!error) {
@@ -308,7 +325,11 @@ SnapshotPublication publish_snapshot(const fs::path &            model_directory
     // A concurrent download may have published this model while the files were staged.
     auto published = cached_snapshot_path(model_directory);
     if (!published.has_value()) {
-        throw fs::filesystem_error("Could not publish the model cache snapshot", model_directory, error);
+        throw fs::filesystem_error(
+            "Could not publish the model cache snapshot",
+            model_directory,
+            error
+        );
     }
     return { std::move(published.value()), false };
 }
@@ -328,7 +349,8 @@ void publish_snapshot_file(const fs::path & staged, const fs::path & destination
 void publish_checkpoint_files(const fs::path & staged, const fs::path & snapshot) {
     // Publish the weights last so a cache reader sees the matching config first.
     publish_snapshot_file(staged / CONFIG_FILENAME, snapshot / CONFIG_FILENAME);
-    for (const auto * optional_file : { GENERATION_CONFIG_FILENAME, GENERATION_CONFIG_MISSING_FILENAME }) {
+    for (const auto * optional_file :
+         { GENERATION_CONFIG_FILENAME, GENERATION_CONFIG_MISSING_FILENAME }) {
         if (fs::is_regular_file(fs::symlink_status(staged / optional_file))) {
             publish_snapshot_file(staged / optional_file, snapshot / optional_file);
         }

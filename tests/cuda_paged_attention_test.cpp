@@ -46,7 +46,9 @@ struct FreeDeviceMemory {
 };
 
 struct DestroyStream {
-    void operator()(cudaStream_t stream) const noexcept { static_cast<void>(cudaStreamDestroy(stream)); }
+    void operator()(cudaStream_t stream) const noexcept {
+        static_cast<void>(cudaStreamDestroy(stream));
+    }
 };
 
 template <typename T> auto device_buffer(std::size_t elements) {
@@ -57,35 +59,60 @@ template <typename T> auto device_buffer(std::size_t elements) {
 
 template <typename T, std::size_t Count>
 void upload(T * destination, const std::array<T, Count> & data, cudaStream_t stream) {
-    check(cudaMemcpyAsync(destination, data.data(), Count * sizeof(T), cudaMemcpyHostToDevice, stream),
-          "Upload test buffer");
+    check(
+        cudaMemcpyAsync(
+            destination,
+            data.data(),
+            Count * sizeof(T),
+            cudaMemcpyHostToDevice,
+            stream
+        ),
+        "Upload test buffer"
+    );
 }
 
 template <std::size_t Width> auto make_rows(std::size_t seed) {
     std::array<float, TOKEN_COUNT * Width> rows{};
     for (std::size_t token = 0; token < TOKEN_COUNT; ++token) {
         for (std::size_t feature = 0; feature < Width; ++feature) {
-            const auto centered = static_cast<int>(((token * (seed + 3)) + (feature * (seed + 1))) % 41) - 20;
+            const auto centered =
+                static_cast<int>(((token * (seed + 3)) + (feature * (seed + 1))) % 41) - 20;
             rows[(token * Width) + feature] = static_cast<float>(centered) / 16.0F;
         }
     }
     return rows;
 }
 
-void compare_attention(float * paged, float * contiguous, std::size_t rows, std::size_t visible_tokens) {
+void compare_attention(
+    float *     paged,
+    float *     contiguous,
+    std::size_t rows,
+    std::size_t visible_tokens
+) {
     const auto         result_elements = rows * QUERY_WIDTH;
     std::vector<float> actual(result_elements);
     std::vector<float> expected(result_elements);
-    check(cudaMemcpy(actual.data(), paged, result_elements * sizeof(float), cudaMemcpyDeviceToHost),
-          "Read paged attention outputs");
-    check(cudaMemcpy(expected.data(), contiguous, result_elements * sizeof(float), cudaMemcpyDeviceToHost),
-          "Read contiguous attention outputs");
+    check(
+        cudaMemcpy(actual.data(), paged, result_elements * sizeof(float), cudaMemcpyDeviceToHost),
+        "Read paged attention outputs"
+    );
+    check(
+        cudaMemcpy(
+            expected.data(),
+            contiguous,
+            result_elements * sizeof(float),
+            cudaMemcpyDeviceToHost
+        ),
+        "Read contiguous attention outputs"
+    );
     for (std::size_t index = 0; index < result_elements; ++index) {
         if (!std::isfinite(actual[index]) || !std::isfinite(expected[index]) ||
             std::abs(actual[index] - expected[index]) > 1e-5F) {
-            throw std::runtime_error("Paged attention disagreed with contiguous attention at " +
-                                     std::to_string(visible_tokens) + " visible tokens and output index " +
-                                     std::to_string(index));
+            throw std::runtime_error(
+                "Paged attention disagreed with contiguous attention at " +
+                std::to_string(visible_tokens) + " visible tokens and output index " +
+                std::to_string(index)
+            );
         }
     }
 }
@@ -109,7 +136,8 @@ void test_paged_attention() {
     const auto paged_output      = device_buffer<float>(queries.size());
     const auto contiguous_output = device_buffer<float>(queries.size());
     for (std::size_t logical_page = 0; logical_page < page_bases.size(); ++logical_page) {
-        page_bases[logical_page] = device_pages.get() + (PHYSICAL_PAGE_ORDER[logical_page] * PAGE_SIZE);
+        page_bases[logical_page] =
+            device_pages.get() + (PHYSICAL_PAGE_ORDER[logical_page] * PAGE_SIZE);
     }
 
     upload(device_keys.get(), keys, stream.get());
@@ -121,18 +149,46 @@ void test_paged_attention() {
     std::size_t first_position = 0;
     for (const auto end : SCATTER_ENDS) {
         const auto offset = first_position * KV_WIDTH;
-        ops::cuda_scatter_kv(device_bases.get(), device_keys.get() + offset, device_values.get() + offset, TEST_LAYER,
-                             first_position, end - first_position, KV_WIDTH, stream.get());
+        ops::cuda_scatter_kv(
+            device_bases.get(),
+            device_keys.get() + offset,
+            device_values.get() + offset,
+            TEST_LAYER,
+            first_position,
+            end - first_position,
+            KV_WIDTH,
+            stream.get()
+        );
         const auto * query = device_queries.get() + (first_position * QUERY_WIDTH);
         for (const auto visible_tokens : VISIBLE_TOKENS) {
             if (visible_tokens <= first_position || visible_tokens > end) {
                 continue;
             }
             const auto rows = visible_tokens - first_position;
-            ops::cuda_attention_online_paged(paged_output.get(), query, device_bases.get(), TEST_LAYER, rows,
-                                             QUERY_HEADS, KV_HEADS, HEAD_WIDTH, first_position, stream.get());
-            ops::attention(stream.get(), query, device_keys.get(), device_values.get(), contiguous_output.get(), rows,
-                           QUERY_HEADS, KV_HEADS, HEAD_WIDTH, first_position);
+            ops::cuda_attention_online_paged(
+                paged_output.get(),
+                query,
+                device_bases.get(),
+                TEST_LAYER,
+                rows,
+                QUERY_HEADS,
+                KV_HEADS,
+                HEAD_WIDTH,
+                first_position,
+                stream.get()
+            );
+            ops::attention(
+                stream.get(),
+                query,
+                device_keys.get(),
+                device_values.get(),
+                contiguous_output.get(),
+                rows,
+                QUERY_HEADS,
+                KV_HEADS,
+                HEAD_WIDTH,
+                first_position
+            );
             check(cudaStreamSynchronize(stream.get()), "Run attention parity kernels");
             compare_attention(paged_output.get(), contiguous_output.get(), rows, visible_tokens);
         }
@@ -144,15 +200,28 @@ void test_paged_attention() {
     for (std::size_t token = 0; token < TOKEN_COUNT; ++token) {
         const auto physical_page = PHYSICAL_PAGE_ORDER[token / ops::KV_PAGE_TOKENS];
         const auto row           = token % ops::KV_PAGE_TOKENS;
-        const auto offset        = (physical_page * PAGE_SIZE) + (TEST_LAYER * 2 * PAGE_SIDE) + (row * KV_WIDTH);
+        const auto offset =
+            (physical_page * PAGE_SIZE) + (TEST_LAYER * 2 * PAGE_SIDE) + (row * KV_WIDTH);
         std::copy_n(keys.data() + (token * KV_WIDTH), KV_WIDTH, expected_pages.data() + offset);
-        std::copy_n(values.data() + (token * KV_WIDTH), KV_WIDTH, expected_pages.data() + offset + PAGE_SIDE);
+        std::copy_n(
+            values.data() + (token * KV_WIDTH),
+            KV_WIDTH,
+            expected_pages.data() + offset + PAGE_SIDE
+        );
     }
-    check(cudaMemcpy(initial_pages.data(), device_pages.get(), initial_pages.size() * sizeof(float),
-                     cudaMemcpyDeviceToHost),
-          "Read scattered physical pages");
+    check(
+        cudaMemcpy(
+            initial_pages.data(),
+            device_pages.get(),
+            initial_pages.size() * sizeof(float),
+            cudaMemcpyDeviceToHost
+        ),
+        "Read scattered physical pages"
+    );
     if (!std::ranges::equal(initial_pages, expected_pages)) {
-        throw std::runtime_error("Scatter wrote incorrect rows or modified the untouched layer or tail");
+        throw std::runtime_error(
+            "Scatter wrote incorrect rows or modified the untouched layer or tail"
+        );
     }
 }
 
