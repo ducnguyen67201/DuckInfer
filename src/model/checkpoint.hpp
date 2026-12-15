@@ -41,11 +41,14 @@ enum class GenerationDefaultsMode : std::uint8_t {
 // their bytes from this object.
 class Checkpoint {
   public:
-    explicit Checkpoint(const std::filesystem::path & directory,
-                        const CheckpointConfigCheck & check    = {},
-                        GenerationDefaultsMode        defaults = GenerationDefaultsMode::Skip);
+    explicit Checkpoint(
+        const std::filesystem::path & directory,
+        const CheckpointConfigCheck & check    = {},
+        GenerationDefaultsMode        defaults = GenerationDefaultsMode::Skip
+    );
 
-    static void validate_config(const std::filesystem::path & path, const CheckpointConfigCheck & check = {});
+    static void
+    validate_config(const std::filesystem::path & path, const CheckpointConfigCheck & check = {});
     static void validate_generation_defaults(const std::filesystem::path & path);
 
     std::string_view            model_type() const;
@@ -56,8 +59,13 @@ class Checkpoint {
   private:
     struct ResolvedConfig;
 
-    static ResolvedConfig read_config(const std::filesystem::path & path, const CheckpointConfigCheck & check);
-    Checkpoint(const std::filesystem::path & directory, ResolvedConfig resolved, GenerationDefaultsMode defaults);
+    static ResolvedConfig
+    read_config(const std::filesystem::path & path, const CheckpointConfigCheck & check);
+    Checkpoint(
+        const std::filesystem::path & directory,
+        ResolvedConfig                resolved,
+        GenerationDefaultsMode        defaults
+    );
 
     FamilyConfig    config_;
     SamplingConfig  generation_defaults_;

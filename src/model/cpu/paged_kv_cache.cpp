@@ -13,7 +13,8 @@
 namespace duckinfer::model::cpu {
 namespace {
 
-std::size_t cpu_page_bytes(std::size_t layers, std::size_t width, std::size_t tokens, std::size_t max_pages) {
+std::size_t
+cpu_page_bytes(std::size_t layers, std::size_t width, std::size_t tokens, std::size_t max_pages) {
     if (layers == 0 || width == 0 || tokens == 0 || max_pages == 0) {
         throw std::invalid_argument("CPU KV pool dimensions and capacity must be positive");
     }
@@ -34,11 +35,18 @@ CpuPageStore & cpu_store(const std::unique_ptr<KVBlockLease> & blocks) {
 
 }  // namespace
 
-CpuPageStore::CpuPageStore(std::size_t layer_count,
-                           std::size_t row_width,
-                           std::size_t page_tokens,
-                           std::size_t max_pages) :
-    KVPageStore(page_tokens, max_pages, cpu_page_bytes(layer_count, row_width, page_tokens, max_pages), "CPU"),
+CpuPageStore::CpuPageStore(
+    std::size_t layer_count,
+    std::size_t row_width,
+    std::size_t page_tokens,
+    std::size_t max_pages
+) :
+    KVPageStore(
+        page_tokens,
+        max_pages,
+        cpu_page_bytes(layer_count, row_width, page_tokens, max_pages),
+        "CPU"
+    ),
     layer_count_(layer_count),
     row_width_(row_width),
     pages_(max_pages) {}
@@ -79,19 +87,23 @@ void PagedKVCache::reserve(std::size_t total_token_count) {
     blocks_->reserve(total_token_count);
 }
 
-void PagedKVCache::append(std::size_t            layer,
-                          std::size_t            start_position,
-                          std::span<const float> keys,
-                          std::span<const float> values) {
+void PagedKVCache::append(
+    std::size_t            layer,
+    std::size_t            start_position,
+    std::span<const float> keys,
+    std::span<const float> values
+) {
     auto &     written     = layer_token_counts_.at(layer);
     const auto row_width   = store_.row_width();
     const auto token_count = keys.size() / row_width;
     const auto page_tokens = store_.page_tokens();
     const auto table       = block_table();
-    if (start_position < shared_tokens() || start_position != written || keys.empty() || keys.size() != values.size() ||
-        keys.size() % row_width != 0 || token_count > std::numeric_limits<std::size_t>::max() - written ||
+    if (start_position < shared_tokens() || start_position != written || keys.empty() ||
+        keys.size() != values.size() || keys.size() % row_width != 0 ||
+        token_count > std::numeric_limits<std::size_t>::max() - written ||
         (written + token_count - 1) / page_tokens >= table.size()) {
-        throw std::invalid_argument("CPU KV append must write complete rows into the reserved tail");
+        throw std::invalid_argument("CPU KV append must write complete rows into the reserved tail"
+        );
     }
 
     const auto page_width = page_tokens * row_width;
@@ -111,7 +123,8 @@ void PagedKVCache::append(std::size_t            layer,
     written = position;
 }
 
-KVRows PagedKVCache::read(std::size_t layer, std::size_t start_position, std::size_t max_tokens) const {
+KVRows PagedKVCache::read(std::size_t layer, std::size_t start_position, std::size_t max_tokens)
+    const {
     const auto written     = token_count(layer);
     const auto page_tokens = store_.page_tokens();
     const auto block_index = start_position / page_tokens;
@@ -122,10 +135,11 @@ KVRows PagedKVCache::read(std::size_t layer, std::size_t start_position, std::si
 
     const auto row_width   = store_.row_width();
     const auto page_offset = start_position % page_tokens;
-    const auto count       = std::min({ max_tokens, written - start_position, page_tokens - page_offset });
-    const auto page        = store_.layer_storage(table[block_index], layer);
-    const auto first       = page_offset * row_width;
-    const auto size        = count * row_width;
+    const auto count =
+        std::min({ max_tokens, written - start_position, page_tokens - page_offset });
+    const auto page  = store_.layer_storage(table[block_index], layer);
+    const auto first = page_offset * row_width;
+    const auto size  = count * row_width;
     return { page.subspan(first, size), page.subspan((page_tokens * row_width) + first, size) };
 }
 

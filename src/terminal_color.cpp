@@ -28,7 +28,8 @@ namespace {
 bool supports_color(std::FILE * stream) {
     const auto * no_color = std::getenv("NO_COLOR");
     const auto * terminal = std::getenv("TERM");
-    if ((no_color != nullptr && *no_color != '\0') || (terminal != nullptr && std::string_view(terminal) == "dumb")) {
+    if ((no_color != nullptr && *no_color != '\0') ||
+        (terminal != nullptr && std::string_view(terminal) == "dumb")) {
         return false;
     }
 

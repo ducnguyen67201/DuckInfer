@@ -32,7 +32,9 @@ void expect(bool condition, const char * message) {
 
 class TestStore final : public duckinfer::KVPageStore {
   public:
-    explicit TestStore(std::size_t count) : KVPageStore(BLOCK, count, PAGE_BYTES, "test"), bindings(count) {}
+    explicit TestStore(std::size_t count) :
+        KVPageStore(BLOCK, count, PAGE_BYTES, "test"),
+        bindings(count) {}
 
     void bind(KVBlockHandle block) override {
         expect(!bindings.at(block.id), "A page was reused while still bound");
@@ -79,8 +81,10 @@ void test_exact_chains_and_final_token() {
     publish(manager, prompt);
     expect(manager.usage().cached_only_pages == 2, "The partial final page was cached");
     for (const auto tokens : { 15U, 16U, 17U, 31U, 32U, 33U }) {
-        expect(match(manager, std::span(prompt).first(tokens)) == ((tokens - 1) / BLOCK) * BLOCK,
-               "A hit skipped the final prompt token or returned a partial page");
+        expect(
+            match(manager, std::span(prompt).first(tokens)) == ((tokens - 1) / BLOCK) * BLOCK,
+            "A hit skipped the final prompt token or returned a partial page"
+        );
     }
     auto other    = prompt;
     other.front() = 3;
@@ -104,22 +108,32 @@ void test_reader_lifetime_and_eviction() {
     producer->publish_prefix(a);
     const auto shared = producer->block_table().front();
     auto       reader = manager.require(a.size());
-    expect(reader->attach_prefix(a) == BLOCK && reader->block_table().front() == shared,
-           "A hit must reuse the same generation and page");
+    expect(
+        reader->attach_prefix(a) == BLOCK && reader->block_table().front() == shared,
+        "A hit must reuse the same generation and page"
+    );
     reader->reserve(a.size());
-    expect(manager.usage().leased_pages == 3 && manager.usage().credited_pages == 4 &&
-               manager.usage().cached_only_pages == 0 && store->binds == 3,
-           "Sharing must bind one page and preserve both reservations");
+    expect(
+        manager.usage().leased_pages == 3 && manager.usage().credited_pages == 4 &&
+            manager.usage().cached_only_pages == 0 && store->binds == 3,
+        "Sharing must bind one page and preserve both reservations"
+    );
     producer.reset();
     publish(manager, b);
-    expect(store->bindings.at(shared.id) == shared && manager.usage().prefix_pages == 1,
-           "Publishing over budget evicted a live reader");
+    expect(
+        store->bindings.at(shared.id) == shared && manager.usage().prefix_pages == 1,
+        "Publishing over budget evicted a live reader"
+    );
     reader.reset();
-    expect(manager.usage().leased_pages == 0 && manager.usage().cached_only_pages == 1,
-           "The last reader failed to release its active reference");
+    expect(
+        manager.usage().leased_pages == 0 && manager.usage().cached_only_pages == 1,
+        "The last reader failed to release its active reference"
+    );
     publish(manager, b);
-    expect(match(manager, a) == 0 && match(manager, b) == BLOCK && !store->bad_release,
-           "A retired page was still matched or released twice");
+    expect(
+        match(manager, a) == 0 && match(manager, b) == BLOCK && !store->bad_release,
+        "A retired page was still matched or released twice"
+    );
 }
 
 void test_pressure_and_rebinding() {
@@ -137,13 +151,20 @@ void test_pressure_and_rebinding() {
     expect(manager.usage().cached_only_pages == 3, "Idle entries did not fill the pool");
     expect(match(manager, a) == BLOCK, "Cannot refresh a cached block");
     manager.require(1)->reserve(1);
-    expect(match(manager, b) == 0 && match(manager, a) == BLOCK, "The least recently used idle leaf survived");
+    expect(
+        match(manager, b) == 0 && match(manager, a) == BLOCK,
+        "The least recently used idle leaf survived"
+    );
     auto full = manager.require(3 * BLOCK);
     full->reserve(3 * BLOCK);
-    const auto replacement = std::ranges::find(full->block_table(), original.id, &KVBlockHandle::id);
-    expect(replacement != full->block_table().end() && replacement->generation != original.generation &&
-               manager.usage().prefix_pages == 0 && manager.usage().leased_pages == 3,
-           "Idle cache pages blocked a full-pool request or a stale handle survived");
+    const auto replacement =
+        std::ranges::find(full->block_table(), original.id, &KVBlockHandle::id);
+    expect(
+        replacement != full->block_table().end() &&
+            replacement->generation != original.generation && manager.usage().prefix_pages == 0 &&
+            manager.usage().leased_pages == 3,
+        "Idle cache pages blocked a full-pool request or a stale handle survived"
+    );
 }
 
 void test_allocation_failure_reuses_idle_page() {
@@ -157,8 +178,11 @@ void test_allocation_failure_reuses_idle_page() {
     auto lease          = manager.require(BLOCK);
     lease->reserve(BLOCK);
     const auto page = lease->block_table().front();
-    expect(old && page.id == old->id && page.generation != old->generation && manager.usage().prefix_pages == 0,
-           "A failed allocation ignored an idle cached page");
+    expect(
+        old && page.id == old->id && page.generation != old->generation &&
+            manager.usage().prefix_pages == 0,
+        "A failed allocation ignored an idle cached page"
+    );
 }
 
 void test_rollback_and_quarantine() {
@@ -177,14 +201,19 @@ void test_rollback_and_quarantine() {
     } catch (const std::bad_alloc &) {
         failed = true;
     }
-    expect(failed && reader->block_table().size() == 1 && reader->block_table().front() == shared &&
-               manager.usage().leased_pages == 1 && manager.usage().credited_pages == 3,
-           "A failed bind damaged the shared prefix or leaked private pages");
+    expect(
+        failed && reader->block_table().size() == 1 && reader->block_table().front() == shared &&
+            manager.usage().leased_pages == 1 && manager.usage().credited_pages == 3,
+        "A failed bind damaged the shared prefix or leaked private pages"
+    );
     reader->reserve(prompt.size());
     reader->poison();
     reader.reset();
-    expect(store->bindings.at(shared.id) == shared && manager.usage().leased_pages == 3 && !store->bad_release,
-           "Failed device drain released a shared page");
+    expect(
+        store->bindings.at(shared.id) == shared && manager.usage().leased_pages == 3 &&
+            !store->bad_release,
+        "Failed device drain released a shared page"
+    );
 }
 
 void test_disabled_and_subpage_caps() {
@@ -192,12 +221,17 @@ void test_disabled_and_subpage_caps() {
     for (const auto cap : { std::size_t{ 0 }, PAGE_BYTES - 1 }) {
         const KVBlockManager manager(std::make_unique<TestStore>(2), cap);
         auto                 lease = manager.require(prompt.size());
-        expect(lease->prefix_enabled() == (cap != 0), "Disabled reuse must be distinct from a cache miss");
+        expect(
+            lease->prefix_enabled() == (cap != 0),
+            "Disabled reuse must be distinct from a cache miss"
+        );
         lease.reset();
         publish(manager, prompt);
         expect(
-            match(manager, prompt) == 0 && manager.usage().prefix_pages == 0 && manager.usage().cached_only_pages == 0,
-            "A subpage budget retained data");
+            match(manager, prompt) == 0 && manager.usage().prefix_pages == 0 &&
+                manager.usage().cached_only_pages == 0,
+            "A subpage budget retained data"
+        );
     }
 }
 

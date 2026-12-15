@@ -31,7 +31,8 @@ void expect(bool condition, const char * message) {
     }
 }
 
-template <typename Error, typename Operation> void expect_error(Operation operation, const char * message) {
+template <typename Error, typename Operation>
+void expect_error(Operation operation, const char * message) {
     try {
         operation();
     } catch (const Error &) {
@@ -88,16 +89,25 @@ void test_competing_admissions() {
     if (std::holds_alternative<KVBlockManager::Wait>(winner)) {
         std::swap(winner, other);
     }
-    expect(std::holds_alternative<KVBlockManager::Ready>(winner) && std::holds_alternative<KVBlockManager::Wait>(other),
-           "Two contenders for the same credits must produce one Ready and one Wait");
-    expect(std::holds_alternative<KVBlockManager::Reject>(manager.reserve(49)),
-           "An impossible reservation waited behind active requests");
+    expect(
+        std::holds_alternative<KVBlockManager::Ready>(winner) &&
+            std::holds_alternative<KVBlockManager::Wait>(other),
+        "Two contenders for the same credits must produce one Ready and one Wait"
+    );
+    expect(
+        std::holds_alternative<KVBlockManager::Reject>(manager.reserve(49)),
+        "An impossible reservation waited behind active requests"
+    );
     const auto usage = manager.usage();
-    expect(usage.credited_pages == 2 && usage.leased_pages == 0 && usage.allocated_pages == 0,
-           "Admission charged the wrong credits or allocated before prefill");
+    expect(
+        usage.credited_pages == 2 && usage.leased_pages == 0 && usage.allocated_pages == 0,
+        "Admission charged the wrong credits or allocated before prefill"
+    );
     std::get<KVBlockManager::Ready>(winner).lease.reset();
-    expect(std::holds_alternative<KVBlockManager::Ready>(manager.reserve(48)),
-           "Cancellation before prefill did not restore the full budget");
+    expect(
+        std::holds_alternative<KVBlockManager::Ready>(manager.reserve(48)),
+        "Cancellation before prefill did not restore the full budget"
+    );
 }
 
 void test_reader_attaches_during_producer_retirement() {
@@ -115,16 +125,22 @@ void test_reader_attaches_during_producer_retirement() {
     });
     start.arrive_and_wait();
     producer.reset();
-    expect(attach.get() == 16 && reader->block_table().front() == block,
-           "A concurrent retirement invalidated a cached handle");
+    expect(
+        attach.get() == 16 && reader->block_table().front() == block,
+        "A concurrent retirement invalidated a cached handle"
+    );
     reader->reserve(PROMPT.size());
     const auto live = manager.usage();
-    expect(live.credited_pages == 2 && live.leased_pages == 2 && live.cached_only_pages == 0,
-           "Producer retirement changed the reader's page counts");
+    expect(
+        live.credited_pages == 2 && live.leased_pages == 2 && live.cached_only_pages == 0,
+        "Producer retirement changed the reader's page counts"
+    );
     reader.reset();
     const auto idle = manager.usage();
-    expect(idle.credited_pages == 0 && idle.leased_pages == 0 && idle.cached_only_pages == 1,
-           "Last reader failed to return a shared page to the idle cache");
+    expect(
+        idle.credited_pages == 0 && idle.leased_pages == 0 && idle.cached_only_pages == 1,
+        "Last reader failed to return a shared page to the idle cache"
+    );
 }
 
 void test_boundaries_and_handle_identity() {
@@ -142,12 +158,18 @@ void test_boundaries_and_handle_identity() {
     lease->truncate(32);
     lease->reserve(33);
     const auto rebound = lease->block_table().back();
-    expect(rebound.id == retired.id && rebound.generation != retired.generation && rebound.epoch == retired.epoch,
-           "Rebinding a released ID must change its generation within the same epoch");
+    expect(
+        rebound.id == retired.id && rebound.generation != retired.generation &&
+            rebound.epoch == retired.epoch,
+        "Rebinding a released ID must change its generation within the same epoch"
+    );
     const KVBlockManager replacement(std::make_unique<FakePageStore>());
     const auto           fresh = replacement.require(1);
     fresh->reserve(1);
-    expect(fresh->block_table().front().epoch != retired.epoch, "A new manager reused a previous epoch");
+    expect(
+        fresh->block_table().front().epoch != retired.epoch,
+        "A new manager reused a previous epoch"
+    );
 }
 
 void test_bind_failure(bool admitted) {
@@ -163,18 +185,27 @@ void test_bind_failure(bool admitted) {
         [&] {
             lease->reserve(33);
         },
-        "A later bind failure was swallowed");
+        "A later bind failure was swallowed"
+    );
     const auto after = manager.usage();
-    expect(lease->block_table().size() == 1 && lease->block_table().front() == original &&
-               store->bindings.at(original.id) == original,
-           "Rollback changed the committed prefix");
-    expect(after.credited_pages == before.credited_pages && after.leased_pages == 1 && after.allocated_pages == 1,
-           "Rollback leaked a partially bound page or changed credits");
+    expect(
+        lease->block_table().size() == 1 && lease->block_table().front() == original &&
+            store->bindings.at(original.id) == original,
+        "Rollback changed the committed prefix"
+    );
+    expect(
+        after.credited_pages == before.credited_pages && after.leased_pages == 1 &&
+            after.allocated_pages == 1,
+        "Rollback leaked a partially bound page or changed credits"
+    );
     lease->reserve(33);
     expect(manager.usage().leased_pages == 3, "Could not reuse the rolled-back slots");
     lease.reset();
-    expect(!store->invalid_release && store->allocated_pages() == 0 && manager.usage().credited_pages == 0,
-           "Retry released a stale handle or leaked pages");
+    expect(
+        !store->invalid_release && store->allocated_pages() == 0 &&
+            manager.usage().credited_pages == 0,
+        "Retry released a stale handle or leaked pages"
+    );
 }
 
 void test_failed_drain_quarantines_pages() {
@@ -188,23 +219,28 @@ void test_failed_drain_quarantines_pages() {
     lease->poison();
     lease->truncate(0);
     lease.reset();
-    expect(store->bindings.at(pending.id) == pending && manager.usage().leased_pages == 1,
-           "A page with unfinished device work was released");
+    expect(
+        store->bindings.at(pending.id) == pending && manager.usage().leased_pages == 1,
+        "A page with unfinished device work was released"
+    );
     expect_error<std::runtime_error>(
         [&] {
             pending_request->reserve(1);
         },
-        "An existing request bound a new page after a failed drain");
+        "An existing request bound a new page after a failed drain"
+    );
     expect_error<std::runtime_error>(
         [&] {
             static_cast<void>(manager.reserve(1));
         },
-        "A poisoned manager accepted a reservation");
+        "A poisoned manager accepted a reservation"
+    );
     expect_error<std::runtime_error>(
         [&] {
             manager.direct();
         },
-        "A direct request bypassed quarantine");
+        "A direct request bypassed quarantine"
+    );
 }
 
 }  // namespace

@@ -64,7 +64,10 @@ void print_usage(std::ostream & out, const terminal_color::Palette & palette);
 void print_generate_tokens_usage(std::ostream & out, const terminal_color::Palette & palette);
 
 // Consume a CPU memory flag and its value, or leave unrelated arguments untouched.
-bool consume_memory_option(std::span<const char * const> & arguments, model::cpu::MemoryOptions & memory);
+bool consume_memory_option(
+    std::span<const char * const> & arguments,
+    model::cpu::MemoryOptions &     memory
+);
 std::vector<std::string> format_memory_options(const model::cpu::MemoryOptions & memory);
 
 model::DeviceSpec                parse_device(std::string_view value);

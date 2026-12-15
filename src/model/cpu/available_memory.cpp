@@ -122,12 +122,14 @@ std::string mount_path(std::string path) {
     return path;
 }
 
-void read_hierarchy(Measurements &                  measurements,
-                    const memory_detail::ReadFile & read,
-                    bool                            v2,
-                    const std::string &             mount,
-                    std::string                     relative,
-                    bool                            exposes_root) {
+void read_hierarchy(
+    Measurements &                  measurements,
+    const memory_detail::ReadFile & read,
+    bool                            v2,
+    const std::string &             mount,
+    std::string                     relative,
+    bool                            exposes_root
+) {
     // v1 encodes unlimited as LONG_MAX rounded down to a kernel page (up to 64 KiB).
     constexpr std::uint64_t V1_UNLIMITED = std::numeric_limits<std::int64_t>::max() - 65535;
     const auto *            maximum_file = v2 ? "/memory.max" : "/memory.limit_in_bytes";
@@ -139,8 +141,9 @@ void read_hierarchy(Measurements &                  measurements,
         const auto maximum = read(path + maximum_file);
         if (!maximum) {
             // The physical v2 root and groups without a delegated controller lack memory.max.
-            const auto controllers   = v2 ? read(path + "/cgroup.controllers") : std::nullopt;
-            const bool physical_root = exposes_root && relative.empty() && !read(path + "/cgroup.type");
+            const auto controllers = v2 ? read(path + "/cgroup.controllers") : std::nullopt;
+            const bool physical_root =
+                exposes_root && relative.empty() && !read(path + "/cgroup.type");
             if (!controllers || read(path + usage_file) ||
                 (!physical_root && controllers->find("memory") != std::string::npos)) {
                 measurements.record(name, std::nullopt);
@@ -177,7 +180,8 @@ void read_cgroups(Measurements & measurements, const memory_detail::ReadFile & r
     for (std::string line; std::getline(groups, line);) {
         const auto start = line.find(':');
         const auto end   = line.find(':', start + 1);
-        if (start == std::string::npos || end == std::string::npos || !line.substr(end + 1).starts_with('/')) {
+        if (start == std::string::npos || end == std::string::npos ||
+            !line.substr(end + 1).starts_with('/')) {
             measurements.record("cgroup_membership", std::nullopt);
             return;
         }
@@ -207,7 +211,8 @@ void read_cgroups(Measurements & measurements, const memory_detail::ReadFile & r
         std::string        source;
         std::string        options;
         fields >> type >> source >> options;
-        const bool matches = v2 ? type == "cgroup2" : type == "cgroup" && has_memory_controller(options);
+        const bool matches =
+            v2 ? type == "cgroup2" : type == "cgroup" && has_memory_controller(options);
         if (!matches) {
             continue;
         }
@@ -240,7 +245,10 @@ void read_cgroups(Measurements & measurements, const memory_detail::ReadFile & r
         if (namespace_mount && !ambiguous) {
             read_hierarchy(measurements, read, v2, *namespace_mount, "", false);
         } else {
-            measurements.record(ambiguous ? "ambiguous_cgroup_mount" : "cgroup_mount", std::nullopt);
+            measurements.record(
+                ambiguous ? "ambiguous_cgroup_mount" : "cgroup_mount",
+                std::nullopt
+            );
         }
     }
 }
@@ -269,7 +277,8 @@ MemorySnapshot linux_memory(const ReadFile & read_file, Bytes address_limit, Byt
 
 Bytes mac_available_bytes(MacPages pages, std::size_t page_size) {
     // free_count includes speculative pages. The inactive/file-backed overlap is an estimate.
-    const auto reclaimable = std::min(pages.inactive, remaining(pages.file_backed, pages.speculative));
+    const auto reclaimable =
+        std::min(pages.inactive, remaining(pages.file_backed, pages.speculative));
     if (reclaimable > std::numeric_limits<std::size_t>::max() - pages.free) {
         return std::nullopt;
     }
@@ -287,7 +296,8 @@ MemorySnapshot available_memory() {
     mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
     const bool             ok =
         host_page_size(host, &page_size) == KERN_SUCCESS &&
-        host_statistics64(host, HOST_VM_INFO64, reinterpret_cast<host_info64_t>(&vm), &count) == KERN_SUCCESS &&
+        host_statistics64(host, HOST_VM_INFO64, reinterpret_cast<host_info64_t>(&vm), &count) ==
+            KERN_SUCCESS &&
         count >= HOST_VM_INFO64_REV1_COUNT;
     mach_port_deallocate(mach_task_self(), host);
     const memory_detail::MacPages pages{
@@ -296,17 +306,28 @@ MemorySnapshot available_memory() {
         vm.external_page_count,
         vm.speculative_count,
     };
-    readings.record("macOS_estimate", ok ? memory_detail::mac_available_bytes(pages, page_size) : std::nullopt);
+    readings.record(
+        "macOS_estimate",
+        ok ? memory_detail::mac_available_bytes(pages, page_size) : std::nullopt
+    );
 
     struct rlimit limit = {};
     if (getrlimit(RLIMIT_RSS, &limit) != 0) {
         readings.record("RLIMIT_RSS", std::nullopt);
     } else if (limit.rlim_cur != RLIM_INFINITY) {
         mach_task_basic_info_data_t task{};
-        count = MACH_TASK_BASIC_INFO_COUNT;
-        const auto status =
-            task_info(mach_task_self(), MACH_TASK_BASIC_INFO, reinterpret_cast<task_info_t>(&task), &count);
-        readings.limit("RLIMIT_RSS", limit.rlim_cur, status == KERN_SUCCESS ? Bytes(task.resident_size) : std::nullopt);
+        count             = MACH_TASK_BASIC_INFO_COUNT;
+        const auto status = task_info(
+            mach_task_self(),
+            MACH_TASK_BASIC_INFO,
+            reinterpret_cast<task_info_t>(&task),
+            &count
+        );
+        readings.limit(
+            "RLIMIT_RSS",
+            limit.rlim_cur,
+            status == KERN_SUCCESS ? Bytes(task.resident_size) : std::nullopt
+        );
     }
     return readings.finish();
 }
@@ -332,7 +353,11 @@ MemorySnapshot available_memory() {
     const auto    finite_limit = [](bool ok, const struct rlimit & limit) -> Bytes {
         return ok && limit.rlim_cur != RLIM_INFINITY ? Bytes(limit.rlim_cur) : std::nullopt;
     };
-    auto result = memory_detail::linux_memory(read, finite_limit(address_ok, address), finite_limit(data_ok, data));
+    auto result = memory_detail::linux_memory(
+        read,
+        finite_limit(address_ok, address),
+        finite_limit(data_ok, data)
+    );
     if (!address_ok) {
         result.complete = false;
         result.details += " RLIMIT_AS=unavailable";
@@ -360,10 +385,15 @@ MemorySnapshot available_memory() {
     PERFORMANCE_INFORMATION system{};
     if (GetPerformanceInfo(&system, sizeof(system))) {
         if (!have_status) {
-            readings.record("available_physical", byte_count(system.PhysicalAvailable, system.PageSize));
+            readings.record(
+                "available_physical",
+                byte_count(system.PhysicalAvailable, system.PageSize)
+            );
         }
-        readings.record("system_commit",
-                        byte_count(remaining(system.CommitLimit, system.CommitTotal), system.PageSize));
+        readings.record(
+            "system_commit",
+            byte_count(remaining(system.CommitLimit, system.CommitTotal), system.PageSize)
+        );
     } else {
         readings.record("system_commit", std::nullopt);
     }
@@ -379,16 +409,29 @@ MemorySnapshot available_memory() {
     }
 
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION job{};
-    if (!QueryInformationJobObject(nullptr, JobObjectExtendedLimitInformation, &job, sizeof(job), nullptr)) {
+    if (!QueryInformationJobObject(
+            nullptr,
+            JobObjectExtendedLimitInformation,
+            &job,
+            sizeof(job),
+            nullptr
+        )) {
         readings.record("job_limits", std::nullopt);
         return readings.finish();
     }
     const auto flags = job.BasicLimitInformation.LimitFlags;
     if (flags & JOB_OBJECT_LIMIT_PROCESS_MEMORY) {
         PROCESS_MEMORY_COUNTERS_EX counters{};
-        const auto                 ok =
-            GetProcessMemoryInfo(process, reinterpret_cast<PROCESS_MEMORY_COUNTERS *>(&counters), sizeof(counters));
-        readings.limit("process_commit", job.ProcessMemoryLimit, ok ? Bytes(counters.PrivateUsage) : std::nullopt);
+        const auto                 ok = GetProcessMemoryInfo(
+            process,
+            reinterpret_cast<PROCESS_MEMORY_COUNTERS *>(&counters),
+            sizeof(counters)
+        );
+        readings.limit(
+            "process_commit",
+            job.ProcessMemoryLimit,
+            ok ? Bytes(counters.PrivateUsage) : std::nullopt
+        );
     }
     if (flags & JOB_OBJECT_LIMIT_JOB_MEMORY) {
         // JobObjectMemoryUsageInformation in Microsoft's hcsshim. Some SDKs omit the name.
@@ -399,7 +442,8 @@ MemorySnapshot available_memory() {
             ULONG64 peak;
         } usage{};
 
-        const auto ok = QueryInformationJobObject(nullptr, JOB_MEMORY_USAGE, &usage, sizeof(usage), nullptr);
+        const auto ok =
+            QueryInformationJobObject(nullptr, JOB_MEMORY_USAGE, &usage, sizeof(usage), nullptr);
         readings.limit("job_commit", job.JobMemoryLimit, ok ? Bytes(usage.current) : std::nullopt);
     }
     return readings.finish();

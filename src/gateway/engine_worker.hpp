@@ -34,10 +34,12 @@ class EngineWorker {
     ~EngineWorker();
 
     bool enqueue_request(protocol::Submit request);
-    bool enqueue_generation(protocol::Generate                      request,
-                            GenerationHandler                       deliver,
-                            TokenHandler                            on_token  = {},
-                            std::shared_ptr<const std::atomic_bool> cancelled = {});
+    bool enqueue_generation(
+        protocol::Generate                      request,
+        GenerationHandler                       deliver,
+        TokenHandler                            on_token  = {},
+        std::shared_ptr<const std::atomic_bool> cancelled = {}
+    );
     void discard(std::span<const protocol::EngineRequestId> request_ids);
 
   private:
@@ -59,18 +61,26 @@ class EngineWorker {
 
     struct InFlightRequest;
 
-    bool                          enqueue(PendingRequest request);
-    bool                          wait_for_work();
-    std::optional<PendingRequest> take_next_request(bool generation_available, bool submit_available);
-    void                          prepare_requests(std::vector<InFlightRequest> & active, bool admit_generations);
-    void retire_requests(std::vector<InFlightRequest> & active, std::deque<protocol::EngineRequestId> & cancels);
-    void deliver_reply(std::vector<InFlightRequest> &          active,
-                       std::deque<protocol::EngineRequestId> & cancels,
-                       protocol::Reply                         reply);
+    bool enqueue(PendingRequest request);
+    bool wait_for_work();
+    std::optional<PendingRequest>
+         take_next_request(bool generation_available, bool submit_available);
+    void prepare_requests(std::vector<InFlightRequest> & active, bool admit_generations);
+    void retire_requests(
+        std::vector<InFlightRequest> &          active,
+        std::deque<protocol::EngineRequestId> & cancels
+    );
+    void deliver_reply(
+        std::vector<InFlightRequest> &          active,
+        std::deque<protocol::EngineRequestId> & cancels,
+        protocol::Reply                         reply
+    );
     void fail_request(PendingRequest & pending, std::string error, bool invalid_request = false);
-    void exchange_replies(EngineClient &                          client,
-                          std::vector<InFlightRequest> &          active,
-                          std::deque<protocol::EngineRequestId> & cancels);
+    void exchange_replies(
+        EngineClient &                          client,
+        std::vector<InFlightRequest> &          active,
+        std::deque<protocol::EngineRequestId> & cancels
+    );
     void process_requests(std::string endpoint);
 
     EventHandler               on_event_;

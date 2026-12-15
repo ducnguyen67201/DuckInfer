@@ -49,14 +49,18 @@ std::string supported_model_types(const ModelRegistry & registry) {
 
 const CheckpointHandler & resolve_checkpoint_handler(std::string_view requested_model_type) {
     static const ModelRegistry MODEL_REGISTRY{
-        { qwen2::Qwen2Config::MODEL_TYPE, checkpoint_handler<qwen2::read_config, qwen2::validate_weights>() },
-        { llama::LlamaConfig::MODEL_TYPE, checkpoint_handler<llama::read_config, llama::validate_weights>() },
+        { qwen2::Qwen2Config::MODEL_TYPE,
+          checkpoint_handler<qwen2::read_config, qwen2::validate_weights>() },
+        { llama::LlamaConfig::MODEL_TYPE,
+          checkpoint_handler<llama::read_config, llama::validate_weights>() },
     };
 
     const auto registered_model = MODEL_REGISTRY.find(requested_model_type);
     if (registered_model == MODEL_REGISTRY.end()) {
-        throw std::invalid_argument("Unsupported model_type '" + std::string(requested_model_type) +
-                                    "'. Supported: " + supported_model_types(MODEL_REGISTRY));
+        throw std::invalid_argument(
+            "Unsupported model_type '" + std::string(requested_model_type) +
+            "'. Supported: " + supported_model_types(MODEL_REGISTRY)
+        );
     }
     return registered_model->second;
 }

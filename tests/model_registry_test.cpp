@@ -33,7 +33,8 @@ int main() {
     } catch (const std::invalid_argument & error) {
         const std::string_view message(error.what());
         if (message.find("Unsupported model_type") == std::string_view::npos ||
-            message.find(UNKNOWN_MODEL) == std::string_view::npos || message.find("qwen2") == std::string_view::npos) {
+            message.find(UNKNOWN_MODEL) == std::string_view::npos ||
+            message.find("qwen2") == std::string_view::npos) {
             std::cerr << "Unexpected unsupported-model diagnostic: " << message << '\n';
             return EXIT_FAILURE;
         }

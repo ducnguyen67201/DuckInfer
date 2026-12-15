@@ -30,15 +30,20 @@ std::optional<std::string> hugging_face_model_id(const std::filesystem::path & s
 }
 
 model::CheckpointDownload download_with_progress(CheckpointDownloadProgress & progress) {
-    return [&progress](std::string_view url, const std::filesystem::path & destination,
-                       std::optional<std::uint64_t> max_bytes) {
+    return [&progress](
+               std::string_view              url,
+               const std::filesystem::path & destination,
+               std::optional<std::uint64_t>  max_bytes
+           ) {
         progress.download(url, destination, max_bytes);
     };
 }
 
-model::OptionalDownloadStatus download_generation_config(std::string_view              url,
-                                                         const std::filesystem::path & destination,
-                                                         std::uint64_t                 max_bytes) {
+model::OptionalDownloadStatus download_generation_config(
+    std::string_view              url,
+    const std::filesystem::path & destination,
+    std::uint64_t                 max_bytes
+) {
     const auto status = transport::download_optional_https(url, destination, max_bytes);
     if (status == transport::OptionalDownloadStatus::Downloaded) {
         return model::OptionalDownloadStatus::Downloaded;
@@ -49,18 +54,26 @@ model::OptionalDownloadStatus download_generation_config(std::string_view       
     return model::OptionalDownloadStatus::Unavailable;
 }
 
-std::unique_ptr<model::Checkpoint> load_checkpoint_source(const std::filesystem::path &             source,
-                                                          const model::CheckpointConfigCheck &      check,
-                                                          const model::OptionalCheckpointDownload & optional_download) {
+std::unique_ptr<model::Checkpoint> load_checkpoint_source(
+    const std::filesystem::path &             source,
+    const model::CheckpointConfigCheck &      check,
+    const model::OptionalCheckpointDownload & optional_download
+) {
     const auto model_id = hugging_face_model_id(source);
     if (!model_id) {
-        const auto mode = optional_download ? model::GenerationDefaultsMode::Read : model::GenerationDefaultsMode::Skip;
+        const auto mode = optional_download ? model::GenerationDefaultsMode::Read :
+                                              model::GenerationDefaultsMode::Skip;
         return std::make_unique<model::Checkpoint>(source, check, mode);
     }
 
     CheckpointDownloadProgress progress;
-    auto snapshot = model::load_hugging_face_checkpoint(*model_id, model::default_checkpoint_cache(),
-                                                        download_with_progress(progress), check, optional_download);
+    auto                       snapshot = model::load_hugging_face_checkpoint(
+        *model_id,
+        model::default_checkpoint_cache(),
+        download_with_progress(progress),
+        check,
+        optional_download
+    );
     if (progress.downloaded_files()) {
         const terminal_color::Palette palette(stderr);
         std::cerr << palette.apply(terminal_color::Style::Success, "Checkpoint cached at") << ' '
@@ -71,13 +84,15 @@ std::unique_ptr<model::Checkpoint> load_checkpoint_source(const std::filesystem:
 
 }  // namespace
 
-std::unique_ptr<model::Checkpoint> load_checkpoint(const std::filesystem::path &        source,
-                                                   const model::CheckpointConfigCheck & check) {
+std::unique_ptr<model::Checkpoint>
+load_checkpoint(const std::filesystem::path & source, const model::CheckpointConfigCheck & check) {
     return load_checkpoint_source(source, check, {});
 }
 
-std::unique_ptr<model::Checkpoint> load_generation_checkpoint(const std::filesystem::path &        source,
-                                                              const model::CheckpointConfigCheck & check) {
+std::unique_ptr<model::Checkpoint> load_generation_checkpoint(
+    const std::filesystem::path &        source,
+    const model::CheckpointConfigCheck & check
+) {
     return load_checkpoint_source(source, check, download_generation_config);
 }
 
@@ -88,8 +103,11 @@ std::filesystem::path resolve_tokenizer_file(const std::filesystem::path & sourc
     }
 
     CheckpointDownloadProgress progress;
-    return model::load_hugging_face_tokenizer(*model_id, model::default_checkpoint_cache(),
-                                              download_with_progress(progress));
+    return model::load_hugging_face_tokenizer(
+        *model_id,
+        model::default_checkpoint_cache(),
+        download_with_progress(progress)
+    );
 }
 
 std::filesystem::path resolve_chat_tokenizer_snapshot(const std::filesystem::path & source) {
@@ -99,8 +117,11 @@ std::filesystem::path resolve_chat_tokenizer_snapshot(const std::filesystem::pat
     }
 
     CheckpointDownloadProgress progress;
-    return model::load_hugging_face_chat_tokenizer_snapshot(*model_id, model::default_checkpoint_cache(),
-                                                            download_with_progress(progress));
+    return model::load_hugging_face_chat_tokenizer_snapshot(
+        *model_id,
+        model::default_checkpoint_cache(),
+        download_with_progress(progress)
+    );
 }
 
 }  // namespace duckinfer::cli

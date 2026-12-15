@@ -80,7 +80,8 @@ void apply_top_p(std::vector<WeightedToken> & tokens, double top_p) {
     }
 }
 
-template <typename Score> std::vector<WeightedToken> rank_top_k(std::span<const Score> logits, std::size_t keep) {
+template <typename Score>
+std::vector<WeightedToken> rank_top_k(std::span<const Score> logits, std::size_t keep) {
     std::vector<WeightedToken> tokens(logits.size());
     for (std::size_t index = 0; index < tokens.size(); ++index) {
         tokens[index].id = static_cast<std::uint32_t>(index);
@@ -93,7 +94,11 @@ template <typename Score> std::vector<WeightedToken> rank_top_k(std::span<const 
         return left.id < right.id;
     };
     if (keep < tokens.size()) {
-        std::ranges::partial_sort(tokens, std::next(tokens.begin(), static_cast<std::ptrdiff_t>(keep)), higher_score);
+        std::ranges::partial_sort(
+            tokens,
+            std::next(tokens.begin(), static_cast<std::ptrdiff_t>(keep)),
+            higher_score
+        );
         tokens.resize(keep);
     } else {
         std::ranges::sort(tokens, higher_score);
@@ -104,8 +109,8 @@ template <typename Score> std::vector<WeightedToken> rank_top_k(std::span<const 
 double temperature_weight(double score, double maximum, double temperature) {
     // Subtract before scaling so the maximum has weight 1 even at tiny temperatures.
     const auto difference = score - maximum;
-    const auto scaled =
-        std::isfinite(difference) ? difference / temperature : (score / temperature) - (maximum / temperature);
+    const auto scaled     = std::isfinite(difference) ? difference / temperature :
+                                                        (score / temperature) - (maximum / temperature);
     return std::exp(scaled);
 }
 
@@ -120,7 +125,8 @@ std::uint32_t draw_unranked_tokens(std::size_t count, Weight weight, RandomFract
 }
 
 template <typename Score, typename RandomFraction>
-std::uint32_t sample_token(std::span<const Score> logits, const SamplingConfig & config, RandomFraction draw) {
+std::uint32_t
+sample_token(std::span<const Score> logits, const SamplingConfig & config, RandomFraction draw) {
     const auto best        = best_token(logits);
     const auto temperature = effective_temperature(config);
     const auto top_k       = config.top_k.value_or(0);
@@ -131,12 +137,14 @@ std::uint32_t sample_token(std::span<const Score> logits, const SamplingConfig &
     const auto max_score          = static_cast<double>(logits[best]);
     const auto min_p              = config.min_p.value_or(0.0);
     const auto weight_after_min_p = [logits, max_score, temperature, min_p](std::uint32_t id) {
-        const auto weight = temperature_weight(static_cast<double>(logits[id]), max_score, temperature);
+        const auto weight =
+            temperature_weight(static_cast<double>(logits[id]), max_score, temperature);
         return weight >= min_p ? weight : 0.0;
     };
 
-    const auto candidate_count = top_k == 0 ? logits.size() : std::min(logits.size(), static_cast<std::size_t>(top_k));
-    const auto top_p           = config.top_p.value_or(1.0);
+    const auto candidate_count =
+        top_k == 0 ? logits.size() : std::min(logits.size(), static_cast<std::size_t>(top_k));
+    const auto top_p = config.top_p.value_or(1.0);
     if (candidate_count == logits.size() && top_p == 1.0) {
         return draw_unranked_tokens(logits.size(), weight_after_min_p, draw);
     }
@@ -153,7 +161,8 @@ std::uint32_t sample_token(std::span<const Score> logits, const SamplingConfig &
 
 }  // namespace
 
-TokenSampler::TokenSampler(SamplingConfig config, std::span<const std::uint32_t> prompt) : config_(config) {
+TokenSampler::TokenSampler(SamplingConfig config, std::span<const std::uint32_t> prompt) :
+    config_(config) {
     validate_sampling_config(config_);
     if (config_.repetition_penalty.value_or(1.0) != 1.0) {
         seen_tokens_.insert(prompt.begin(), prompt.end());
@@ -161,7 +170,8 @@ TokenSampler::TokenSampler(SamplingConfig config, std::span<const std::uint32_t>
 }
 
 std::uint32_t TokenSampler::select(std::span<const float> logits, std::size_t vocabulary_size) {
-    if (logits.empty() || logits.size() != vocabulary_size || !std::in_range<std::uint32_t>(logits.size() - 1)) {
+    if (logits.empty() || logits.size() != vocabulary_size ||
+        !std::in_range<std::uint32_t>(logits.size() - 1)) {
         throw std::runtime_error("Decoder produced invalid logits");
     }
     const auto draw = [this] {
@@ -180,7 +190,11 @@ std::uint32_t TokenSampler::select(std::span<const float> logits, std::size_t vo
         auto & score = adjusted_logits_[id];
         if (std::isfinite(score)) {
             const auto adjusted = score < 0.0 ? score * penalty : score / penalty;
-            score = std::clamp(adjusted, std::numeric_limits<double>::lowest(), std::numeric_limits<double>::max());
+            score               = std::clamp(
+                adjusted,
+                std::numeric_limits<double>::lowest(),
+                std::numeric_limits<double>::max()
+            );
         }
     }
     const auto token = sample_token(std::span<const double>(adjusted_logits_), config_, draw);

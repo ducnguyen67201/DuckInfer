@@ -44,7 +44,9 @@ void check_curl(CURLcode result, std::string_view action) {
 
 class CurlRuntime {
   public:
-    CurlRuntime() { check_curl(curl_global_init(CURL_GLOBAL_DEFAULT), "Initialize HTTPS downloads"); }
+    CurlRuntime() {
+        check_curl(curl_global_init(CURL_GLOBAL_DEFAULT), "Initialize HTTPS downloads");
+    }
 
     ~CurlRuntime() { curl_global_cleanup(); }
 
@@ -98,11 +100,13 @@ struct ProgressReporter {
 };
 
 // NOLINTNEXTLINE(misc-const-correctness, bugprone-easily-swappable-parameters)
-int report_progress(void *     context,
-                    curl_off_t total_bytes,
-                    curl_off_t bytes_received,
-                    curl_off_t /*total_upload_bytes*/,
-                    curl_off_t /*uploaded_bytes*/) noexcept {
+int report_progress(
+    void *     context,
+    curl_off_t total_bytes,
+    curl_off_t bytes_received,
+    curl_off_t /*total_upload_bytes*/,
+    curl_off_t /*uploaded_bytes*/
+) noexcept {
     if (!std::in_range<std::uint64_t>(bytes_received)) {
         return 0;
     }
@@ -127,7 +131,12 @@ int report_progress(void *     context,
 
 // libcurl's write callback receives one-byte elements.
 // NOLINTNEXTLINE(misc-const-correctness, bugprone-easily-swappable-parameters)
-std::size_t write_body(char * data, std::size_t /*element_size*/, std::size_t byte_count, void * context) noexcept {
+std::size_t write_body(
+    char * data,
+    std::size_t /*element_size*/,
+    std::size_t byte_count,
+    void *      context
+) noexcept {
     auto & output = *static_cast<DownloadOutput *>(context);
     if (output.remaining_bytes && byte_count > *output.remaining_bytes) {
         output.exceeded_limit = true;
@@ -152,10 +161,12 @@ std::size_t write_body(char * data, std::size_t /*element_size*/, std::size_t by
     return byte_count;
 }
 
-long download_to_file(CURL *              request,
-                      DownloadOutput &    output,
-                      const std::string & filename,
-                      MissingResponse     missing_response) {
+long download_to_file(
+    CURL *              request,
+    DownloadOutput &    output,
+    const std::string & filename,
+    MissingResponse     missing_response
+) {
     set_option(request, CURLOPT_WRITEFUNCTION, write_body);
     set_option(request, CURLOPT_WRITEDATA, &output);
     const auto result = curl_easy_perform(request);
@@ -181,15 +192,19 @@ long download_to_file(CURL *              request,
 
     check_curl(status_result, "Read HTTPS response status");
     if (http_error || status != static_cast<long>(HttpStatus::Ok)) {
-        throw std::runtime_error("Expected HTTP 200 for '" + filename + "', received " + std::to_string(status));
+        throw std::runtime_error(
+            "Expected HTTP 200 for '" + filename + "', received " + std::to_string(status)
+        );
     }
     return status;
 }
 
-long download_to_path(CURL *                       request,
-                      const fs::path &             destination,
-                      std::optional<std::uint64_t> max_bytes,
-                      MissingResponse              missing_response) {
+long download_to_path(
+    CURL *                       request,
+    const fs::path &             destination,
+    std::optional<std::uint64_t> max_bytes,
+    MissingResponse              missing_response
+) {
     const auto    filename = storage::path_to_utf8(destination);
     std::ofstream file(destination, std::ios::binary | std::ios::trunc);
     if (!file) {
@@ -208,30 +223,42 @@ long download_to_path(CURL *                       request,
 
 }  // namespace
 
-void download_https(std::string_view                 url,
-                    const fs::path &                 destination,
-                    std::optional<std::uint64_t>     max_bytes,
-                    const DownloadProgressCallback & on_progress) {
+void download_https(
+    std::string_view                 url,
+    const fs::path &                 destination,
+    std::optional<std::uint64_t>     max_bytes,
+    const DownloadProgressCallback & on_progress
+) {
     ProgressReporter reporter{ on_progress };
     const auto       request = create_https_request(url);
     if (on_progress) {
-        set_option(request.get(), CURLOPT_XFERINFOFUNCTION, static_cast<curl_xferinfo_callback>(report_progress));
+        set_option(
+            request.get(),
+            CURLOPT_XFERINFOFUNCTION,
+            static_cast<curl_xferinfo_callback>(report_progress)
+        );
         set_option(request.get(), CURLOPT_XFERINFODATA, static_cast<void *>(&reporter));
         set_option(request.get(), CURLOPT_NOPROGRESS, 0L);
     }
 
-    static_cast<void>(download_to_path(request.get(), destination, max_bytes, MissingResponse::Error));
+    static_cast<void>(
+        download_to_path(request.get(), destination, max_bytes, MissingResponse::Error)
+    );
 }
 
-OptionalDownloadStatus download_optional_https(std::string_view url,
-                                               const fs::path & destination,
-                                               std::uint64_t    max_bytes) {
+OptionalDownloadStatus download_optional_https(
+    std::string_view url,
+    const fs::path & destination,
+    std::uint64_t    max_bytes
+) {
     try {
         const auto request = create_https_request(url);
         set_option(request.get(), CURLOPT_TIMEOUT, OPTIONAL_TIMEOUT_SECONDS);
-        const auto status = download_to_path(request.get(), destination, max_bytes, MissingResponse::Allowed);
-        return status == static_cast<long>(HttpStatus::NotFound) ? OptionalDownloadStatus::NotFound :
-                                                                   OptionalDownloadStatus::Downloaded;
+        const auto status =
+            download_to_path(request.get(), destination, max_bytes, MissingResponse::Allowed);
+        return status == static_cast<long>(HttpStatus::NotFound) ?
+                   OptionalDownloadStatus::NotFound :
+                   OptionalDownloadStatus::Downloaded;
     } catch (const std::runtime_error &) {
         return OptionalDownloadStatus::Unavailable;
     }

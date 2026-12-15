@@ -35,7 +35,12 @@ struct KVBlockUsage {
 // Device addresses stay in the backend. The manager serializes binding, release and accounting.
 class KVPageStore {
   public:
-    KVPageStore(std::size_t page_tokens, std::size_t max_pages, std::size_t page_bytes, std::string_view device);
+    KVPageStore(
+        std::size_t      page_tokens,
+        std::size_t      max_pages,
+        std::size_t      page_bytes,
+        std::string_view device
+    );
     virtual ~KVPageStore() = default;
 
     std::size_t page_tokens() const noexcept { return page_tokens_; }

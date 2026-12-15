@@ -18,7 +18,12 @@ struct KVRows {
 
 class CpuPageStore final : public KVPageStore {
   public:
-    CpuPageStore(std::size_t layer_count, std::size_t row_width, std::size_t page_tokens, std::size_t max_pages);
+    CpuPageStore(
+        std::size_t layer_count,
+        std::size_t row_width,
+        std::size_t page_tokens,
+        std::size_t max_pages
+    );
 
     std::size_t layer_count() const { return layer_count_; }
 
@@ -59,10 +64,12 @@ class PagedKVCache {
 
     // Reserve the entire new extent before any layer appends. A failed reservation leaves the table unchanged.
     void reserve(std::size_t total_token_count);
-    void append(std::size_t            layer,
-                std::size_t            start_position,
-                std::span<const float> keys,
-                std::span<const float> values);
+    void append(
+        std::size_t            layer,
+        std::size_t            start_position,
+        std::span<const float> keys,
+        std::span<const float> values
+    );
     void truncate(std::size_t token_count) noexcept;
 
     // Return only written rows, clipped to a single physical page. The spans borrow the leased page.

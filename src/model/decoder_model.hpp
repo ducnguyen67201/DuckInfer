@@ -35,15 +35,19 @@ class DecoderModel {
   public:
     virtual ~DecoderModel() = default;
 
-    virtual DecoderLimits                limits() const                                                             = 0;
+    virtual DecoderLimits                limits() const = 0;
     // The engine owns the store. Each request keeps its lease alive through prefill and decode.
-    virtual std::unique_ptr<KVPageStore> make_page_store(std::optional<std::size_t> max_pages = std::nullopt) const = 0;
-    virtual std::unique_ptr<DecoderRequest> bind_request(std::unique_ptr<KVBlockLease> blocks) const                = 0;
+    virtual std::unique_ptr<KVPageStore> make_page_store(
+        std::optional<std::size_t> max_pages = std::nullopt
+    ) const = 0;
+    virtual std::unique_ptr<DecoderRequest> bind_request(std::unique_ptr<KVBlockLease> blocks
+    ) const = 0;
 
     virtual bool supports_decode_batch() const noexcept { return false; }
 
     // Appends one token to each request and returns vocabulary logits in row order.
-    virtual std::optional<std::vector<float>> forward_decode_batch(std::span<const DecodeBatchRow> /*rows*/) const {
+    virtual std::optional<std::vector<float>>
+    forward_decode_batch(std::span<const DecodeBatchRow> /*rows*/) const {
         return std::nullopt;
     }
 };

@@ -10,9 +10,10 @@
 
 namespace duckinfer::model::llama {
 
-LlamaConfig       read_config(const nlohmann::json & json);
-void              validate_weights(const LlamaConfig & config, std::span<const TensorView> weights);
-DenseModelTensors bind_model_tensors(const LlamaConfig & config, std::span<const TensorView> weights);
+LlamaConfig read_config(const nlohmann::json & json);
+void        validate_weights(const LlamaConfig & config, std::span<const TensorView> weights);
+DenseModelTensors
+bind_model_tensors(const LlamaConfig & config, std::span<const TensorView> weights);
 
 }  // namespace duckinfer::model::llama
 

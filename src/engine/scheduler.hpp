@@ -69,7 +69,9 @@ class Scheduler {
         RequestState  state = RequestState::Unused;
         std::uint64_t order = 0;
 
-        bool active() const { return state == RequestState::Waiting || state == RequestState::Running; }
+        bool active() const {
+            return state == RequestState::Waiting || state == RequestState::Running;
+        }
     };
 
     Turn select_decode_slots();

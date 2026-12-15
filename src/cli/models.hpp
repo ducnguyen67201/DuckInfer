@@ -8,9 +8,11 @@
 
 namespace duckinfer::cli {
 
-bool manage_models(std::span<const char * const>   arguments,
-                   std::ostream &                  out,
-                   const terminal_color::Palette & palette);
+bool manage_models(
+    std::span<const char * const>   arguments,
+    std::ostream &                  out,
+    const terminal_color::Palette & palette
+);
 
 }  // namespace duckinfer::cli
 

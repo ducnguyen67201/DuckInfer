@@ -69,7 +69,11 @@ MetalPtr<MTL::Buffer> allocate_shared_buffer(MTL::Device & device, std::size_t b
     return buffer;
 }
 
-void copy_buffer_on_gpu(MTL::CommandQueue & queue, const MTL::Buffer & source, const MTL::Buffer & destination) {
+void copy_buffer_on_gpu(
+    MTL::CommandQueue & queue,
+    const MTL::Buffer & source,
+    const MTL::Buffer & destination
+) {
     auto * commands = queue.commandBuffer();
     if (commands == nullptr) {
         throw std::runtime_error("Could not create a Metal readback command buffer");
@@ -118,7 +122,8 @@ MetalBackend::MetalBackend() : impl_(std::make_unique<Impl>()) {}
 
 MetalBackend::~MetalBackend() = default;
 
-std::unique_ptr<BackendTensor> MetalBackend::prepare_tensor(const model::TensorView & tensor) const {
+std::unique_ptr<BackendTensor> MetalBackend::prepare_tensor(const model::TensorView & tensor
+) const {
     auto &     device    = impl_->device();
     const auto byte_size = aligned_buffer_size(tensor.bytes.size(), device.maxBufferLength());
     const auto pool      = make_autorelease_pool();
@@ -142,7 +147,8 @@ std::vector<std::byte> MetalBackend::read_back(const BackendTensor & tensor) con
     const auto   readback = allocate_shared_buffer(device, source.length());
     copy_buffer_on_gpu(impl_->command_queue(), source, *readback);
 
-    const auto bytes = std::span(static_cast<const std::byte *>(readback->contents()), tensor.byte_size());
+    const auto bytes =
+        std::span(static_cast<const std::byte *>(readback->contents()), tensor.byte_size());
     return { bytes.begin(), bytes.end() };
 }
 

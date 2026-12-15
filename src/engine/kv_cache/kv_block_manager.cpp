@@ -28,10 +28,12 @@ std::atomic<std::uint64_t> next_epoch{ 1 };
 
 }  // namespace
 
-KVPageStore::KVPageStore(std::size_t      page_tokens,
-                         std::size_t      max_pages,
-                         std::size_t      page_bytes,
-                         std::string_view device) :
+KVPageStore::KVPageStore(
+    std::size_t      page_tokens,
+    std::size_t      max_pages,
+    std::size_t      page_bytes,
+    std::string_view device
+) :
     page_tokens_(page_tokens),
     max_pages_(max_pages),
     page_bytes_(page_bytes),
@@ -62,7 +64,9 @@ struct KVBlockState {
         pages(store->max_pages()),
         free_ids(store->max_pages()) {
         if (prefix_bytes != 0 && store->page_tokens() != PrefixCache::BLOCK_TOKENS) {
-            throw std::invalid_argument("Prefix sharing requires one complete KV page per prefix block");
+            throw std::invalid_argument(
+                "Prefix sharing requires one complete KV page per prefix block"
+            );
         }
         // The free suffix starts at bound_pages. Rollback only writes into existing slots.
         std::iota(free_ids.begin(), free_ids.end(), std::size_t{ 0 });
@@ -147,14 +151,14 @@ struct KVBlockState {
         }
     }
 
-    std::unique_ptr<KVPageStore>                           store;
-    const std::uint64_t                                    epoch = next_epoch.fetch_add(1, std::memory_order_relaxed);
-    const std::size_t                                      prefix_budget_bytes;
-    PrefixCache                                            prefix;
-    std::vector<Page>                                      pages;
-    std::vector<std::size_t>                               free_ids;
-    std::size_t                                            bound_pages  = 0;
-    std::size_t                                            leased_pages = 0;
+    std::unique_ptr<KVPageStore> store;
+    const std::uint64_t          epoch = next_epoch.fetch_add(1, std::memory_order_relaxed);
+    const std::size_t            prefix_budget_bytes;
+    PrefixCache                  prefix;
+    std::vector<Page>            pages;
+    std::vector<std::size_t>     free_ids;
+    std::size_t                  bound_pages  = 0;
+    std::size_t                  leased_pages = 0;
     std::unordered_map<const KVBlockLease *, KVBlockTable> tables;
     std::size_t                                            credited_pages = 0;
     bool                                                   poisoned       = false;
@@ -173,7 +177,8 @@ KVBlockManager::Admission KVBlockManager::reserve(std::size_t token_capacity) co
     const auto limit = state_->store->max_pages();
     if (count == 0 || count > limit) {
         return Reject{
-            "Request needs " + std::to_string(count) + " " + std::string(state_->store->device_name()) +
+            "Request needs " + std::to_string(count) + " " +
+                std::string(state_->store->device_name()) +
                 " working KV pages, but the pool holds " + std::to_string(limit),
         };
     }
@@ -254,7 +259,8 @@ std::size_t KVBlockLease::shared_tokens() const noexcept {
 std::size_t KVBlockLease::attach_prefix(std::span<const std::uint32_t> prompt) {
     const std::lock_guard lock(state_->mutex);
     state_->require_healthy();
-    if (!table_.blocks.empty() || table_.credits == 0 || state_->pages_for(prompt.size()) > table_.credits) {
+    if (!table_.blocks.empty() || table_.credits == 0 ||
+        state_->pages_for(prompt.size()) > table_.credits) {
         throw std::logic_error("A prefix requires a fresh request with sufficient page credits");
     }
     if (prompt.empty() || !prefix_enabled() || state_->prefix.size() == 0) {
@@ -270,7 +276,8 @@ std::size_t KVBlockLease::attach_prefix(std::span<const std::uint32_t> prompt) {
     }
     PrefixCache::Entry * parent = nullptr;
     for (std::size_t i = 0; i < count; ++i) {
-        parent = state_->prefix.find(parent, prompt.subspan(i * BLOCK_TOKENS).first<BLOCK_TOKENS>());
+        parent =
+            state_->prefix.find(parent, prompt.subspan(i * BLOCK_TOKENS).first<BLOCK_TOKENS>());
         if (parent == nullptr) {
             break;
         }
@@ -369,7 +376,10 @@ void KVBlockLease::reserve(std::size_t total_tokens) {
 void KVBlockLease::truncate(std::size_t committed_tokens) noexcept {
     const std::lock_guard lock(state_->mutex);
     if (!table_.quarantined) {
-        state_->release_tail(table_, std::max(table_.shared_pages, state_->pages_for(committed_tokens)));
+        state_->release_tail(
+            table_,
+            std::max(table_.shared_pages, state_->pages_for(committed_tokens))
+        );
     }
 }
 

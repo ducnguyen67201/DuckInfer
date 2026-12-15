@@ -17,14 +17,19 @@ void require_cuda_support(const DenseDecoderConfig & config);
 class CudaDenseDecoderModel final : public DecoderModel {
   public:
     // The family adapter binds tensor views and validates their shapes.
-    CudaDenseDecoderModel(const DenseDecoderConfig & config,
-                          const DenseModelTensors &  tensors,
-                          int                        device,
-                          std::optional<std::size_t> kv_budget_bytes = std::nullopt);
+    CudaDenseDecoderModel(
+        const DenseDecoderConfig & config,
+        const DenseModelTensors &  tensors,
+        int                        device,
+        std::optional<std::size_t> kv_budget_bytes = std::nullopt
+    );
 
-    DecoderLimits                   limits() const override;
-    std::unique_ptr<KVPageStore>    make_page_store(std::optional<std::size_t> max_pages = std::nullopt) const override;
-    std::unique_ptr<DecoderRequest> bind_request(std::unique_ptr<KVBlockLease> blocks) const override;
+    DecoderLimits                limits() const override;
+    std::unique_ptr<KVPageStore> make_page_store(
+        std::optional<std::size_t> max_pages = std::nullopt
+    ) const override;
+    std::unique_ptr<DecoderRequest> bind_request(std::unique_ptr<KVBlockLease> blocks
+    ) const override;
 
   private:
     struct Weights;

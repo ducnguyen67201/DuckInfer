@@ -36,7 +36,8 @@ PrefixCache::Entry * PrefixCache::find(Entry * parent, Tokens tokens) {
 }
 
 PrefixCache::Entry * PrefixCache::insert(Entry * parent, Tokens tokens, KVBlockHandle block) {
-    const auto [it, inserted] = index_.try_emplace(make_key(parent, tokens), Entry{ block, 0, ++use_clock_ });
+    const auto [it, inserted] =
+        index_.try_emplace(make_key(parent, tokens), Entry{ block, 0, ++use_clock_ });
     if (!inserted) {
         throw std::logic_error("Duplicate KV prefix entry");
     }
@@ -46,7 +47,8 @@ PrefixCache::Entry * PrefixCache::insert(Entry * parent, Tokens tokens, KVBlockH
     return &it->second;
 }
 
-std::optional<KVBlockHandle> PrefixCache::evict_leaf(const std::function<bool(KVBlockHandle)> & idle) {
+std::optional<KVBlockHandle> PrefixCache::evict_leaf(const std::function<bool(KVBlockHandle)> & idle
+) {
     auto oldest = index_.end();
     for (auto it = index_.begin(); it != index_.end(); ++it) {
         const auto & entry = it->second;

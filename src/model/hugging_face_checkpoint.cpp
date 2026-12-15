@@ -36,51 +36,71 @@ struct LoadCallbacks {
 };
 
 GenerationDefaultsMode generation_defaults_mode(const LoadCallbacks & callbacks) {
-    return callbacks.download_generation_config ? GenerationDefaultsMode::Read : GenerationDefaultsMode::Skip;
+    return callbacks.download_generation_config ? GenerationDefaultsMode::Read :
+                                                  GenerationDefaultsMode::Skip;
 }
 
-std::string fetch_revision(std::string_view repo_id, const fs::path & file, const CheckpointDownload & download) {
-    const auto url = std::string(HUB_URL) + "/api/models/" + std::string(repo_id) + "/revision/main";
+std::string fetch_revision(
+    std::string_view           repo_id,
+    const fs::path &           file,
+    const CheckpointDownload & download
+) {
+    const auto url =
+        std::string(HUB_URL) + "/api/models/" + std::string(repo_id) + "/revision/main";
     download(url, file, MAX_METADATA_BYTES);
 
     std::ifstream input(file);
     try {
         return Json::parse(input).at("sha").get<std::string>();
     } catch (const Json::exception &) {
-        throw std::runtime_error("Hugging Face did not return a checkpoint revision for " + std::string(repo_id));
+        throw std::runtime_error(
+            "Hugging Face did not return a checkpoint revision for " + std::string(repo_id)
+        );
     }
 }
 
-fs::path prepare_download_snapshot(std::string_view           repo_id,
-                                   const fs::path &           staging,
-                                   const CheckpointDownload & download) {
-    const auto revision = fetch_revision(repo_id, staging / cache::MAIN_REVISION_FILENAME, download);
+fs::path prepare_download_snapshot(
+    std::string_view           repo_id,
+    const fs::path &           staging,
+    const CheckpointDownload & download
+) {
+    const auto revision =
+        fetch_revision(repo_id, staging / cache::MAIN_REVISION_FILENAME, download);
     return cache::prepare_snapshot_directory(staging, revision);
 }
 
 std::string snapshot_url(std::string_view repo_id, const fs::path & snapshot) {
-    return std::string(HUB_URL) + '/' + std::string(repo_id) + "/resolve/" + snapshot.filename().string() + '/';
+    return std::string(HUB_URL) + '/' + std::string(repo_id) + "/resolve/" +
+           snapshot.filename().string() + '/';
 }
 
 bool has_generation_config_result(const fs::path & snapshot) {
     return fs::is_regular_file(fs::symlink_status(snapshot / cache::GENERATION_CONFIG_FILENAME)) ||
-           fs::is_regular_file(fs::symlink_status(snapshot / cache::GENERATION_CONFIG_MISSING_FILENAME));
+           fs::is_regular_file(
+               fs::symlink_status(snapshot / cache::GENERATION_CONFIG_MISSING_FILENAME)
+           );
 }
 
-void fetch_generation_config(const std::string &                base_url,
-                             const fs::path &                   snapshot,
-                             const OptionalCheckpointDownload & download) {
+void fetch_generation_config(
+    const std::string &                base_url,
+    const fs::path &                   snapshot,
+    const OptionalCheckpointDownload & download
+) {
     std::optional<storage::StagingDirectory> staging;
     OptionalDownloadStatus                   status;
     try {
         staging.emplace(snapshot, DOWNLOAD_PREFIX);
-        status = download(base_url + cache::GENERATION_CONFIG_FILENAME,
-                          staging->path() / cache::GENERATION_CONFIG_FILENAME, cache::MAX_GENERATION_CONFIG_BYTES);
+        status = download(
+            base_url + cache::GENERATION_CONFIG_FILENAME,
+            staging->path() / cache::GENERATION_CONFIG_FILENAME,
+            cache::MAX_GENERATION_CONFIG_BYTES
+        );
     } catch (const std::runtime_error &) {
         // A usable checkpoint does not depend on the optional download or on a writable cache.
         return;
     }
-    if (status != OptionalDownloadStatus::Downloaded && status != OptionalDownloadStatus::NotFound) {
+    if (status != OptionalDownloadStatus::Downloaded &&
+        status != OptionalDownloadStatus::NotFound) {
         return;
     }
 
@@ -104,54 +124,80 @@ void fetch_generation_config(const std::string &                base_url,
     }
 }
 
-std::unique_ptr<Checkpoint> download_checkpoint_files(const std::string &   base_url,
-                                                      const fs::path &      staging,
-                                                      const LoadCallbacks & callbacks) {
+std::unique_ptr<Checkpoint> download_checkpoint_files(
+    const std::string &   base_url,
+    const fs::path &      staging,
+    const LoadCallbacks & callbacks
+) {
     const auto config = staging / cache::CONFIG_FILENAME;
     callbacks.download(base_url + cache::CONFIG_FILENAME, config, MAX_METADATA_BYTES);
     Checkpoint::validate_config(config, callbacks.check);
     if (callbacks.download_generation_config) {
         fetch_generation_config(base_url, staging, callbacks.download_generation_config);
     }
-    callbacks.download(base_url + cache::WEIGHTS_FILENAME, staging / cache::WEIGHTS_FILENAME, std::nullopt);
-    return std::make_unique<Checkpoint>(staging, CheckpointConfigCheck{}, generation_defaults_mode(callbacks));
+    callbacks.download(
+        base_url + cache::WEIGHTS_FILENAME,
+        staging / cache::WEIGHTS_FILENAME,
+        std::nullopt
+    );
+    return std::make_unique<Checkpoint>(
+        staging,
+        CheckpointConfigCheck{},
+        generation_defaults_mode(callbacks)
+    );
 }
 
-void download_tokenizer_file(const std::string & base_url, const fs::path & file, const CheckpointDownload & download) {
+void download_tokenizer_file(
+    const std::string &        base_url,
+    const fs::path &           file,
+    const CheckpointDownload & download
+) {
     download(base_url + cache::TOKENIZER_FILENAME, file, MAX_TOKENIZER_BYTES);
 
     std::ifstream input(file, std::ios::binary);
     const auto    json = Json::parse(input, nullptr, false);
     if (!json.contains("model") || !json.at("model").is_object()) {
-        throw std::runtime_error("Hugging Face did not return a tokenizer.json with a tokenizer model");
+        throw std::runtime_error(
+            "Hugging Face did not return a tokenizer.json with a tokenizer model"
+        );
     }
 }
 
-CheckpointSnapshot load_checkpoint_from_snapshot(std::string_view      repo_id,
-                                                 const fs::path &      cache_root,
-                                                 const LoadCallbacks & callbacks,
-                                                 const fs::path &      snapshot) {
+CheckpointSnapshot load_checkpoint_from_snapshot(
+    std::string_view      repo_id,
+    const fs::path &      cache_root,
+    const LoadCallbacks & callbacks,
+    const fs::path &      snapshot
+) {
     if (cache::has_checkpoint(snapshot)) {
         const auto mode = generation_defaults_mode(callbacks);
         if (callbacks.download_generation_config && !has_generation_config_result(snapshot)) {
             Checkpoint::validate_config(snapshot / cache::CONFIG_FILENAME, callbacks.check);
-            fetch_generation_config(snapshot_url(repo_id, snapshot), snapshot, callbacks.download_generation_config);
-            return { std::make_unique<Checkpoint>(snapshot, CheckpointConfigCheck{}, mode), snapshot };
+            fetch_generation_config(
+                snapshot_url(repo_id, snapshot),
+                snapshot,
+                callbacks.download_generation_config
+            );
+            return { std::make_unique<Checkpoint>(snapshot, CheckpointConfigCheck{}, mode),
+                     snapshot };
         }
         auto checkpoint = std::make_unique<Checkpoint>(snapshot, callbacks.check, mode);
         return { std::move(checkpoint), snapshot };
     }
 
     const storage::StagingDirectory staging(cache_root, DOWNLOAD_PREFIX);
-    auto checkpoint = download_checkpoint_files(snapshot_url(repo_id, snapshot), staging.path(), callbacks);
+    auto                            checkpoint =
+        download_checkpoint_files(snapshot_url(repo_id, snapshot), staging.path(), callbacks);
     cache::publish_checkpoint_files(staging.path(), snapshot);
     return { std::move(checkpoint), snapshot };
 }
 
-fs::path ensure_tokenizer_file(std::string_view           repo_id,
-                               const fs::path &           cache_root,
-                               const CheckpointDownload & download,
-                               const fs::path &           snapshot) {
+fs::path ensure_tokenizer_file(
+    std::string_view           repo_id,
+    const fs::path &           cache_root,
+    const CheckpointDownload & download,
+    const fs::path &           snapshot
+) {
     auto tokenizer = snapshot / cache::TOKENIZER_FILENAME;
     if (cache::has_tokenizer(snapshot)) {
         return tokenizer;
@@ -166,11 +212,13 @@ fs::path ensure_tokenizer_file(std::string_view           repo_id,
 
 }  // namespace
 
-CheckpointSnapshot load_hugging_face_checkpoint(std::string_view                   repo_id,
-                                                const fs::path &                   cache_root,
-                                                const CheckpointDownload &         download,
-                                                const CheckpointConfigCheck &      check,
-                                                const OptionalCheckpointDownload & download_generation_config) {
+CheckpointSnapshot load_hugging_face_checkpoint(
+    std::string_view                   repo_id,
+    const fs::path &                   cache_root,
+    const CheckpointDownload &         download,
+    const CheckpointConfigCheck &      check,
+    const OptionalCheckpointDownload & download_generation_config
+) {
     const LoadCallbacks callbacks{ download, check, download_generation_config };
     const auto          model_cache_directory = cache::model_directory(cache_root, repo_id);
     const auto          cached_path           = cache::cached_snapshot_path(model_cache_directory);
@@ -180,8 +228,12 @@ CheckpointSnapshot load_hugging_face_checkpoint(std::string_view                
 
     fs::create_directories(cache_root);
     storage::StagingDirectory staging(cache_root, DOWNLOAD_PREFIX);
-    const auto                staged_snapshot = prepare_download_snapshot(repo_id, staging.path(), download);
-    auto checkpoint = download_checkpoint_files(snapshot_url(repo_id, staged_snapshot), staged_snapshot, callbacks);
+    const auto staged_snapshot = prepare_download_snapshot(repo_id, staging.path(), download);
+    auto       checkpoint      = download_checkpoint_files(
+        snapshot_url(repo_id, staged_snapshot),
+        staged_snapshot,
+        callbacks
+    );
 
     const auto published = cache::publish_snapshot(model_cache_directory, staging, staged_snapshot);
     if (published.published_from_staging) {
@@ -197,9 +249,11 @@ CheckpointSnapshot load_hugging_face_checkpoint(std::string_view                
     return load_checkpoint_from_snapshot(repo_id, cache_root, callbacks, published.path);
 }
 
-fs::path load_hugging_face_tokenizer(std::string_view           repo_id,
-                                     const fs::path &           cache_root,
-                                     const CheckpointDownload & download) {
+fs::path load_hugging_face_tokenizer(
+    std::string_view           repo_id,
+    const fs::path &           cache_root,
+    const CheckpointDownload & download
+) {
     const auto model_cache_directory = cache::model_directory(cache_root, repo_id);
     const auto cached_path           = cache::cached_snapshot_path(model_cache_directory);
     if (cached_path.has_value()) {
@@ -208,8 +262,8 @@ fs::path load_hugging_face_tokenizer(std::string_view           repo_id,
 
     fs::create_directories(cache_root);
     storage::StagingDirectory staging(cache_root, DOWNLOAD_PREFIX);
-    const auto                staged_snapshot  = prepare_download_snapshot(repo_id, staging.path(), download);
-    const auto                staged_tokenizer = staged_snapshot / cache::TOKENIZER_FILENAME;
+    const auto staged_snapshot  = prepare_download_snapshot(repo_id, staging.path(), download);
+    const auto staged_tokenizer = staged_snapshot / cache::TOKENIZER_FILENAME;
     download_tokenizer_file(snapshot_url(repo_id, staged_snapshot), staged_tokenizer, download);
 
     const auto published = cache::publish_snapshot(model_cache_directory, staging, staged_snapshot);
@@ -225,9 +279,11 @@ fs::path load_hugging_face_tokenizer(std::string_view           repo_id,
     return ensure_tokenizer_file(repo_id, cache_root, download, published.path);
 }
 
-fs::path load_hugging_face_chat_tokenizer_snapshot(std::string_view           repo_id,
-                                                   const fs::path &           cache_root,
-                                                   const CheckpointDownload & download) {
+fs::path load_hugging_face_chat_tokenizer_snapshot(
+    std::string_view           repo_id,
+    const fs::path &           cache_root,
+    const CheckpointDownload & download
+) {
     const auto snapshot = load_hugging_face_tokenizer(repo_id, cache_root, download).parent_path();
     const auto config   = snapshot / cache::TOKENIZER_CONFIG_FILENAME;
     if (fs::is_regular_file(fs::symlink_status(config))) {
@@ -236,7 +292,11 @@ fs::path load_hugging_face_chat_tokenizer_snapshot(std::string_view           re
 
     const storage::StagingDirectory staging(cache_root, DOWNLOAD_PREFIX);
     const auto                      temporary = staging.path() / cache::TOKENIZER_CONFIG_FILENAME;
-    download(snapshot_url(repo_id, snapshot) + cache::TOKENIZER_CONFIG_FILENAME, temporary, MAX_METADATA_BYTES);
+    download(
+        snapshot_url(repo_id, snapshot) + cache::TOKENIZER_CONFIG_FILENAME,
+        temporary,
+        MAX_METADATA_BYTES
+    );
 
     std::ifstream input(temporary, std::ios::binary);
     const auto    json = Json::parse(input, nullptr, false);
@@ -244,7 +304,9 @@ fs::path load_hugging_face_chat_tokenizer_snapshot(std::string_view           re
     const auto chat_template = json.find("chat_template");
     if (chat_template == json.end() || !chat_template->is_string() ||
         chat_template->get_ref<const std::string &>().empty()) {
-        throw std::runtime_error("Hugging Face did not return a tokenizer_config.json with a nonempty chat_template");
+        throw std::runtime_error(
+            "Hugging Face did not return a tokenizer_config.json with a nonempty chat_template"
+        );
     }
 
     cache::publish_snapshot_file(temporary, config);

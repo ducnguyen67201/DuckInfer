@@ -107,9 +107,11 @@ bool has_value(const Json & config, std::string_view name) {
     return value != config.end() && !value->is_null();
 }
 
-const TensorView & require_tensor(const TensorIndex &                tensors,
-                                  const std::string &                name,
-                                  std::initializer_list<std::size_t> shape) {
+const TensorView & require_tensor(
+    const TensorIndex &                tensors,
+    const std::string &                name,
+    std::initializer_list<std::size_t> shape
+) {
     const auto tensor = tensors.find(name);
     if (tensor == tensors.end()) {
         throw std::runtime_error("Missing checkpoint tensor '" + name + "'");
@@ -129,25 +131,33 @@ TensorIndex index_tensors(std::span<const TensorView> weights) {
     return tensors;
 }
 
-DenseLayerTensors require_layer_tensors(const Qwen2Config & config, const TensorIndex & tensors, std::size_t index) {
+DenseLayerTensors
+require_layer_tensors(const Qwen2Config & config, const TensorIndex & tensors, std::size_t index) {
     const auto        hidden       = config.hidden_size;
     const auto        intermediate = config.intermediate_size;
-    const auto        kv_width     = hidden / config.num_attention_heads * config.num_key_value_heads;
-    const std::string prefix       = "model.layers." + std::to_string(index) + '.';
+    const auto        kv_width = hidden / config.num_attention_heads * config.num_key_value_heads;
+    const std::string prefix   = "model.layers." + std::to_string(index) + '.';
 
     return {
-        .input_norm          = require_tensor(tensors, prefix + "input_layernorm.weight", { hidden }),
-        .post_attention_norm = require_tensor(tensors, prefix + "post_attention_layernorm.weight", { hidden }),
-        .query_weight        = require_tensor(tensors, prefix + "self_attn.q_proj.weight", { hidden, hidden }),
-        .key_weight          = require_tensor(tensors, prefix + "self_attn.k_proj.weight", { kv_width, hidden }),
-        .value_weight        = require_tensor(tensors, prefix + "self_attn.v_proj.weight", { kv_width, hidden }),
-        .attention_output    = require_tensor(tensors, prefix + "self_attn.o_proj.weight", { hidden, hidden }),
-        .mlp_gate            = require_tensor(tensors, prefix + "mlp.gate_proj.weight", { intermediate, hidden }),
-        .mlp_up              = require_tensor(tensors, prefix + "mlp.up_proj.weight", { intermediate, hidden }),
-        .mlp_down            = require_tensor(tensors, prefix + "mlp.down_proj.weight", { hidden, intermediate }),
-        .query_bias          = &require_tensor(tensors, prefix + "self_attn.q_proj.bias", { hidden }),
-        .key_bias            = &require_tensor(tensors, prefix + "self_attn.k_proj.bias", { kv_width }),
-        .value_bias          = &require_tensor(tensors, prefix + "self_attn.v_proj.bias", { kv_width }),
+        .input_norm = require_tensor(tensors, prefix + "input_layernorm.weight", { hidden }),
+        .post_attention_norm =
+            require_tensor(tensors, prefix + "post_attention_layernorm.weight", { hidden }),
+        .query_weight =
+            require_tensor(tensors, prefix + "self_attn.q_proj.weight", { hidden, hidden }),
+        .key_weight =
+            require_tensor(tensors, prefix + "self_attn.k_proj.weight", { kv_width, hidden }),
+        .value_weight =
+            require_tensor(tensors, prefix + "self_attn.v_proj.weight", { kv_width, hidden }),
+        .attention_output =
+            require_tensor(tensors, prefix + "self_attn.o_proj.weight", { hidden, hidden }),
+        .mlp_gate =
+            require_tensor(tensors, prefix + "mlp.gate_proj.weight", { intermediate, hidden }),
+        .mlp_up = require_tensor(tensors, prefix + "mlp.up_proj.weight", { intermediate, hidden }),
+        .mlp_down =
+            require_tensor(tensors, prefix + "mlp.down_proj.weight", { hidden, intermediate }),
+        .query_bias = &require_tensor(tensors, prefix + "self_attn.q_proj.bias", { hidden }),
+        .key_bias   = &require_tensor(tensors, prefix + "self_attn.k_proj.bias", { kv_width }),
+        .value_bias = &require_tensor(tensors, prefix + "self_attn.v_proj.bias", { kv_width }),
     };
 }
 
@@ -174,34 +184,39 @@ Qwen2Config read_config(const Json & json) {
         .eos_token_ids           = read_eos_token_ids(json, vocab_size),
         .hidden_act              = json.value("hidden_act", std::string("silu")),
         .uses_sliding_attention  = uses_sliding_attention(json),
-        .uses_rope_scaling =
-            has_value(json, "rope_scaling") || has_value(json, "rope_parameters") || json.value("use_mrope", false),
+        .uses_rope_scaling       = has_value(json, "rope_scaling") ||
+                             has_value(json, "rope_parameters") || json.value("use_mrope", false),
     };
-    if (config.torch_dtype != "bfloat16" && config.torch_dtype != "float16" && config.torch_dtype != "float32") {
-        throw std::invalid_argument("Unsupported checkpoint dtype '" + config.torch_dtype +
-                                    "'. Expected bfloat16, float16, or float32");
+    if (config.torch_dtype != "bfloat16" && config.torch_dtype != "float16" &&
+        config.torch_dtype != "float32") {
+        throw std::invalid_argument(
+            "Unsupported checkpoint dtype '" + config.torch_dtype +
+            "'. Expected bfloat16, float16, or float32"
+        );
     }
     if (config.hidden_size % config.num_attention_heads != 0 ||
         config.num_attention_heads % config.num_key_value_heads != 0) {
         throw std::invalid_argument("Invalid attention head dimensions");
     }
     if (has_value(json, "head_dim")) {
-        config.uses_custom_head_width =
-            read_positive_dimension(json, "head_dim") != config.hidden_size / config.num_attention_heads;
+        config.uses_custom_head_width = read_positive_dimension(json, "head_dim") !=
+                                        config.hidden_size / config.num_attention_heads;
     }
     return config;
 }
 
-DenseModelTensors bind_model_tensors(const Qwen2Config & config, std::span<const TensorView> weights) {
+DenseModelTensors
+bind_model_tensors(const Qwen2Config & config, std::span<const TensorView> weights) {
     const std::size_t shared_tensors = config.tie_word_embeddings ? 2 : 3;
     if (config.num_hidden_layers > weights.size() / TENSORS_PER_LAYER ||
         weights.size() - (config.num_hidden_layers * TENSORS_PER_LAYER) != shared_tensors) {
         throw std::runtime_error("Checkpoint tensor count does not match config.json");
     }
 
-    const auto        tensors   = index_tensors(weights);
-    const auto        hidden    = config.hidden_size;
-    const auto &      embedding = require_tensor(tensors, "model.embed_tokens.weight", { config.vocab_size, hidden });
+    const auto   tensors = index_tensors(weights);
+    const auto   hidden  = config.hidden_size;
+    const auto & embedding =
+        require_tensor(tensors, "model.embed_tokens.weight", { config.vocab_size, hidden });
     DenseModelTensors bound{
         .token_embedding = embedding,
         .output_norm     = require_tensor(tensors, "model.norm.weight", { hidden }),

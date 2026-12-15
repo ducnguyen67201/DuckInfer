@@ -55,9 +55,11 @@ constexpr std::string_view TINY_REQUEST = R"json({
     "messages": [{"role":"user","content":"Hello"}, {"role":"assistant","content":"Hi!"}]
 })json";
 
-HttpResponse reply_now(ChatCompletionsHandler &                 chat,
-                       std::string_view                         body,
-                       const ChatCompletionsHandler::Generate & generate) {
+HttpResponse reply_now(
+    ChatCompletionsHandler &                 chat,
+    std::string_view                         body,
+    const ChatCompletionsHandler::Generate & generate
+) {
     std::optional<HttpResponse> response;
     chat.reply(body, generate, [&response](HttpResponse reply) {
         expect(!response, "Chat sent multiple responses");
@@ -71,11 +73,13 @@ HttpResponse reply_now(ChatCompletionsHandler &                 chat,
 
 void write_tiny_chat_tokenizer(const std::filesystem::path & fixture) {
     write_file(fixture / "tokenizer.json", TINY_TOKENIZER);
-    write_file(fixture / "tokenizer_config.json",
-               Json{
-                   { "chat_template", TINY_TEMPLATE },
-               }
-                   .dump());
+    write_file(
+        fixture / "tokenizer_config.json",
+        Json{
+            { "chat_template", TINY_TEMPLATE },
+        }
+            .dump()
+    );
 }
 
 void test_chat_completions(const std::filesystem::path & fixture) {
@@ -83,10 +87,17 @@ void test_chat_completions(const std::filesystem::path & fixture) {
     unsigned int                           calls = 0;
     ChatCompletionsHandler                 chat("test-model", fixture);
     const ChatCompletionsHandler::Generate generate =
-        [&calls](const std::vector<std::uint32_t> & ids, std::uint32_t budget, const SamplingConfig & sampling,
-                 const ChatCompletionsHandler::GenerationCallback & complete) {
+        [&calls](
+            const std::vector<std::uint32_t> &                 ids,
+            std::uint32_t                                      budget,
+            const SamplingConfig &                             sampling,
+            const ChatCompletionsHandler::GenerationCallback & complete
+        ) {
             constexpr std::array<std::uint32_t, 5> EXPECTED{ 1, 3, 2, 4, 2 };
-            expect(std::ranges::equal(ids, EXPECTED), "Unexpected token IDs at the generation boundary");
+            expect(
+                std::ranges::equal(ids, EXPECTED),
+                "Unexpected token IDs at the generation boundary"
+            );
             expect(budget == 16 && sampling == SamplingConfig{}, "Invalid default request options");
             ++calls;
             complete(Generated{ EngineRequestId("fixture"), { 4 }, false });
@@ -94,18 +105,33 @@ void test_chat_completions(const std::filesystem::path & fixture) {
         };
 
     const auto response = reply_now(chat, TINY_REQUEST, generate);
-    expect(response.status == HttpStatus::Ok && calls == 1, "The valid chat request did not reach generation");
+    expect(
+        response.status == HttpStatus::Ok && calls == 1,
+        "The valid chat request did not reach generation"
+    );
     const auto payload = Json::parse(response.body);
     expect(payload.at("object") == "chat.completion", "Unexpected response object type");
     expect(payload.at("model") == "test-model", "The response carries the wrong model");
     const auto & message = payload.at("choices").at(0).at("message");
-    expect(message.at("role") == "assistant" && message.at("content") == "Hi!", "Unexpected decoded reply");
-    expect(payload.at("choices").at(0).at("finish_reason") == "length",
-           "A full token budget did not finish with length");
-    const Json expected_usage{ { "prompt_tokens", 5 }, { "completion_tokens", 1 }, { "total_tokens", 6 } };
-    expect(payload.at("usage") == expected_usage, "Usage did not count the template tokens passed to generation");
-    expect(Json::parse(reply_now(chat, TINY_REQUEST, generate).body).at("id") != payload.at("id"),
-           "Completion IDs were reused");
+    expect(
+        message.at("role") == "assistant" && message.at("content") == "Hi!",
+        "Unexpected decoded reply"
+    );
+    expect(
+        payload.at("choices").at(0).at("finish_reason") == "length",
+        "A full token budget did not finish with length"
+    );
+    const Json expected_usage{ { "prompt_tokens", 5 },
+                               { "completion_tokens", 1 },
+                               { "total_tokens", 6 } };
+    expect(
+        payload.at("usage") == expected_usage,
+        "Usage did not count the template tokens passed to generation"
+    );
+    expect(
+        Json::parse(reply_now(chat, TINY_REQUEST, generate).body).at("id") != payload.at("id"),
+        "Completion IDs were reused"
+    );
 
     constexpr std::array<std::string_view, 7> INVALID_REQUESTS{
         "{",
@@ -118,19 +144,30 @@ void test_chat_completions(const std::filesystem::path & fixture) {
     };
     for (const auto request : INVALID_REQUESTS) {
         const auto invalid = reply_now(chat, request, generate);
-        expect(invalid.status == HttpStatus::BadRequest, "Invalid chat input did not return HTTP 400");
-        expect(Json::parse(invalid.body).at("error").at("message").is_string(), "Missing JSON error message");
+        expect(
+            invalid.status == HttpStatus::BadRequest,
+            "Invalid chat input did not return HTTP 400"
+        );
+        expect(
+            Json::parse(invalid.body).at("error").at("message").is_string(),
+            "Missing JSON error message"
+        );
     }
     expect(calls == 2, "Invalid chat input reached generation");
 
     auto streaming_request      = Json::parse(TINY_REQUEST);
     streaming_request["stream"] = true;
     const auto unavailable      = reply_now(chat, streaming_request.dump(), generate);
-    expect(unavailable.status == HttpStatus::ServiceUnavailable && calls == 2,
-           "Unavailable streaming reached generation or returned the wrong status");
+    expect(
+        unavailable.status == HttpStatus::ServiceUnavailable && calls == 2,
+        "Unavailable streaming reached generation or returned the wrong status"
+    );
     const auto error = Json::parse(unavailable.body).at("error");
-    expect(error.at("type") == "server_error" && error.at("message") == "Streaming chat is unavailable",
-           "Unavailable streaming returned the wrong error");
+    expect(
+        error.at("type") == "server_error" &&
+            error.at("message") == "Streaming chat is unavailable",
+        "Unavailable streaming returned the wrong error"
+    );
 }
 
 void serve_gated_chat_stream(const std::filesystem::path & fixture) {
@@ -139,9 +176,16 @@ void serve_gated_chat_stream(const std::filesystem::path & fixture) {
     ChatCompletionsHandler                                 chat("test-model", fixture);
     std::optional<ChatCompletionsHandler::StreamCallbacks> pending;
     const ChatCompletionsHandler::StreamGenerate           generate =
-        [&pending](const std::vector<std::uint32_t> &, std::uint32_t budget, const SamplingConfig &,
-                   ChatCompletionsHandler::StreamCallbacks callbacks) {
-            expect(!pending || pending->cancelled->load(), "Previous fixture request is still active");
+        [&pending](
+            const std::vector<std::uint32_t> &,
+            std::uint32_t budget,
+            const SamplingConfig &,
+            ChatCompletionsHandler::StreamCallbacks callbacks
+        ) {
+            expect(
+                !pending || pending->cancelled->load(),
+                "Previous fixture request is still active"
+            );
             pending = std::move(callbacks);
             if (budget == 2) {
                 pending->token(4);
@@ -150,12 +194,15 @@ void serve_gated_chat_stream(const std::filesystem::path & fixture) {
         };
 
     GatewayEndpoint endpoint(
-        io, 0,
+        io,
+        0,
         [](auto, auto) {
         },
         [](auto) {
         },
-        [&](std::string_view body, GatewayEndpoint::HttpReply respond, GatewayEndpoint::HttpStream stream) {
+        [&](std::string_view            body,
+            GatewayEndpoint::HttpReply  respond,
+            GatewayEndpoint::HttpStream stream) {
             const auto request = Json::parse(body);
             const auto action  = request.value("fixture_action", std::string{});
             if (action == "status") {
@@ -167,9 +214,14 @@ void serve_gated_chat_stream(const std::filesystem::path & fixture) {
                 return;
             }
             if (action == "finish" || action == "fail") {
-                expect(pending && !pending->cancelled->load(), "Expected a live gated generation request");
+                expect(
+                    pending && !pending->cancelled->load(),
+                    "Expected a live gated generation request"
+                );
                 if (action == "fail") {
-                    pending->finish(GenerationFailure{ EngineRequestId("gated"), false, "Gated generation failed" });
+                    pending->finish(GenerationFailure{ EngineRequestId("gated"),
+                                                       false,
+                                                       "Gated generation failed" });
                 } else {
                     pending->finish(Generated{ EngineRequestId("gated"), { 4 }, false });
                 }
@@ -178,7 +230,8 @@ void serve_gated_chat_stream(const std::filesystem::path & fixture) {
                 return;
             }
             chat.reply(body, {}, std::move(respond), generate, std::move(stream));
-        });
+        }
+    );
     endpoint.start();
     std::cout << "Stream fixture listening on " << endpoint.port() << '\n' << std::flush;
     io.run();
@@ -216,8 +269,12 @@ void test_mistral_boundary_tokens(const std::filesystem::path & fixture) {
     std::vector<std::uint32_t>             received;
     ChatCompletionsHandler                 chat("mistral-test", fixture);
     const ChatCompletionsHandler::Generate generate =
-        [&received](std::vector<std::uint32_t>                         ids, std::uint32_t, const SamplingConfig &,
-                    const ChatCompletionsHandler::GenerationCallback & complete) {
+        [&received](
+            std::vector<std::uint32_t> ids,
+            std::uint32_t,
+            const SamplingConfig &,
+            const ChatCompletionsHandler::GenerationCallback & complete
+        ) {
             received = std::move(ids);
             complete(Generated{ EngineRequestId("mistral"), { 2 }, true });
             return true;
@@ -228,8 +285,14 @@ void test_mistral_boundary_tokens(const std::filesystem::path & fixture) {
         "messages": [{"role":"user","content":"Hello"}]
     })json";
     constexpr std::array<std::uint32_t, 4> SINGLE_TURN_IDS{ 1, 3, 5, 4 };
-    expect(reply_now(chat, SINGLE_TURN, generate).status == HttpStatus::Ok, "The single-turn Mistral request failed");
-    expect(std::ranges::equal(received, SINGLE_TURN_IDS), "The single-turn Mistral prompt lost the BOS token");
+    expect(
+        reply_now(chat, SINGLE_TURN, generate).status == HttpStatus::Ok,
+        "The single-turn Mistral request failed"
+    );
+    expect(
+        std::ranges::equal(received, SINGLE_TURN_IDS),
+        "The single-turn Mistral prompt lost the BOS token"
+    );
 
     constexpr std::string_view             MULTI_TURN = R"json({
         "model": "mistral-test",
@@ -240,9 +303,14 @@ void test_mistral_boundary_tokens(const std::filesystem::path & fixture) {
         ]
     })json";
     constexpr std::array<std::uint32_t, 9> MULTI_TURN_IDS{ 1, 3, 5, 4, 6, 2, 3, 7, 4 };
-    expect(reply_now(chat, MULTI_TURN, generate).status == HttpStatus::Ok, "The multi-turn Mistral request failed");
-    expect(std::ranges::equal(received, MULTI_TURN_IDS),
-           "The multi-turn Mistral prompt has incorrect BOS or EOS tokens");
+    expect(
+        reply_now(chat, MULTI_TURN, generate).status == HttpStatus::Ok,
+        "The multi-turn Mistral request failed"
+    );
+    expect(
+        std::ranges::equal(received, MULTI_TURN_IDS),
+        "The multi-turn Mistral prompt has incorrect BOS or EOS tokens"
+    );
 }
 
 void test_qwen_reference(const std::filesystem::path & fixture) {
@@ -258,19 +326,27 @@ void test_qwen_reference(const std::filesystem::path & fixture) {
     bool                                   matched = false;
     ChatCompletionsHandler                 chat(REPO_ID, fixture);
     const ChatCompletionsHandler::Generate generate =
-        [&matched](const std::vector<std::uint32_t> &                 ids, std::uint32_t, const SamplingConfig &,
-                   const ChatCompletionsHandler::GenerationCallback & complete) {
+        [&matched](
+            const std::vector<std::uint32_t> & ids,
+            std::uint32_t,
+            const SamplingConfig &,
+            const ChatCompletionsHandler::GenerationCallback & complete
+        ) {
             constexpr std::array<std::uint32_t, 45> EXPECTED{
-                151644, 8948,  198,    2610, 525,    1207, 16948,  11,   3465,  553,  54364,  14817, 13,     1446,  525,
-                264,    10950, 17847,  13,   151645, 198,  151644, 872,  198,   9707, 151645, 198,   151644, 77091, 198,
-                13048,  0,     151645, 198,  151644, 872,  198,    3036, 51950, 30,   151645, 198,   151644, 77091, 198,
+                151644, 8948,   198,   2610,   525,    1207,   16948,  11,     3465,
+                553,    54364,  14817, 13,     1446,   525,    264,    10950,  17847,
+                13,     151645, 198,   151644, 872,    198,    9707,   151645, 198,
+                151644, 77091,  198,   13048,  0,      151645, 198,    151644, 872,
+                198,    3036,   51950, 30,     151645, 198,    151644, 77091,  198,
             };
             matched = std::ranges::equal(ids, EXPECTED);
             complete(Generated{ EngineRequestId("qwen"), { 151645 }, true });
             return true;
         };
-    expect(reply_now(chat, REQUEST, generate).status == HttpStatus::Ok && matched,
-           "Qwen chat input differs from the pinned Hugging Face IDs");
+    expect(
+        reply_now(chat, REQUEST, generate).status == HttpStatus::Ok && matched,
+        "Qwen chat input differs from the pinned Hugging Face IDs"
+    );
     std::cout << "Matched 45 Qwen chat token IDs against the pinned Hugging Face reference\n";
 }
 

@@ -6,7 +6,8 @@
 namespace duckinfer::model {
 
 // The selected backend supplies the operations and owns its activation buffers.
-template <typename Hidden, typename Operations> auto forward_dense_layer(Hidden input, const Operations & operations) {
+template <typename Hidden, typename Operations>
+auto forward_dense_layer(Hidden input, const Operations & operations) {
     const auto attention_input  = operations.normalize_attention_input(input);
     auto       attention_output = operations.attention(attention_input);
     const auto hidden           = operations.add_residual(input, std::move(attention_output));

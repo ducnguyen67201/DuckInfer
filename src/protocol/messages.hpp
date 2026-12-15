@@ -74,9 +74,9 @@ struct GenerationFailure {
     std::string     message;
 };
 
-using Request          = std::variant<Submit, Generate, CancelGeneration>;
-using Event            = std::variant<Delta, Finished>;
-using Reply            = std::variant<Delta, Finished, GeneratedToken, Generated, GenerationFailure>;
+using Request = std::variant<Submit, Generate, CancelGeneration>;
+using Event   = std::variant<Delta, Finished>;
+using Reply   = std::variant<Delta, Finished, GeneratedToken, Generated, GenerationFailure>;
 using GenerationResult = std::variant<Generated, GenerationFailure>;
 using GenerationUpdate = std::variant<GeneratedToken, Generated, GenerationFailure>;
 

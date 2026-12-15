@@ -30,7 +30,8 @@ template <typename Config> Json describe_config(const Config & config) {
         { model::checkpoint_field_name(Field::NumAttentionHeads), config.num_attention_heads },
         { model::checkpoint_field_name(Field::NumKeyValueHeads), config.num_key_value_heads },
         { model::checkpoint_field_name(Field::VocabSize), config.vocab_size },
-        { model::checkpoint_field_name(Field::MaxPositionEmbeddings), config.max_position_embeddings },
+        { model::checkpoint_field_name(Field::MaxPositionEmbeddings),
+          config.max_position_embeddings },
         { model::checkpoint_field_name(Field::RmsNormEps), config.rms_norm_eps },
         { model::checkpoint_field_name(Field::RopeTheta), config.rope_theta },
         { model::checkpoint_field_name(Field::TieWordEmbeddings), config.tie_word_embeddings },
@@ -64,7 +65,8 @@ void inspect_checkpoint(const std::filesystem::path & source, std::ostream & out
         [](const auto & family) {
             return describe_config(family);
         },
-        checkpoint->family_config());
+        checkpoint->family_config()
+    );
     out << Json{ { "config", config }, { "tensors", std::move(tensors) } }.dump() << '\n';
 }
 

@@ -28,15 +28,18 @@ void require_cpu_support(const LlamaConfig & config) {
 
 DenseDecoderConfig require_dense_config(const LlamaConfig & config, std::string_view device) {
     const auto model_and_device = "Llama " + std::string(device);
-    if (config.uses_sliding_attention || config.uses_rope_scaling || config.uses_custom_head_width ||
-        config.hidden_act != "silu" || config.attention_bias || config.mlp_bias || config.pretraining_tp != 1 ||
-        config.uses_quantization) {
+    if (config.uses_sliding_attention || config.uses_rope_scaling ||
+        config.uses_custom_head_width || config.hidden_act != "silu" || config.attention_bias ||
+        config.mlp_bias || config.pretraining_tp != 1 || config.uses_quantization) {
         throw std::invalid_argument(
             model_and_device +
-            " requires an unquantized model with bias-free projections, full attention, standard RoPE, "
-            "default head width, SiLU, and pretraining_tp=1");
+            " requires an unquantized model with bias-free projections, full attention, standard "
+            "RoPE, "
+            "default head width, SiLU, and pretraining_tp=1"
+        );
     }
-    const auto dense_config = dense_decoder_config(config, { NormKind::RmsNorm, config.rms_norm_eps });
+    const auto dense_config =
+        dense_decoder_config(config, { NormKind::RmsNorm, config.rms_norm_eps });
     require_dense_support(dense_config, model_and_device);
     return dense_config;
 }

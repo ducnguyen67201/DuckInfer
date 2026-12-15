@@ -21,11 +21,13 @@ class DenseDecoder {
 
     DenseDecoder(const DenseDecoderConfig & config, const DenseModelTensors & tensors);
 
-    const DenseDecoderConfig &      config() const;
-    DecoderLimits                   limits() const;
-    std::unique_ptr<KVPageStore>    make_page_store(std::optional<std::size_t> max_pages = std::nullopt) const;
+    const DenseDecoderConfig &   config() const;
+    DecoderLimits                limits() const;
+    std::unique_ptr<KVPageStore> make_page_store(
+        std::optional<std::size_t> max_pages = std::nullopt
+    ) const;
     std::unique_ptr<DecoderRequest> bind_request(std::unique_ptr<KVBlockLease> blocks) const;
-    std::vector<float>              forward_decode_batch(std::span<const DecodeBatchRow> rows) const;
+    std::vector<float> forward_decode_batch(std::span<const DecodeBatchRow> rows) const;
 
   private:
     struct Weights;

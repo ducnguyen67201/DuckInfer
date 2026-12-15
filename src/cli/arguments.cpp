@@ -52,12 +52,14 @@ constexpr bool is_verbose_option(std::string_view option) {
 
 std::uint32_t parse_utilization(std::string_view value) {
     constexpr auto ERROR_MESSAGE =
-        "--memory-utilization expects a decimal greater than 0 and at most 1 with up to six decimal places";
-    const auto dot      = value.find('.');
-    const auto whole    = value.substr(0, dot);
-    const auto fraction = dot == std::string_view::npos ? std::string_view{} : value.substr(dot + 1);
-    if ((!whole.empty() && whole != "0" && whole != "1") || (dot != std::string_view::npos && fraction.empty()) ||
-        fraction.size() > FRACTION_DIGITS) {
+        "--memory-utilization expects a decimal greater than 0 and at most 1 with up to six "
+        "decimal places";
+    const auto dot   = value.find('.');
+    const auto whole = value.substr(0, dot);
+    const auto fraction =
+        dot == std::string_view::npos ? std::string_view{} : value.substr(dot + 1);
+    if ((!whole.empty() && whole != "0" && whole != "1") ||
+        (dot != std::string_view::npos && fraction.empty()) || fraction.size() > FRACTION_DIGITS) {
         throw std::invalid_argument(ERROR_MESSAGE);
     }
 
@@ -85,7 +87,8 @@ std::size_t parse_kv_bytes(std::string_view value) {
     if (error != std::errc{} || next != end || mib == 0 ||
         mib > std::numeric_limits<std::size_t>::max() / BYTES_PER_MIB) {
         throw std::invalid_argument(
-            "--cpu-kv-cache-mib expects a positive integer in MiB within the addressable range");
+            "--cpu-kv-cache-mib expects a positive integer in MiB within the addressable range"
+        );
     }
     return mib * BYTES_PER_MIB;
 }
@@ -112,7 +115,9 @@ void read_port(ServeArguments & arguments, std::string_view value) {
     std::uint16_t port       = 0;
     const auto [next, error] = std::from_chars(begin, end, port);
     if (error != std::errc{} || next != end) {
-        throw std::invalid_argument(std::string(PORT_OPTION) + " expects an integer from 0 to 65535");
+        throw std::invalid_argument(
+            std::string(PORT_OPTION) + " expects an integer from 0 to 65535"
+        );
     }
     arguments.port = port;
 }
@@ -125,13 +130,23 @@ struct ServeOption {
 };
 
 constexpr std::array SERVE_OPTIONS{
-    ServeOption{ MODEL_OPTION, "directory | owner/model", "Load a checkpoint from disk or Hugging Face.", read_model },
-    ServeOption{ PORT_OPTION, "port", "Set the WebSocket port. Use 0 to let the OS choose.", read_port },
+    ServeOption{ MODEL_OPTION,
+                 "directory | owner/model",
+                 "Load a checkpoint from disk or Hugging Face.",
+                 read_model },
+    ServeOption{ PORT_OPTION,
+                 "port",
+                 "Set the WebSocket port. Use 0 to let the OS choose.",
+                 read_port },
     ServeOption{ DEVICE_OPTION, DEVICE_LABEL, DEVICE_DESCRIPTION, read_device },
 };
 
-std::optional<EngineArguments> parse_automatic_engine_arguments(std::span<const char * const> arguments) {
-    EngineArguments result{ .endpoint = std::nullopt, .print_submit = false, .model = std::nullopt };
+std::optional<EngineArguments> parse_automatic_engine_arguments(
+    std::span<const char * const> arguments
+) {
+    EngineArguments result{ .endpoint     = std::nullopt,
+                            .print_submit = false,
+                            .model        = std::nullopt };
     bool            device_seen = false;
     while (!arguments.empty()) {
         if (consume_memory_option(arguments, result.memory)) {
@@ -147,7 +162,8 @@ std::optional<EngineArguments> parse_automatic_engine_arguments(std::span<const 
             arguments = arguments.subspan(1);
             continue;
         }
-        if (arguments.size() < 2 || !is_option_value(arguments[1]) || arguments[1] == VERBOSE_SHORT) {
+        if (arguments.size() < 2 || !is_option_value(arguments[1]) ||
+            arguments[1] == VERBOSE_SHORT) {
             return std::nullopt;
         }
 
@@ -177,12 +193,16 @@ std::chrono::milliseconds parse_timeout(std::string_view argument) {
 
 }  // namespace
 
-bool consume_memory_option(std::span<const char * const> & arguments, model::cpu::MemoryOptions & memory) {
+bool consume_memory_option(
+    std::span<const char * const> & arguments,
+    model::cpu::MemoryOptions &     memory
+) {
     const std::string_view option = arguments.empty() ? "" : arguments.front();
     if (option != UTILIZATION_OPTION && option != KV_MIB_OPTION) {
         return false;
     }
-    if ((option == UTILIZATION_OPTION && memory.utilization_ppm) || (option == KV_MIB_OPTION && memory.kv_bytes)) {
+    if ((option == UTILIZATION_OPTION && memory.utilization_ppm) ||
+        (option == KV_MIB_OPTION && memory.kv_bytes)) {
         throw std::invalid_argument("Specify " + std::string(option) + " only once");
     }
     if (arguments.size() < 2 || !is_option_value(arguments[1])) {
@@ -203,8 +223,10 @@ std::vector<std::string> format_memory_options(const model::cpu::MemoryOptions &
         const auto ppm      = *memory.utilization_ppm;
         const auto fraction = std::to_string(ppm % PPM_PER_UNIT);
         result.emplace_back(UTILIZATION_OPTION);
-        result.push_back(std::to_string(ppm / PPM_PER_UNIT) + "." +
-                         std::string(FRACTION_DIGITS - fraction.size(), '0') + fraction);
+        result.push_back(
+            std::to_string(ppm / PPM_PER_UNIT) + "." +
+            std::string(FRACTION_DIGITS - fraction.size(), '0') + fraction
+        );
     }
     if (memory.kv_bytes) {
         result.emplace_back(KV_MIB_OPTION);
@@ -215,33 +237,38 @@ std::vector<std::string> format_memory_options(const model::cpu::MemoryOptions &
 
 void print_usage(std::ostream & out, const Palette & palette) {
     out << palette.apply(Style::Heading, "Usage:") << '\n'
-        << "  duckinfer " << palette.apply(Style::Accent, "inspect-checkpoint") << " <directory | owner/model>\n"
+        << "  duckinfer " << palette.apply(Style::Accent, "inspect-checkpoint")
+        << " <directory | owner/model>\n"
         << "  ";
     print_generate_tokens_syntax(out, palette);
-    out << "\n  duckinfer " << palette.apply(Style::Accent, "tokenize") << " <directory | owner/model> <text> ["
-        << palette.apply(Style::Accent, DECODE_OPTION) << "]\n"
+    out << "\n  duckinfer " << palette.apply(Style::Accent, "tokenize")
+        << " <directory | owner/model> <text> [" << palette.apply(Style::Accent, DECODE_OPTION)
+        << "]\n"
         << "  duckinfer " << palette.apply(Style::Accent, "models list") << '\n'
         << "  duckinfer " << palette.apply(Style::Accent, "models remove") << " <owner/model>\n"
         << "  duckinfer " << palette.apply(Style::Accent, SERVE_COMMAND);
     for (const auto & option : SERVE_OPTIONS) {
-        out << " [" << palette.apply(Style::Accent, option.name) << " <" << option.value_label << ">]";
+        out << " [" << palette.apply(Style::Accent, option.name) << " <" << option.value_label
+            << ">]";
     }
-    out << " [CPU memory options] [" << palette.apply(Style::Accent, LOG_KV_CACHE_SHORT) << " [true | false] | "
-        << palette.apply(Style::Accent, LOG_KV_CACHE_OPTION) << " [true | false]] ["
-        << palette.apply(Style::Accent, VERBOSE_SHORT) << " | " << palette.apply(Style::Accent, VERBOSE_OPTION)
-        << "]\n  duckinfer " << palette.apply(Style::Accent, "engine") << " <ipc-endpoint> ["
+    out << " [CPU memory options] [" << palette.apply(Style::Accent, LOG_KV_CACHE_SHORT)
+        << " [true | false] | " << palette.apply(Style::Accent, LOG_KV_CACHE_OPTION)
+        << " [true | false]] [" << palette.apply(Style::Accent, VERBOSE_SHORT) << " | "
+        << palette.apply(Style::Accent, VERBOSE_OPTION) << "]\n  duckinfer "
+        << palette.apply(Style::Accent, "engine") << " <ipc-endpoint> ["
         << palette.apply(Style::Accent, PRINT_SUBMIT_OPTION) << "]\n"
         << "  duckinfer " << palette.apply(Style::Accent, "gateway")
         << " <ipc-endpoint> <request-id> <prompt> [timeout-ms]\n\n"
         << palette.apply(Style::Heading, "Serve options") << '\n';
     for (const auto & option : SERVE_OPTIONS) {
-        out << "  " << palette.apply(Style::Accent, option.name) << " <" << option.value_label << ">  "
-            << option.description << '\n';
+        out << "  " << palette.apply(Style::Accent, option.name) << " <" << option.value_label
+            << ">  " << option.description << '\n';
     }
     out << "  " << palette.apply(Style::Accent, LOG_KV_CACHE_SHORT) << ", "
         << palette.apply(Style::Accent, LOG_KV_CACHE_OPTION)
         << " [true | false]  Print KV cache summaries to stderr. Enabled by default.\n"
-        << "  " << palette.apply(Style::Accent, VERBOSE_SHORT) << ", " << palette.apply(Style::Accent, VERBOSE_OPTION)
+        << "  " << palette.apply(Style::Accent, VERBOSE_SHORT) << ", "
+        << palette.apply(Style::Accent, VERBOSE_OPTION)
         << "  Include prefix cache hits and misses when KV cache logging is enabled.\n"
         << "\nThe default WebSocket port is " << DEFAULT_WEBSOCKET_PORT << ".\n"
         << "Place serve options before or after " << SERVE_COMMAND << ", in either order.\n"
@@ -252,7 +279,8 @@ void print_usage(std::ostream & out, const Palette & palette) {
         << "      Supply a decimal greater than 0 and at most 1 with up to six decimal places.\n"
         << "  " << palette.apply(Style::Accent, KV_MIB_OPTION)
         << " <MiB>  Cap working KV on CPU. Supply a positive integer in MiB.\n"
-        << "\nFor generate-tokens, you can also pass the model as the first positional argument.\n\n"
+        << "\nFor generate-tokens, you can also pass the model as the first positional "
+           "argument.\n\n"
         << palette.apply(Style::Heading, "Sampling options for generate-tokens") << '\n'
         << "  " << palette.apply(Style::Accent, "--temperature")
         << " <real>  Scale the logits. Use 0 for greedy decoding.\n"
@@ -290,7 +318,9 @@ model::DeviceSpec parse_device(std::string_view value) {
     } else if (device_name == "metal") {
         device.kind = model::DeviceKind::Metal;
     } else {
-        throw std::invalid_argument(std::string(DEVICE_OPTION) + " expects <" + std::string(DEVICE_LABEL) + ">");
+        throw std::invalid_argument(
+            std::string(DEVICE_OPTION) + " expects <" + std::string(DEVICE_LABEL) + ">"
+        );
     }
 
     if (separator == std::string_view::npos) {
@@ -303,7 +333,9 @@ model::DeviceSpec parse_device(std::string_view value) {
     std::uint32_t index      = 0;
     const auto [next, error] = std::from_chars(begin, end, index);
     if (error != std::errc{} || next != end) {
-        throw std::invalid_argument(std::string(DEVICE_OPTION) + " expects an index from 0 to 4294967295");
+        throw std::invalid_argument(
+            std::string(DEVICE_OPTION) + " expects an index from 0 to 4294967295"
+        );
     }
     device.index = index;
     return device;
@@ -331,11 +363,12 @@ std::optional<ServeArguments> parse_serve_arguments(std::span<const char * const
         return std::nullopt;
     }
     const std::string_view first = arguments.front();
-    if (first != SERVE_COMMAND && first != LOG_KV_CACHE_SHORT && first != VERBOSE_SHORT && !first.starts_with("--")) {
+    if (first != SERVE_COMMAND && first != LOG_KV_CACHE_SHORT && first != VERBOSE_SHORT &&
+        !first.starts_with("--")) {
         return std::nullopt;
     }
 
-    ServeArguments                         result{ .port = DEFAULT_WEBSOCKET_PORT, .model = std::nullopt };
+    ServeArguments result{ .port = DEFAULT_WEBSOCKET_PORT, .model = std::nullopt };
     std::array<bool, SERVE_OPTIONS.size()> seen_options{};
     bool                                   serve_seen        = false;
     bool                                   log_kv_cache_seen = false;
@@ -354,7 +387,9 @@ std::optional<ServeArguments> parse_serve_arguments(std::span<const char * const
         }
         if (token == LOG_KV_CACHE_OPTION || token == LOG_KV_CACHE_SHORT) {
             if (log_kv_cache_seen) {
-                throw std::invalid_argument("Specify " + std::string(LOG_KV_CACHE_OPTION) + " only once");
+                throw std::invalid_argument(
+                    "Specify " + std::string(LOG_KV_CACHE_OPTION) + " only once"
+                );
             }
             log_kv_cache_seen            = true;
             arguments                    = arguments.subspan(1);
@@ -367,7 +402,9 @@ std::optional<ServeArguments> parse_serve_arguments(std::span<const char * const
         }
         if (is_verbose_option(token)) {
             if (result.verbose) {
-                throw std::invalid_argument("Specify " + std::string(VERBOSE_OPTION) + " only once");
+                throw std::invalid_argument(
+                    "Specify " + std::string(VERBOSE_OPTION) + " only once"
+                );
             }
             result.verbose = true;
             arguments      = arguments.subspan(1);
@@ -384,10 +421,11 @@ std::optional<ServeArguments> parse_serve_arguments(std::span<const char * const
             throw std::invalid_argument("Specify " + std::string(option->name) + " only once");
         }
 
-        if (arguments.size() < 2 || !is_option_value(arguments[1]) || arguments[1] == LOG_KV_CACHE_SHORT ||
-            arguments[1] == VERBOSE_SHORT) {
-            throw std::invalid_argument(std::string(option->name) + " expects <" + std::string(option->value_label) +
-                                        ">");
+        if (arguments.size() < 2 || !is_option_value(arguments[1]) ||
+            arguments[1] == LOG_KV_CACHE_SHORT || arguments[1] == VERBOSE_SHORT) {
+            throw std::invalid_argument(
+                std::string(option->name) + " expects <" + std::string(option->value_label) + ">"
+            );
         }
         option->read(result, arguments[1]);
         seen_options[index] = true;
@@ -417,7 +455,9 @@ std::optional<EngineArguments> parse_engine_arguments(std::span<const char * con
     if (print_submit && std::string_view{ arguments[1] } != PRINT_SUBMIT_OPTION) {
         return std::nullopt;
     }
-    return EngineArguments{ .endpoint = arguments[0], .print_submit = print_submit, .model = std::nullopt };
+    return EngineArguments{ .endpoint     = arguments[0],
+                            .print_submit = print_submit,
+                            .model        = std::nullopt };
 }
 
 std::optional<GatewayArguments> parse_gateway_arguments(std::span<const char * const> arguments) {

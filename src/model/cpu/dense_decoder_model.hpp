@@ -13,7 +13,9 @@ class DenseDecoderModel : public DecoderModel {
   public:
     DecoderLimits limits() const final { return decoder_.limits(); }
 
-    std::unique_ptr<KVPageStore> make_page_store(std::optional<std::size_t> max_pages = std::nullopt) const final {
+    std::unique_ptr<KVPageStore> make_page_store(
+        std::optional<std::size_t> max_pages = std::nullopt
+    ) const final {
         return decoder_.make_page_store(max_pages);
     }
 
@@ -23,7 +25,8 @@ class DenseDecoderModel : public DecoderModel {
 
     bool supports_decode_batch() const noexcept final { return true; }
 
-    std::optional<std::vector<float>> forward_decode_batch(std::span<const DecodeBatchRow> rows) const final {
+    std::optional<std::vector<float>> forward_decode_batch(std::span<const DecodeBatchRow> rows
+    ) const final {
         return decoder_.forward_decode_batch(rows);
     }
 

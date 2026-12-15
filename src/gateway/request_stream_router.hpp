@@ -30,8 +30,8 @@ struct RequestRoute {
 
 class RequestStreamRouter {
   public:
-    protocol::EngineRequestId              register_request(GatewayEndpoint::ConnectionId connection,
-                                                            const ClientRequestId &       request_id);
+    protocol::EngineRequestId
+    register_request(GatewayEndpoint::ConnectionId connection, const ClientRequestId & request_id);
     std::optional<RequestRoute>            find(const protocol::EngineRequestId & request_id) const;
     void                                   finish(const protocol::EngineRequestId & request_id);
     std::vector<protocol::EngineRequestId> disconnect(GatewayEndpoint::ConnectionId connection);

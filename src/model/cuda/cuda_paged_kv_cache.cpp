@@ -38,7 +38,8 @@ struct DeviceMemoryDeleter {
 
     void operator()(void * memory) const noexcept {
         int current = 0;
-        if (cudaGetDevice(&current) != cudaSuccess || (current != device && cudaSetDevice(device) != cudaSuccess)) {
+        if (cudaGetDevice(&current) != cudaSuccess ||
+            (current != device && cudaSetDevice(device) != cudaSuccess)) {
             return;
         }
         static_cast<void>(cudaFree(memory));
@@ -52,7 +53,9 @@ using DeviceAllocation = std::unique_ptr<void, DeviceMemoryDeleter>;
 
 class CudaKVAllocationError final : public std::bad_alloc {
   public:
-    const char * what() const noexcept override { return "Allocate CUDA working KV memory: out of memory"; }
+    const char * what() const noexcept override {
+        return "Allocate CUDA working KV memory: out of memory";
+    }
 };
 
 DeviceAllocation allocate(int device, std::size_t bytes) {
@@ -93,11 +96,15 @@ struct CudaPageStore::Impl {
 
     void require_healthy() const {
         if (poisoned) {
-            throw std::runtime_error("CUDA working KV pool is unavailable after a failed stream drain");
+            throw std::runtime_error(
+                "CUDA working KV pool is unavailable after a failed stream drain"
+            );
         }
     }
 
-    std::optional<KVBlockHandle> & binding(std::size_t id) { return slabs[id / slab_pages].bindings[id % slab_pages]; }
+    std::optional<KVBlockHandle> & binding(std::size_t id) {
+        return slabs[id / slab_pages].bindings[id % slab_pages];
+    }
 
     int                                device;
     std::size_t                        layer_count;
@@ -114,26 +121,36 @@ struct CudaPageStore::Impl {
 struct CudaKVDeviceTable {
     explicit CudaKVDeviceTable(int device) : device_bases(nullptr, { device }) {}
 
-    void upload(cudaStream_t stream, std::span<const KVBlockHandle> pages, const CudaPageStore & store) {
+    void
+    upload(cudaStream_t stream, std::span<const KVBlockHandle> pages, const CudaPageStore & store) {
         if (uploaded_pages >= pages.size()) {
             uploaded_pages = pages.size();
             return;
         }
         if (capacity < pages.size()) {
             const auto new_capacity = expanded_capacity(capacity, pages.size(), store.max_pages());
-            device_bases            = allocate(store.impl_->device, checked_product(new_capacity, sizeof(float *)));
-            capacity                = new_capacity;
-            uploaded_pages          = 0;
+            device_bases =
+                allocate(store.impl_->device, checked_product(new_capacity, sizeof(float *)));
+            capacity       = new_capacity;
+            uploaded_pages = 0;
         }
 
         host_bases.resize(pages.size());
-        for (std::size_t logical_page = uploaded_pages; logical_page < pages.size(); ++logical_page) {
+        for (std::size_t logical_page = uploaded_pages; logical_page < pages.size();
+             ++logical_page) {
             host_bases[logical_page] = store.page_base(pages[logical_page]);
         }
         const auto count = pages.size() - uploaded_pages;
-        check_cuda(cudaMemcpyAsync(bases() + uploaded_pages, host_bases.data() + uploaded_pages,
-                                   checked_product(count, sizeof(float *)), cudaMemcpyHostToDevice, stream),
-                   "Upload CUDA working KV page table");
+        check_cuda(
+            cudaMemcpyAsync(
+                bases() + uploaded_pages,
+                host_bases.data() + uploaded_pages,
+                checked_product(count, sizeof(float *)),
+                cudaMemcpyHostToDevice,
+                stream
+            ),
+            "Upload CUDA working KV page table"
+        );
         uploaded_pages = pages.size();
     }
 
@@ -146,15 +163,18 @@ struct CudaKVDeviceTable {
     std::unique_ptr<CudaKVDeviceTable> next_quarantined;
 };
 
-CudaPageStore::CudaPageStore(int         device,
-                             std::size_t layer_count,
-                             std::size_t row_width,
-                             std::size_t max_pages,
-                             std::size_t slab_pages) :
+CudaPageStore::CudaPageStore(
+    int         device,
+    std::size_t layer_count,
+    std::size_t row_width,
+    std::size_t max_pages,
+    std::size_t slab_pages
+) :
     KVPageStore(PAGE_TOKENS, max_pages, bytes_per_page(layer_count, row_width), "CUDA"),
     impl_(std::make_unique<Impl>()) {
     if (device < 0 || slab_pages == 0) {
-        throw std::invalid_argument("CUDA working KV requires a valid device and positive slab size");
+        throw std::invalid_argument("CUDA working KV requires a valid device and positive slab size"
+        );
     }
     impl_->device      = device;
     impl_->layer_count = layer_count;
@@ -168,7 +188,10 @@ std::size_t CudaPageStore::bytes_per_page(std::size_t layer_count, std::size_t r
     if (layer_count == 0 || row_width == 0) {
         throw std::invalid_argument("CUDA working KV page dimensions must be positive");
     }
-    return checked_product(checked_product(layer_count, row_width), 2 * PAGE_TOKENS * sizeof(float));
+    return checked_product(
+        checked_product(layer_count, row_width),
+        2 * PAGE_TOKENS * sizeof(float)
+    );
 }
 
 void CudaPageStore::bind(KVBlockHandle block) {
@@ -180,7 +203,8 @@ void CudaPageStore::bind(KVBlockHandle block) {
     while (block.id >= impl_->allocated_pages) {
         const auto count  = std::min(impl_->slab_pages, max_pages() - impl_->allocated_pages);
         auto       memory = allocate(impl_->device, checked_product(count, page_bytes()));
-        impl_->slabs.push_back({ std::move(memory), std::vector<std::optional<KVBlockHandle>>(count) });
+        impl_->slabs.push_back({ std::move(memory),
+                                 std::vector<std::optional<KVBlockHandle>>(count) });
         impl_->allocated_pages += count;
     }
     auto & binding = impl_->binding(block.id);
@@ -227,15 +251,19 @@ void CudaPageStore::quarantine(std::unique_ptr<CudaKVDeviceTable> table) noexcep
     }
 }
 
-CudaPagedKVCache::CudaPagedKVCache(std::unique_ptr<KVBlockLease> blocks,
-                                   int                           device,
-                                   std::size_t                   layer_count,
-                                   std::size_t                   row_width) :
+CudaPagedKVCache::CudaPagedKVCache(
+    std::unique_ptr<KVBlockLease> blocks,
+    int                           device,
+    std::size_t                   layer_count,
+    std::size_t                   row_width
+) :
     blocks_(std::move(blocks)),
     store_(cuda_store(blocks_)) {
     if (store_.impl_->device != device || store_.impl_->layer_count != layer_count ||
         store_.impl_->row_width != row_width) {
-        throw std::invalid_argument("Working KV lease does not match the CUDA device or decoder layout");
+        throw std::invalid_argument(
+            "Working KV lease does not match the CUDA device or decoder layout"
+        );
     }
     table_ = std::make_unique<CudaKVDeviceTable>(device);
 }

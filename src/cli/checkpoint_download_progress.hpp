@@ -10,9 +10,11 @@ namespace duckinfer::cli {
 
 class CheckpointDownloadProgress {
   public:
-    void download(std::string_view              url,
-                  const std::filesystem::path & destination,
-                  std::optional<std::uint64_t>  max_bytes);
+    void download(
+        std::string_view              url,
+        const std::filesystem::path & destination,
+        std::optional<std::uint64_t>  max_bytes
+    );
     bool downloaded_files() const;
 
   private:

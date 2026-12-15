@@ -24,7 +24,8 @@ class Normalization {
     static std::vector<float> rms_norm(std::span<const float> input, const Normalization & norm);
     static std::vector<float> layer_norm(std::span<const float> input, const Normalization & norm);
 
-    friend Normalization build_norm(NormConfig config, const TensorView & scale, const TensorView * bias);
+    friend Normalization
+    build_norm(NormConfig config, const TensorView & scale, const TensorView * bias);
 
     Kernel             kernel_;
     float              epsilon_;
@@ -32,7 +33,8 @@ class Normalization {
     std::vector<float> bias_;
 };
 
-Normalization build_norm(NormConfig config, const TensorView & scale, const TensorView * bias = nullptr);
+Normalization
+build_norm(NormConfig config, const TensorView & scale, const TensorView * bias = nullptr);
 
 }  // namespace duckinfer::model::cpu
 

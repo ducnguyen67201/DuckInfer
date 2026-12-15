@@ -125,11 +125,13 @@ template <typename Acceptor> error_code close_acceptor(Acceptor & acceptor) {
 
 class GatewayEndpoint::Impl : public std::enable_shared_from_this<Impl> {
   public:
-    Impl(net::io_context &          io,
-         std::uint16_t              port,
-         WebSocketMessageHandler    on_websocket_message,
-         WebSocketDisconnectHandler on_websocket_disconnect,
-         ChatHandler                on_chat);
+    Impl(
+        net::io_context &          io,
+        std::uint16_t              port,
+        WebSocketMessageHandler    on_websocket_message,
+        WebSocketDisconnectHandler on_websocket_disconnect,
+        ChatHandler                on_chat
+    );
 
     std::uint16_t port() const;
     void          start();
@@ -164,17 +166,22 @@ class GatewayEndpoint::Impl::Session : public std::enable_shared_from_this<Sessi
         request_.body_limit(protocol::MAX_MESSAGE_BYTES);
         auto & transport = beast::get_lowest_layer(stream_);
         transport.expires_after(HTTP_REQUEST_TIMEOUT);
-        http::async_read_header(transport, incoming_, request_,
-                                [self = shared_from_this()](error_code error, std::size_t) {
-                                    self->on_http_header(error);
-                                });
+        http::async_read_header(
+            transport,
+            incoming_,
+            request_,
+            [self = shared_from_this()](error_code error, std::size_t) {
+                self->on_http_header(error);
+            }
+        );
     }
 
     bool send_websocket(std::string message) {
         if (!ready_) {
             return false;
         }
-        if (outbound_.size() >= MAX_OUTBOUND_MESSAGES || message.size() > MAX_OUTBOUND_BYTES - outbound_bytes_) {
+        if (outbound_.size() >= MAX_OUTBOUND_MESSAGES ||
+            message.size() > MAX_OUTBOUND_BYTES - outbound_bytes_) {
             ready_ = false;
             net::post(stream_.get_executor(), [self = shared_from_this()] {
                 self->disconnect();
@@ -248,14 +255,21 @@ class GatewayEndpoint::Impl::Session : public std::enable_shared_from_this<Sessi
             return;
         }
         if (!is_json_content_type(request[http::field::content_type])) {
-            reject_request(HttpStatus::UnsupportedMediaType, "Content-Type must be application/json");
+            reject_request(
+                HttpStatus::UnsupportedMediaType,
+                "Content-Type must be application/json"
+            );
             return;
         }
 
-        http::async_read(stream_.next_layer(), incoming_, request_,
-                         [self = shared_from_this()](error_code error, std::size_t) {
-                             self->on_chat_request(error);
-                         });
+        http::async_read(
+            stream_.next_layer(),
+            incoming_,
+            request_,
+            [self = shared_from_this()](error_code error, std::size_t) {
+                self->on_chat_request(error);
+            }
+        );
     }
 
     void on_chat_request(error_code error) {
@@ -305,7 +319,10 @@ class GatewayEndpoint::Impl::Session : public std::enable_shared_from_this<Sessi
             if (streaming_response_) {
                 disconnect();
             } else {
-                reject_request(HttpStatus::InternalServerError, "Could not process chat completion");
+                reject_request(
+                    HttpStatus::InternalServerError,
+                    "Could not process chat completion"
+                );
             }
         }
     }
@@ -323,9 +340,12 @@ class GatewayEndpoint::Impl::Session : public std::enable_shared_from_this<Sessi
         }
         watching_http_disconnect_ = true;
         // The client has sent its whole request. Further input and EOF both end this one-request connection.
-        stream_.next_layer().socket().async_wait(tcp::socket::wait_read, [self = shared_from_this()](error_code) {
-            self->disconnect();
-        });
+        stream_.next_layer().socket().async_wait(
+            tcp::socket::wait_read,
+            [self = shared_from_this()](error_code) {
+                self->disconnect();
+            }
+        );
     }
 
     bool write_http_stream(std::string data) {
@@ -336,7 +356,8 @@ class GatewayEndpoint::Impl::Session : public std::enable_shared_from_this<Sessi
         if (data.empty()) {
             return true;
         }
-        if (outbound_.size() >= MAX_HTTP_STREAM_CHUNKS || data.size() > MAX_OUTBOUND_BYTES - outbound_bytes_) {
+        if (outbound_.size() >= MAX_HTTP_STREAM_CHUNKS ||
+            data.size() > MAX_OUTBOUND_BYTES - outbound_bytes_) {
             disconnect();
             return false;
         }
@@ -348,14 +369,17 @@ class GatewayEndpoint::Impl::Session : public std::enable_shared_from_this<Sessi
             http_response_started_ = true;
             auto & transport       = stream_.next_layer();
             transport.expires_after(HTTP_REQUEST_TIMEOUT);
-            http::async_write_header(transport, streaming_response_->serializer,
-                                     [self = shared_from_this()](error_code error, std::size_t) {
-                                         if (error || self->stopped_) {
-                                             self->disconnect();
-                                             return;
-                                         }
-                                         self->write_http_stream_next();
-                                     });
+            http::async_write_header(
+                transport,
+                streaming_response_->serializer,
+                [self = shared_from_this()](error_code error, std::size_t) {
+                    if (error || self->stopped_) {
+                        self->disconnect();
+                        return;
+                    }
+                    self->write_http_stream_next();
+                }
+            );
         } else if (!streaming_response_->writing) {
             write_http_stream_next();
         }
@@ -403,10 +427,13 @@ class GatewayEndpoint::Impl::Session : public std::enable_shared_from_this<Sessi
             close_http_stream({});
             return;
         }
-        net::async_write(transport, http::make_chunk_last(),
-                         [self = shared_from_this()](error_code error, std::size_t) {
-                             self->close_http_stream(error);
-                         });
+        net::async_write(
+            transport,
+            http::make_chunk_last(),
+            [self = shared_from_this()](error_code error, std::size_t) {
+                self->close_http_stream(error);
+            }
+        );
     }
 
     void close_http_stream(error_code error) {
@@ -436,10 +463,16 @@ class GatewayEndpoint::Impl::Session : public std::enable_shared_from_this<Sessi
                     disconnect();
                     return false;
                 case http::error::body_limit:
-                    reject_request(HttpStatus::ContentTooLarge, "Request body exceeds the size limit");
+                    reject_request(
+                        HttpStatus::ContentTooLarge,
+                        "Request body exceeds the size limit"
+                    );
                     return false;
                 case http::error::header_limit:
-                    reject_request(HttpStatus::RequestHeaderFieldsTooLarge, "Request headers exceed the size limit");
+                    reject_request(
+                        HttpStatus::RequestHeaderFieldsTooLarge,
+                        "Request headers exceed the size limit"
+                    );
                     return false;
                 default:
                     break;
@@ -494,12 +527,16 @@ class GatewayEndpoint::Impl::Session : public std::enable_shared_from_this<Sessi
         }
         auto & transport = stream_.next_layer();
         transport.expires_after(HTTP_REQUEST_TIMEOUT);
-        http::async_write(transport, response_, [self = shared_from_this()](error_code error, std::size_t) {
-            if (!error) {
-                self->log_http_response(self->response_.result_int(), self->response_.reason());
+        http::async_write(
+            transport,
+            response_,
+            [self = shared_from_this()](error_code error, std::size_t) {
+                if (!error) {
+                    self->log_http_response(self->response_.result_int(), self->response_.reason());
+                }
+                self->disconnect();
             }
-            self->disconnect();
-        });
+        );
     }
 
     void log_http_response(unsigned int status, beast::string_view reason) const {
@@ -513,7 +550,8 @@ class GatewayEndpoint::Impl::Session : public std::enable_shared_from_this<Sessi
             [](char character) {
                 return character < ' ' || character > '~' || character == '"' || character == '\\';
             },
-            '?');
+            '?'
+        );
 
         error_code endpoint_error;
         const auto peer = stream_.next_layer().socket().remote_endpoint(endpoint_error);
@@ -526,9 +564,11 @@ class GatewayEndpoint::Impl::Session : public std::enable_shared_from_this<Sessi
             line << peer;
         }
         const terminal_color::Palette diagnostics(stderr);
-        line << " - \"" << (method.empty() ? "-" : method) << ' ' << (log_path.empty() ? "-" : log_path) << " HTTP/"
-             << request.version() / 10 << '.' << request.version() % 10 << "\" "
-             << diagnostics.apply(http_status_style(status), std::to_string(status)) << ' ' << reason << '\n';
+        line << " - \"" << (method.empty() ? "-" : method) << ' '
+             << (log_path.empty() ? "-" : log_path) << " HTTP/" << request.version() / 10 << '.'
+             << request.version() % 10 << "\" "
+             << diagnostics.apply(http_status_style(status), std::to_string(status)) << ' '
+             << reason << '\n';
         std::cerr << line.str();
     }
 
@@ -554,9 +594,12 @@ class GatewayEndpoint::Impl::Session : public std::enable_shared_from_this<Sessi
     }
 
     void write_next() {
-        stream_.async_write(net::buffer(outbound_.front()), [self = shared_from_this()](error_code error, std::size_t) {
-            self->on_write(error);
-        });
+        stream_.async_write(
+            net::buffer(outbound_.front()),
+            [self = shared_from_this()](error_code error, std::size_t) {
+                self->on_write(error);
+            }
+        );
     }
 
     void on_write(error_code error) {
@@ -599,11 +642,13 @@ class GatewayEndpoint::Impl::Session : public std::enable_shared_from_this<Sessi
     bool                                        stopped_                  = false;
 };
 
-GatewayEndpoint::Impl::Impl(net::io_context &          io,
-                            std::uint16_t              port,
-                            WebSocketMessageHandler    on_websocket_message,
-                            WebSocketDisconnectHandler on_websocket_disconnect,
-                            ChatHandler                on_chat) :
+GatewayEndpoint::Impl::Impl(
+    net::io_context &          io,
+    std::uint16_t              port,
+    WebSocketMessageHandler    on_websocket_message,
+    WebSocketDisconnectHandler on_websocket_disconnect,
+    ChatHandler                on_chat
+) :
     acceptor_(io, tcp::endpoint{ net::ip::address_v4::loopback(), port }),
     on_websocket_message_(std::move(on_websocket_message)),
     on_websocket_disconnect_(std::move(on_websocket_disconnect)),
@@ -651,30 +696,38 @@ void GatewayEndpoint::Impl::on_accept(error_code error, tcp::socket socket) {
     }
     if (sessions_.size() < MAX_CONNECTIONS) {
         const auto connection = next_connection_id_++;
-        const auto session    = std::make_shared<Session>(std::move(socket), connection, weak_from_this());
+        const auto session =
+            std::make_shared<Session>(std::move(socket), connection, weak_from_this());
         sessions_.emplace(connection, session);
         session->start();
     }
     accept_next();
 }
 
-void GatewayEndpoint::Impl::on_session_disconnect(ConnectionId connection, bool websocket_upgraded) {
+void GatewayEndpoint::Impl::on_session_disconnect(
+    ConnectionId connection,
+    bool         websocket_upgraded
+) {
     sessions_.erase(connection);
     if (websocket_upgraded) {
         on_websocket_disconnect_(connection);
     }
 }
 
-GatewayEndpoint::GatewayEndpoint(net::io_context &          io,
-                                 std::uint16_t              port,
-                                 WebSocketMessageHandler    on_websocket_message,
-                                 WebSocketDisconnectHandler on_websocket_disconnect,
-                                 ChatHandler                on_chat) :
-    impl_(std::make_shared<Impl>(io,
-                                 port,
-                                 std::move(on_websocket_message),
-                                 std::move(on_websocket_disconnect),
-                                 std::move(on_chat))) {}
+GatewayEndpoint::GatewayEndpoint(
+    net::io_context &          io,
+    std::uint16_t              port,
+    WebSocketMessageHandler    on_websocket_message,
+    WebSocketDisconnectHandler on_websocket_disconnect,
+    ChatHandler                on_chat
+) :
+    impl_(std::make_shared<Impl>(
+        io,
+        port,
+        std::move(on_websocket_message),
+        std::move(on_websocket_disconnect),
+        std::move(on_chat)
+    )) {}
 
 GatewayEndpoint::~GatewayEndpoint() {
     impl_->stop();

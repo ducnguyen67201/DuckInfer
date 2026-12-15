@@ -17,11 +17,13 @@ class CudaPageStore final : public KVPageStore {
   public:
     static constexpr std::size_t PAGE_TOKENS = 16;
 
-    CudaPageStore(int         device,
-                  std::size_t layer_count,
-                  std::size_t row_width,
-                  std::size_t max_pages,
-                  std::size_t slab_pages = 16);
+    CudaPageStore(
+        int         device,
+        std::size_t layer_count,
+        std::size_t row_width,
+        std::size_t max_pages,
+        std::size_t slab_pages = 16
+    );
     ~CudaPageStore() override;
 
     static std::size_t bytes_per_page(std::size_t layer_count, std::size_t row_width);
@@ -46,7 +48,12 @@ class CudaPageStore final : public KVPageStore {
 // A CUDA request uses one cache and one stream at a time. A successful drain must precede rollback and destruction.
 class CudaPagedKVCache {
   public:
-    CudaPagedKVCache(std::unique_ptr<KVBlockLease> blocks, int device, std::size_t layer_count, std::size_t row_width);
+    CudaPagedKVCache(
+        std::unique_ptr<KVBlockLease> blocks,
+        int                           device,
+        std::size_t                   layer_count,
+        std::size_t                   row_width
+    );
     ~CudaPagedKVCache();
 
     CudaPagedKVCache(const CudaPagedKVCache &)             = delete;

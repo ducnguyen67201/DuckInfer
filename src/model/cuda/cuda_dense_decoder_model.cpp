@@ -89,7 +89,8 @@ template <typename Resource, auto Destroy> struct DeviceDeleter {
 };
 
 template <typename Resource, auto Destroy>
-using DeviceOwner = std::unique_ptr<std::remove_pointer_t<Resource>, DeviceDeleter<Resource, Destroy>>;
+using DeviceOwner =
+    std::unique_ptr<std::remove_pointer_t<Resource>, DeviceDeleter<Resource, Destroy>>;
 
 class DeviceAllocationError final : public std::bad_alloc {
   public:
@@ -121,8 +122,10 @@ template <typename T> class DeviceBuffer {
 
     void upload(std::span<const T> source) {
         reserve(source.size());
-        check_cuda(cudaMemcpy(data(), source.data(), bytes(source.size()), cudaMemcpyHostToDevice),
-                   "Upload CUDA weights");
+        check_cuda(
+            cudaMemcpy(data(), source.data(), bytes(source.size()), cudaMemcpyHostToDevice),
+            "Upload CUDA weights"
+        );
     }
 
     static std::size_t bytes(std::size_t elements) { return cpu::matrix_size(elements, sizeof(T)); }
@@ -147,7 +150,10 @@ class Execution {
     explicit Execution(int device) {
         const DeviceScope select(device);
         cudaStream_t      stream = nullptr;
-        check_cuda(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking), "Create CUDA request stream");
+        check_cuda(
+            cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking),
+            "Create CUDA request stream"
+        );
         stream_.reset(stream);
         stream_.get_deleter().device = device;
 
@@ -178,16 +184,38 @@ struct Projection {
         }
     }
 
-    void apply(const Execution & execution, const float * input, std::size_t rows, float * output) const {
+    void apply(const Execution & execution, const float * input, std::size_t rows, float * output)
+        const {
         // cuBLAS sees the row-major output as a column-major [output width, rows] matrix.
         constexpr float ALPHA = 1.0F;
         constexpr float BETA  = 0.0F;
         check_blas(
-            cublasSgemm(execution.blas(), CUBLAS_OP_T, CUBLAS_OP_N, output_width, static_cast<int>(rows), input_width,
-                        &ALPHA, weights.data(), input_width, input, input_width, &BETA, output, output_width),
-            "Run CUDA projection");
+            cublasSgemm(
+                execution.blas(),
+                CUBLAS_OP_T,
+                CUBLAS_OP_N,
+                output_width,
+                static_cast<int>(rows),
+                input_width,
+                &ALPHA,
+                weights.data(),
+                input_width,
+                input,
+                input_width,
+                &BETA,
+                output,
+                output_width
+            ),
+            "Run CUDA projection"
+        );
         if (biases.data()) {
-            ops::add_bias(execution.stream(), output, biases.data(), rows, static_cast<std::size_t>(output_width));
+            ops::add_bias(
+                execution.stream(),
+                output,
+                biases.data(),
+                rows,
+                static_cast<std::size_t>(output_width)
+            );
         }
     }
 
@@ -226,17 +254,21 @@ std::size_t kv_row_width(const DenseLayerConfig & config) {
     return (config.hidden_size / config.num_attention_heads) * config.num_key_value_heads;
 }
 
-std::size_t kv_page_capacity(const DenseDecoderConfig & config, std::optional<std::size_t> budget_override) {
+std::size_t
+kv_page_capacity(const DenseDecoderConfig & config, std::optional<std::size_t> budget_override) {
     constexpr std::size_t BYTES_PER_MIB      = 1024 * 1024;
     constexpr std::size_t DEFAULT_BUDGET_MIB = 2048;
     if (!budget_override) {
         if (const auto * setting = std::getenv("DUCKINFER_CUDA_KV_CACHE_MIB")) {
             const std::string_view text(setting);
             std::size_t            size_mib = 0;
-            const auto [end, error]         = std::from_chars(text.data(), text.data() + text.size(), size_mib);
+            const auto [end, error] =
+                std::from_chars(text.data(), text.data() + text.size(), size_mib);
             if (error != std::errc{} || end != text.data() + text.size() || size_mib == 0 ||
                 size_mib > std::numeric_limits<std::size_t>::max() / BYTES_PER_MIB) {
-                throw std::invalid_argument("DUCKINFER_CUDA_KV_CACHE_MIB must be a positive budget in MiB");
+                throw std::invalid_argument(
+                    "DUCKINFER_CUDA_KV_CACHE_MIB must be a positive budget in MiB"
+                );
             }
             budget_override = size_mib * BYTES_PER_MIB;
         }
@@ -244,16 +276,24 @@ std::size_t kv_page_capacity(const DenseDecoderConfig & config, std::optional<st
 
     std::size_t free_bytes  = 0;
     std::size_t total_bytes = 0;
-    check_cuda(cudaMemGetInfo(&free_bytes, &total_bytes), "Query free CUDA memory after loading weights");
-    const auto budget_bytes = budget_override ? std::min(*budget_override, free_bytes) :
-                                                std::min(DEFAULT_BUDGET_MIB * BYTES_PER_MIB, free_bytes / 2);
-    const auto page_bytes   = CudaPageStore::bytes_per_page(config.num_hidden_layers, kv_row_width(config.layer));
+    check_cuda(
+        cudaMemGetInfo(&free_bytes, &total_bytes),
+        "Query free CUDA memory after loading weights"
+    );
+    const auto budget_bytes = budget_override ?
+                                  std::min(*budget_override, free_bytes) :
+                                  std::min(DEFAULT_BUDGET_MIB * BYTES_PER_MIB, free_bytes / 2);
+    const auto page_bytes =
+        CudaPageStore::bytes_per_page(config.num_hidden_layers, kv_row_width(config.layer));
     if (budget_bytes < page_bytes) {
         throw std::invalid_argument("CUDA working KV budget cannot fit one page");
     }
     const auto context           = config.layer.max_position_embeddings;
     const auto pages_per_request = 1 + ((context - 1) / CudaPageStore::PAGE_TOKENS);
-    return std::min(budget_bytes / page_bytes, cpu::matrix_size(protocol::MAX_ACTIVE_GENERATIONS, pages_per_request));
+    return std::min(
+        budget_bytes / page_bytes,
+        cpu::matrix_size(protocol::MAX_ACTIVE_GENERATIONS, pages_per_request)
+    );
 }
 
 struct LayerOperations {
@@ -284,12 +324,46 @@ struct LayerOperations {
         weights.query.apply(execution, input, rows, query);
         weights.key.apply(execution, input, rows, new_keys);
         weights.value.apply(execution, input, rows, new_values);
-        ops::rope(stream, query, rows, config.num_attention_heads, head_width, start_position, theta);
-        ops::rope(stream, new_keys, rows, config.num_key_value_heads, head_width, start_position, theta);
-        ops::cuda_scatter_kv(page_bases, new_keys, new_values, layer, start_position, rows, kv_row_width(config),
-                             stream);
-        ops::cuda_attention_online_paged(attended, query, page_bases, layer, rows, config.num_attention_heads,
-                                         config.num_key_value_heads, head_width, start_position, stream);
+        ops::rope(
+            stream,
+            query,
+            rows,
+            config.num_attention_heads,
+            head_width,
+            start_position,
+            theta
+        );
+        ops::rope(
+            stream,
+            new_keys,
+            rows,
+            config.num_key_value_heads,
+            head_width,
+            start_position,
+            theta
+        );
+        ops::cuda_scatter_kv(
+            page_bases,
+            new_keys,
+            new_values,
+            layer,
+            start_position,
+            rows,
+            kv_row_width(config),
+            stream
+        );
+        ops::cuda_attention_online_paged(
+            attended,
+            query,
+            page_bases,
+            layer,
+            rows,
+            config.num_attention_heads,
+            config.num_key_value_heads,
+            head_width,
+            start_position,
+            stream
+        );
         weights.attention_output.apply(execution, attended, rows, query);
         return query;
     }
@@ -314,7 +388,15 @@ struct LayerOperations {
   private:
     const float * normalize(const float * input, const float * norm_weights) const {
         const auto epsilon = static_cast<float>(config.normalization.epsilon);
-        ops::rms_norm(execution.stream(), input, norm_weights, normalized, rows, config.hidden_size, epsilon);
+        ops::rms_norm(
+            execution.stream(),
+            input,
+            norm_weights,
+            normalized,
+            rows,
+            config.hidden_size,
+            epsilon
+        );
         return normalized;
     }
 };
@@ -322,8 +404,9 @@ struct LayerOperations {
 }  // namespace
 
 int require_device(DeviceSpec device) {
-    const std::string unavailable = "Device '" + format_device(device) + "' is unavailable for inference";
-    const auto        index       = device.index.value_or(0);
+    const std::string unavailable =
+        "Device '" + format_device(device) + "' is unavailable for inference";
+    const auto index = device.index.value_or(0);
     if (!std::in_range<int>(index)) {
         throw std::runtime_error(unavailable + ": CUDA device index is out of range");
     }
@@ -343,11 +426,15 @@ void require_cuda_support(const DenseDecoderConfig & config) {
     if (config.layer.normalization.kind != NormKind::RmsNorm) {
         throw std::invalid_argument("CUDA dense decoder requires RMSNorm");
     }
-    const auto & layer = config.layer;
-    const auto   largest_dimension =
-        std::max({ layer.hidden_size, layer.intermediate_size, layer.max_position_embeddings, config.vocab_size });
+    const auto & layer             = config.layer;
+    const auto   largest_dimension = std::max({ layer.hidden_size,
+                                                layer.intermediate_size,
+                                                layer.max_position_embeddings,
+                                                config.vocab_size });
     if (!std::in_range<int>(largest_dimension)) {
-        throw std::invalid_argument("CUDA dense decoder matrix dimensions exceed the cuBLAS integer range");
+        throw std::invalid_argument(
+            "CUDA dense decoder matrix dimensions exceed the cuBLAS integer range"
+        );
     }
 }
 
@@ -379,7 +466,12 @@ class CudaDenseDecoderModel::Request final : public DecoderRequest {
   public:
     Request(std::shared_ptr<const Weights> weights, std::unique_ptr<KVBlockLease> blocks) :
         weights_(std::move(weights)),
-        cache_(std::move(blocks), weights_->device, weights_->layers.size(), kv_row_width(weights_->config.layer)),
+        cache_(
+            std::move(blocks),
+            weights_->device,
+            weights_->layers.size(),
+            kv_row_width(weights_->config.layer)
+        ),
         execution_(weights_->device),
         position_(cache_.shared_tokens()) {}
 
@@ -390,7 +482,9 @@ class CudaDenseDecoderModel::Request final : public DecoderRequest {
         const auto   width        = layer_config.hidden_size;
         if (token_ids.empty() || position_ >= layer_config.max_position_embeddings ||
             rows > layer_config.max_position_embeddings - position_) {
-            throw std::invalid_argument("Decoder request must append a nonempty sequence within the context length");
+            throw std::invalid_argument(
+                "Decoder request must append a nonempty sequence within the context length"
+            );
         }
         if (std::ranges::any_of(token_ids, [&config](std::uint32_t id) {
                 return id >= config.vocab_size;
@@ -426,21 +520,50 @@ class CudaDenseDecoderModel::Request final : public DecoderRequest {
         try {
             cache_.reserve(position_ + rows);
             cache_.upload(stream);
-            check_cuda(cudaMemcpyAsync(ids_.data(), transfers_->ids.data(), token_ids.size_bytes(),
-                                       cudaMemcpyHostToDevice, stream),
-                       "Upload CUDA input token IDs");
-            ops::embed(stream, ids_.data(), weights_->embedding.weights.data(), hidden, rows, width);
+            check_cuda(
+                cudaMemcpyAsync(
+                    ids_.data(),
+                    transfers_->ids.data(),
+                    token_ids.size_bytes(),
+                    cudaMemcpyHostToDevice,
+                    stream
+                ),
+                "Upload CUDA input token IDs"
+            );
+            ops::embed(
+                stream,
+                ids_.data(),
+                weights_->embedding.weights.data(),
+                hidden,
+                rows,
+                width
+            );
             for (std::size_t layer = 0; layer < weights_->layers.size(); ++layer) {
                 hidden = forward_layer(hidden, layer, rows);
             }
             const auto epsilon = static_cast<float>(layer_config.normalization.epsilon);
-            ops::rms_norm(stream, hidden + (rows - 1) * width, weights_->output_norm.data(), normalized_.data(), 1,
-                          width, epsilon);
-            const auto & output = weights_->output_head ? *weights_->output_head : weights_->embedding;
+            ops::rms_norm(
+                stream,
+                hidden + (rows - 1) * width,
+                weights_->output_norm.data(),
+                normalized_.data(),
+                1,
+                width,
+                epsilon
+            );
+            const auto & output =
+                weights_->output_head ? *weights_->output_head : weights_->embedding;
             output.apply(execution_, normalized_.data(), 1, logits_.data());
-            check_cuda(cudaMemcpyAsync(transfers_->logits.data(), logits_.data(),
-                                       DeviceBuffer<float>::bytes(config.vocab_size), cudaMemcpyDeviceToHost, stream),
-                       "Read CUDA logits");
+            check_cuda(
+                cudaMemcpyAsync(
+                    transfers_->logits.data(),
+                    logits_.data(),
+                    DeviceBuffer<float>::bytes(config.vocab_size),
+                    cudaMemcpyDeviceToHost,
+                    stream
+                ),
+                "Read CUDA logits"
+            );
             check_cuda(cudaStreamSynchronize(stream), "Finish CUDA forward pass");
         } catch (...) {
             if (cudaStreamSynchronize(stream) == cudaSuccess) {
@@ -499,13 +622,17 @@ class CudaDenseDecoderModel::Request final : public DecoderRequest {
     std::size_t                       position_;
 };
 
-CudaDenseDecoderModel::CudaDenseDecoderModel(const DenseDecoderConfig & config,
-                                             const DenseModelTensors &  tensors,
-                                             int                        device,
-                                             std::optional<std::size_t> kv_budget_bytes) {
+CudaDenseDecoderModel::CudaDenseDecoderModel(
+    const DenseDecoderConfig & config,
+    const DenseModelTensors &  tensors,
+    int                        device,
+    std::optional<std::size_t> kv_budget_bytes
+) {
     require_cuda_support(config);
     if (tensors.layers.size() != config.num_hidden_layers) {
-        throw std::invalid_argument("CUDA dense decoder layer tensor count must match its configuration");
+        throw std::invalid_argument(
+            "CUDA dense decoder layer tensor count must match its configuration"
+        );
     }
     const DeviceScope select(device);
     weights_   = std::make_shared<Weights>(config, tensors, device);
@@ -517,15 +644,23 @@ DecoderLimits CudaDenseDecoderModel::limits() const {
     return { config.vocab_size, config.layer.max_position_embeddings, config.eos_token_ids };
 }
 
-std::unique_ptr<KVPageStore> CudaDenseDecoderModel::make_page_store(std::optional<std::size_t> max_pages) const {
+std::unique_ptr<KVPageStore> CudaDenseDecoderModel::make_page_store(
+    std::optional<std::size_t> max_pages
+) const {
     if (max_pages) {
         throw std::invalid_argument("CPU working KV page limits cannot be applied to CUDA");
     }
-    return std::make_unique<CudaPageStore>(weights_->device, weights_->layers.size(),
-                                           kv_row_width(weights_->config.layer), max_pages_);
+    return std::make_unique<CudaPageStore>(
+        weights_->device,
+        weights_->layers.size(),
+        kv_row_width(weights_->config.layer),
+        max_pages_
+    );
 }
 
-std::unique_ptr<DecoderRequest> CudaDenseDecoderModel::bind_request(std::unique_ptr<KVBlockLease> blocks) const {
+std::unique_ptr<DecoderRequest> CudaDenseDecoderModel::bind_request(
+    std::unique_ptr<KVBlockLease> blocks
+) const {
     if (blocks && blocks->store().max_pages() > max_pages_) {
         throw std::invalid_argument("Working KV store exceeds the CUDA decoder budget");
     }

@@ -47,8 +47,12 @@ struct DenseDecoder::Weights {
         const auto         hidden_size = config_.layer.hidden_size;
         std::vector<float> hidden(matrix_size(token_ids.size(), hidden_size));
         for (std::size_t token = 0; token < token_ids.size(); ++token) {
-            const auto embedding_row = std::span(token_embedding_).subspan(token_ids[token] * hidden_size, hidden_size);
-            std::ranges::copy(embedding_row, std::span(hidden).subspan(token * hidden_size, hidden_size).begin());
+            const auto embedding_row =
+                std::span(token_embedding_).subspan(token_ids[token] * hidden_size, hidden_size);
+            std::ranges::copy(
+                embedding_row,
+                std::span(hidden).subspan(token * hidden_size, hidden_size).begin()
+            );
         }
         return hidden;
     }
@@ -56,7 +60,11 @@ struct DenseDecoder::Weights {
     std::vector<float> logits(std::span<const float> hidden) const {
         const auto   normalized = output_norm_.apply(hidden);
         const auto & projection = config_.tie_word_embeddings ? token_embedding_ : output_head_;
-        return project(normalized, config_.layer.hidden_size, { .weights = projection, .bias = {} });
+        return project(
+            normalized,
+            config_.layer.hidden_size,
+            { .weights = projection, .bias = {} }
+        );
     }
 
     const DenseDecoderConfig & config() const { return config_; }
@@ -88,7 +96,8 @@ class DenseDecoder::Request final : public DecoderRequest {
             for (const auto & layer : weights_->layers()) {
                 hidden = layer.forward(hidden, std::span{ &sequence, 1 });
             }
-            auto logits = weights_->logits(std::span(hidden).last(weights_->config().layer.hidden_size));
+            auto logits =
+                weights_->logits(std::span(hidden).last(weights_->config().layer.hidden_size));
             position_ += token_ids.size();
             return logits;
         } catch (...) {
@@ -102,8 +111,11 @@ class DenseDecoder::Request final : public DecoderRequest {
 
     void validate_append(std::span<const std::uint32_t> token_ids) const {
         const auto & config = weights_->config();
-        if (token_ids.empty() || token_ids.size() > config.layer.max_position_embeddings - position_) {
-            throw std::invalid_argument("Decoder request must append a nonempty sequence within the context length");
+        if (token_ids.empty() ||
+            token_ids.size() > config.layer.max_position_embeddings - position_) {
+            throw std::invalid_argument(
+                "Decoder request must append a nonempty sequence within the context length"
+            );
         }
         if (std::ranges::any_of(token_ids, [&](std::uint32_t id) {
                 return id >= config.vocab_size;
@@ -122,8 +134,9 @@ class DenseDecoder::Request final : public DecoderRequest {
 };
 
 std::size_t DenseDecoder::context_page_capacity(std::size_t context_tokens) {
-    const auto pages_per_request = (context_tokens / DenseDecoder::WORKING_KV_PAGE_TOKENS) +
-                                   static_cast<std::size_t>(context_tokens % DenseDecoder::WORKING_KV_PAGE_TOKENS != 0);
+    const auto pages_per_request =
+        (context_tokens / DenseDecoder::WORKING_KV_PAGE_TOKENS) +
+        static_cast<std::size_t>(context_tokens % DenseDecoder::WORKING_KV_PAGE_TOKENS != 0);
     return matrix_size(protocol::MAX_ACTIVE_GENERATIONS, pages_per_request);
 }
 
@@ -134,10 +147,16 @@ const DenseDecoderConfig & DenseDecoder::config() const {
     return weights_->config();
 }
 
-std::unique_ptr<KVPageStore> DenseDecoder::make_page_store(std::optional<std::size_t> max_pages) const {
-    const auto capacity = max_pages ? *max_pages : context_page_capacity(config().layer.max_position_embeddings);
-    return std::make_unique<CpuPageStore>(weights_->layers().size(), kv_row_width(config().layer),
-                                          WORKING_KV_PAGE_TOKENS, capacity);
+std::unique_ptr<KVPageStore> DenseDecoder::make_page_store(std::optional<std::size_t> max_pages
+) const {
+    const auto capacity =
+        max_pages ? *max_pages : context_page_capacity(config().layer.max_position_embeddings);
+    return std::make_unique<CpuPageStore>(
+        weights_->layers().size(),
+        kv_row_width(config().layer),
+        WORKING_KV_PAGE_TOKENS,
+        capacity
+    );
 }
 
 DecoderLimits DenseDecoder::limits() const {
@@ -145,10 +164,12 @@ DecoderLimits DenseDecoder::limits() const {
     return { config.vocab_size, config.layer.max_position_embeddings, config.eos_token_ids };
 }
 
-std::unique_ptr<DecoderRequest> DenseDecoder::bind_request(std::unique_ptr<KVBlockLease> blocks) const {
+std::unique_ptr<DecoderRequest> DenseDecoder::bind_request(std::unique_ptr<KVBlockLease> blocks
+) const {
     const auto * store = blocks ? dynamic_cast<CpuPageStore *>(&blocks->store()) : nullptr;
     if (store == nullptr || store->layer_count() != weights_->layers().size() ||
-        store->row_width() != kv_row_width(config().layer) || store->page_tokens() != WORKING_KV_PAGE_TOKENS ||
+        store->row_width() != kv_row_width(config().layer) ||
+        store->page_tokens() != WORKING_KV_PAGE_TOKENS ||
         blocks->shared_tokens() >= config().layer.max_position_embeddings) {
         throw std::invalid_argument("Incompatible CPU working KV lease");
     }

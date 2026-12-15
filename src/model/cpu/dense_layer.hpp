@@ -20,10 +20,15 @@ struct DenseLayerSequence {
 
 class DenseLayer {
   public:
-    DenseLayer(std::size_t layer_index, const DenseLayerConfig & config, const DenseLayerTensors & tensors);
+    DenseLayer(
+        std::size_t               layer_index,
+        const DenseLayerConfig &  config,
+        const DenseLayerTensors & tensors
+    );
 
     // Rows are grouped by sequence for position and attention. Projections use all rows together.
-    std::vector<float> forward(std::span<const float> input, std::span<const DenseLayerSequence> sequences) const;
+    std::vector<float>
+    forward(std::span<const float> input, std::span<const DenseLayerSequence> sequences) const;
 
   private:
     struct ForwardOperations;
@@ -45,8 +50,10 @@ class DenseLayer {
 
     static Weights load_weights(NormConfig normalization, const DenseLayerTensors & views);
 
-    std::vector<float> attention(std::span<const float>              normalized,
-                                 std::span<const DenseLayerSequence> sequences) const;
+    std::vector<float> attention(
+        std::span<const float>              normalized,
+        std::span<const DenseLayerSequence> sequences
+    ) const;
     std::vector<float> feed_forward(std::span<const float> normalized) const;
 
     std::size_t        layer_index_;
