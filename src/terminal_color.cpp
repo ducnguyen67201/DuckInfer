@@ -14,6 +14,15 @@
 #endif
 
 namespace duckinfer::terminal_color {
+
+bool is_terminal(std::FILE * stream) {
+#ifdef _WIN32
+    return _isatty(_fileno(stream)) != 0;
+#else
+    return isatty(fileno(stream)) != 0;
+#endif
+}
+
 namespace {
 
 bool supports_color(std::FILE * stream) {
@@ -32,7 +41,7 @@ bool supports_color(std::FILE * stream) {
     DWORD      mode   = 0;
     return GetConsoleMode(handle, &mode) != 0 && (mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING) != 0;
 #else
-    return isatty(fileno(stream)) != 0;
+    return is_terminal(stream);
 #endif
 }
 
@@ -44,6 +53,8 @@ std::string_view style_sequence(Style style) {
             return "\x1b[1m";
         case Style::Accent:
             return "\x1b[36m";
+        case Style::Secondary:
+            return "\x1b[35m";
         case Style::Success:
             return "\x1b[32m";
         case Style::Warning:

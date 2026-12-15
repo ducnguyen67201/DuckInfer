@@ -28,6 +28,9 @@ class ProgressBar {
     void   update(const ProgressUpdate & progress);
     void   finish(const ProgressUpdate & progress);
 
+    // A single snapshot for shared logs. It never moves the terminal cursor.
+    static std::string format_usage(std::size_t used, std::size_t capacity);
+
   private:
     using Clock = std::chrono::steady_clock;
 

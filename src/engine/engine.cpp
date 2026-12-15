@@ -5,6 +5,7 @@
 #include "../transport/ipc_address.hpp"
 #include "backend/execution_backend.hpp"
 #include "cli/format_bytes.hpp"
+#include "cli/progress_bar.hpp"
 #include "engine/kv_cache/kv_cache_manager.hpp"
 #include "model/cpu/memory_budget.hpp"
 #include "model/cpu/memory_options.hpp"
@@ -18,6 +19,7 @@
 #include <array>
 #include <cerrno>
 #include <charconv>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -128,32 +130,75 @@ std::string engine_rss() {
     return uv_resident_set_memory(&bytes) == 0 ? memory_size(bytes) : "n/a";
 }
 
-std::string prefix_usage(const KVCacheManager * cache) {
-    if (cache == nullptr) {
-        return "disabled";
-    }
-    const auto usage = cache->memory_usage();
-    return memory_size(usage.resident_bytes) + "/" + memory_size(usage.budget_bytes);
-}
+struct MemoryLog {
+    const model::cpu::MemoryBudget * startup = nullptr;
+    std::string_view                 request_id;
+    std::string_view                 phase;
+    std::string_view                 hit_pct;
+};
 
-std::string working_usage(const model::cpu::KVPageUsage & pool) {
-    return memory_size(pool.allocated_pages * pool.page_bytes) + "/" + memory_size(pool.max_pages * pool.page_bytes);
-}
+void log_cpu_memory(const model::cpu::KVPageUsage & pool, const KVCacheManager * cache, MemoryLog event) {
+    const auto rss       = engine_rss();
+    const auto active    = memory_size(pool.leased_pages * pool.page_bytes);
+    const auto allocated = memory_size(pool.allocated_pages * pool.page_bytes);
+    const auto capacity  = memory_size(pool.max_pages * pool.page_bytes);
+    const auto prefix    = cache != nullptr ? std::optional(cache->memory_usage()) : std::nullopt;
+    const auto prefix_size =
+        prefix ? memory_size(prefix->resident_bytes) + "/" + memory_size(prefix->budget_bytes) : "disabled";
+    const auto * plan        = event.startup;
+    const auto   working_bar = cli::ProgressBar::format_usage(pool.leased_pages, pool.max_pages);
 
-void log_cpu_startup(const model::cpu::MemoryBudget & plan,
-                     const model::cpu::KVPageUsage &  pool,
-                     const KVCacheManager *           cache,
-                     KVCacheLogging                   logging) {
     std::ostringstream line;
-    line << "(Engine pid=" << uv_os_getpid() << ") INFO: CPU RAM startup engine_rss=" << engine_rss()
-         << " available=" << memory_size(plan.available_bytes)
-         << " inference_budget=" << memory_size(plan.inference_bytes) << " working_kv=" << working_usage(pool)
-         << " max_pages=" << plan.max_pages << " binding=" << plan.binding << " prefix_kv=" << prefix_usage(cache)
-         << '\n';
-    std::cerr << line.str();
-    if (logging == KVCacheLogging::Verbose || !plan.complete) {
-        std::cerr << plan.diagnostics << '\n';
+    line << "(Engine pid=" << uv_os_getpid() << ") INFO: ";
+    if (terminal_color::is_terminal(stderr)) {
+        const Palette palette(stderr);
+        line << palette.apply(Style::Accent, "Engine RAM " + rss);
+        if (plan != nullptr) {
+            line << "  startup  " << memory_size(plan->available_bytes) << " available  "
+                 << memory_size(plan->inference_bytes) << " budget";
+        } else {
+            line << "  " << event.request_id << ' ' << (event.phase.empty() ? "completed" : event.phase);
+        }
+        line << "\n  " << palette.apply(Style::Success, "Working KV   " + working_bar) << "  " << active << '/'
+             << capacity << "  " << pool.leased_pages << '/' << pool.max_pages << " pages";
+        if (plan != nullptr) {
+            line << "  " << plan->binding << " limit";
+        } else if (event.phase.empty()) {
+            line << "  " << allocated << " allocated";
+        } else {
+            line << "  " << pool.credited_pages << " reserved";
+        }
+        line << "\n  ";
+        if (prefix) {
+            const auto prefix_bar = cli::ProgressBar::format_usage(prefix->resident_bytes, prefix->budget_bytes);
+            line << palette.apply(Style::Secondary, "Prefix cache " + prefix_bar) << "  " << prefix_size;
+            if (!event.hit_pct.empty() && event.hit_pct != "n/a") {
+                line << "  " << event.hit_pct << "% prompt reused";
+            }
+        } else {
+            line << palette.apply(Style::Secondary, "Prefix cache") << "  disabled";
+        }
+    } else {
+        // Keep redirected records on one line with stable field names.
+        if (plan != nullptr) {
+            line << "CPU RAM startup engine_rss=" << rss << " available=" << memory_size(plan->available_bytes)
+                 << " inference_budget=" << memory_size(plan->inference_bytes) << " working_kv=" << allocated << '/'
+                 << capacity << " max_pages=" << pool.max_pages << " binding=" << plan->binding;
+        } else if (event.phase.empty()) {
+            line << "CPU RAM request_id=" << event.request_id << " engine_rss=" << rss << " working_kv=" << allocated
+                 << '/' << capacity << " working_in_use=" << active;
+        } else {
+            line << "CPU KV request_id=" << event.request_id << " phase=" << event.phase << " engine_rss=" << rss
+                 << " working_in_use=" << active << " pages=" << pool.leased_pages << '/' << pool.max_pages << ' '
+                 << working_bar << " reserved_pages=" << pool.credited_pages;
+        }
+        line << " prefix_kv=" << prefix_size;
+        if (!event.hit_pct.empty()) {
+            line << " hit_pct=" << event.hit_pct;
+        }
     }
+    line << '\n';
+    std::cerr << line.str();
 }
 
 void log_prefix_cache(const std::string &   request_id,
@@ -198,10 +243,12 @@ class GenerationManager {
     };
 
     using ActiveIterator = std::list<ActiveGeneration>::iterator;
+    using Clock          = std::chrono::steady_clock;
 
     ActiveIterator          find(std::string_view routing_identity, const protocol::EngineRequestId & request_id);
     bool                    send_event(std::string_view routing_identity, const auto & event);
     ModelRunner::Generation prefill(ActiveGeneration & active) const;
+    void                    log_kv_progress(const std::string & request_id, std::string_view phase);
     void                    log_cache_memory(const ActiveGeneration & active) const;
     void                    fail_generation(const ActiveGeneration & active, bool invalid_request, std::string message);
     void publish_step(ActiveIterator entry, ModelRunner::Generation & generation, ModelRunner::GenerationStep step);
@@ -215,6 +262,9 @@ class GenerationManager {
     KVCacheLogging              cache_logging_;
     std::list<ActiveGeneration> active_;
     bool                        prefill_next_ = true;
+
+    std::optional<Clock::time_point> next_kv_update_;
+    std::size_t                      last_leased_pages_ = 0;
 };
 
 GenerationManager::GenerationManager(zmq::socket_t &     socket,
@@ -243,6 +293,23 @@ bool GenerationManager::send_event(std::string_view routing_identity, const auto
     return false;
 }
 
+void GenerationManager::log_kv_progress(const std::string & request_id, std::string_view phase) {
+    if (cache_logging_ == KVCacheLogging::Off || !is_chat_request_id(request_id)) {
+        return;
+    }
+    const auto pool = model_runner_->cpu_kv_usage();
+    if (!pool) {
+        return;
+    }
+    // All chats share the pool and stderr. Throttle decode across the batch and write complete lines.
+    next_kv_update_ = Clock::now() + std::chrono::seconds(2);
+    if (phase == "decode" && pool->leased_pages == last_leased_pages_) {
+        return;
+    }
+    last_leased_pages_ = pool->leased_pages;
+    log_cpu_memory(*pool, kv_cache_, { .request_id = request_id, .phase = phase });
+}
+
 void GenerationManager::log_cache_memory(const ActiveGeneration & active) const {
     const auto & request_id = active.request.request_id.value();
     if (cache_logging_ == KVCacheLogging::Off || !is_chat_request_id(request_id)) {
@@ -255,12 +322,7 @@ void GenerationManager::log_cache_memory(const ActiveGeneration & active) const 
         hit_pct = hit_pct_buffer.data();
     }
     if (const auto pool = model_runner_->cpu_kv_usage()) {
-        std::fprintf(stderr,
-                     "(Engine pid=%d) INFO: CPU RAM request_id=%s engine_rss=%s working_kv=%s "
-                     "working_in_use=%s prefix_kv=%s hit_pct=%s\n",
-                     static_cast<int>(uv_os_getpid()), request_id.c_str(), engine_rss().c_str(),
-                     working_usage(*pool).c_str(), memory_size(pool->leased_pages * pool->page_bytes).c_str(),
-                     prefix_usage(kv_cache_).c_str(), hit_pct);
+        log_cpu_memory(*pool, kv_cache_, { .request_id = request_id, .hit_pct = hit_pct });
         if (cache_logging_ != KVCacheLogging::Verbose) {
             return;
         }
@@ -318,6 +380,9 @@ void GenerationManager::publish_step(ActiveIterator              entry,
         }
     }
     if (!step.finished) {
+        if (next_kv_update_ && Clock::now() >= *next_kv_update_) {
+            log_kv_progress(request.request_id.value(), "decode");
+        }
         active_.splice(active_.end(), active_, entry);
         return;
     }
@@ -343,6 +408,7 @@ bool GenerationManager::advance_one(ActiveIterator generation) {
                 return false;
             }
             active.generation.emplace(prefill(active));
+            log_kv_progress(active.request.request_id.value(), "prefilled");
         }
         auto & state = *active.generation;
         publish_step(generation, state, state.advance());
@@ -456,7 +522,9 @@ void GenerationManager::admit(std::string routing_identity, protocol::Generate r
         return;
     }
     active_.push_back({ std::move(routing_identity), std::move(request), std::nullopt, std::nullopt });
-    log_chat_event("admitted", active_.back().request.request_id.value());
+    const auto & request_id = active_.back().request.request_id.value();
+    log_chat_event("admitted", request_id);
+    log_kv_progress(request_id, "admitted");
 }
 
 void GenerationManager::cancel(std::string_view routing_identity, const protocol::EngineRequestId & request_id) {
@@ -625,7 +693,10 @@ void Engine::run_supervised(std::optional<ModelRunner> model_runner,
             kv_cache.emplace(cache_bytes);
         }
         if (const auto pool = runner->cpu_kv_usage(); plan && pool) {
-            log_cpu_startup(*plan, *pool, kv_cache ? &*kv_cache : nullptr, cache_logging);
+            log_cpu_memory(*pool, kv_cache ? &*kv_cache : nullptr, { .startup = &*plan });
+            if (cache_logging == KVCacheLogging::Verbose || !plan->complete) {
+                std::cerr << plan->diagnostics << '\n';
+            }
         }
     }
     if (runner != nullptr && runner->has_embedding_weights()) {
