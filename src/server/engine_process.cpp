@@ -2,6 +2,8 @@
 
 #include "../terminal_color.hpp"
 #include "../transport/ipc_address.hpp"
+#include "cli/arguments.hpp"
+#include "model/cpu/memory_options.hpp"
 #include "model/device.hpp"
 
 #include <uv.h>
@@ -86,7 +88,8 @@ class EngineProcess::Impl {
     void start(const std::optional<std::string> & model_source,
                model::DeviceSpec                  device,
                bool                               log_kv_cache,
-               bool                               verbose) {
+               bool                               verbose,
+               const model::cpu::MemoryOptions &  memory) {
         check_uv(uv_pipe_init(&loop_, &output_, 0), "Initialize the engine output pipe");
         check_uv(uv_timer_init(&loop_, &startup_timer_), "Initialize the engine startup timer");
         check_uv(uv_async_init(&loop_, &stop_, on_stop), "Initialize the engine shutdown signal");
@@ -101,7 +104,7 @@ class EngineProcess::Impl {
 
         // Start the engine in a separate process with the requested --device.
         // The engine resolves auto after reading the model's config.
-        spawn(model_source, device, log_kv_cache, verbose);
+        spawn(model_source, device, log_kv_cache, verbose, memory);
 
         check_uv(uv_read_start(reinterpret_cast<uv_stream_t *>(&output_), allocate_output, on_engine_output),
                  "Read engine readiness");
@@ -142,7 +145,8 @@ class EngineProcess::Impl {
     void spawn(const std::optional<std::string> & model_source,
                model::DeviceSpec                  device,
                bool                               log_kv_cache,
-               bool                               verbose) {
+               bool                               verbose,
+               const model::cpu::MemoryOptions &  memory) {
         auto                executable        = executable_path();
         std::string         mode              = "engine";
         std::string         automatic         = "--automatic";
@@ -164,6 +168,10 @@ class EngineProcess::Impl {
         }
         if (verbose) {
             arguments.push_back(verbose_flag.data());
+        }
+        auto memory_args = cli::format_memory_options(memory);
+        for (auto & arg : memory_args) {
+            arguments.push_back(arg.data());
         }
         arguments.push_back(nullptr);
 
@@ -281,9 +289,10 @@ void EngineProcess::initialize(int argc, char ** argv) {
 EngineProcess::EngineProcess(const std::optional<std::string> & model_source,
                              model::DeviceSpec                  device,
                              bool                               log_kv_cache,
-                             bool                               verbose) :
+                             bool                               verbose,
+                             model::cpu::MemoryOptions          memory) :
     impl_(std::make_unique<Impl>()) {
-    impl_->start(model_source, device, log_kv_cache, verbose);
+    impl_->start(model_source, device, log_kv_cache, verbose, memory);
 }
 
 EngineProcess::~EngineProcess() = default;

@@ -5,6 +5,8 @@
 #include "../transport/ipc_address.hpp"
 #include "backend/execution_backend.hpp"
 #include "engine/kv_cache/kv_cache_manager.hpp"
+#include "model/cpu/memory_options.hpp"
+#include "model/cpu/paged_kv_cache.hpp"
 #include "model/safetensors.hpp"
 #include "model_runner.hpp"
 
@@ -236,8 +238,11 @@ ModelRunner::Generation GenerationManager::prefill(ActiveGeneration & active) co
             }
         };
     }
-    const auto prompt = std::move(request.token_ids);
-    return model_runner_->start_generation(prompt, request.max_new_tokens, request.sampling, on_prefill, kv_cache_);
+    // Keep the prompt intact if an atomic credit claim loses a race and prefill must wait.
+    auto state = model_runner_->start_generation(request.token_ids, request.max_new_tokens, request.sampling,
+                                                 on_prefill, kv_cache_);
+    std::vector<std::uint32_t>().swap(request.token_ids);
+    return state;
 }
 
 void GenerationManager::fail_generation(const ActiveGeneration & active, bool invalid_request, std::string message) {
@@ -286,6 +291,9 @@ bool GenerationManager::advance_one(ActiveIterator generation) {
         auto & state = *active.generation;
         publish_step(generation, state, state.advance());
         return true;
+    } catch (const model::cpu::KVCapacityBusy &) {
+        // Another request acquired the credits after the advisory capacity check.
+        return false;
     } catch (const std::invalid_argument & error) {
         fail_generation(active, true, error.what());
     } catch (const std::out_of_range & error) {
@@ -429,8 +437,16 @@ void GenerationManager::advance() {
     // Give both whole-prompt prefill and ongoing decodes a turn while both are ready.
     if (pending != active_.end() && (prefill_next_ || !decode_ready)) {
         prefill_next_ = false;
-        advance_one(pending);
-        return;
+        if (advance_one(pending)) {
+            return;
+        }
+        if (!decode_ready) {
+            // There is no active owner that could release capacity. Do not poll forever.
+            fail_generation(*pending, false, "No CPU working KV capacity available");
+            active_.erase(pending);
+            return;
+        }
+        // A busy prefill yields this turn to requests that can release their credits.
     }
 
     prefill_next_ = true;
@@ -540,12 +556,15 @@ void Engine::run(bool print_submit) {
     engine_endpoint_.serve(FIXED_REPLY, nullptr, print_submit);
 }
 
-void Engine::run_supervised(std::optional<ModelRunner> model_runner, KVCacheLogging cache_logging) {
+void Engine::run_supervised(std::optional<ModelRunner> model_runner,
+                            KVCacheLogging             cache_logging,
+                            model::cpu::MemoryOptions  memory) {
     Engine                        engine(std::move(model_runner));
-    const auto *                  runner = engine.model_runner_ ? &*engine.model_runner_ : nullptr;
+    auto *                        runner = engine.model_runner_ ? &*engine.model_runner_ : nullptr;
     std::optional<KVCacheManager> kv_cache;
     if (runner != nullptr) {
         const auto cache_bytes = kv_prefix_cache_bytes();
+        runner->configure_cpu_memory(memory, cache_bytes, true);
         if (cache_bytes > 0) {
             kv_cache.emplace(cache_bytes);
         }

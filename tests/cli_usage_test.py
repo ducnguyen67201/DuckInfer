@@ -16,7 +16,7 @@ STYLE = re.compile(rb"\x1b\[[0-9;]*m")
 EMPHASIZED_TEXT = re.compile(rb"\x1b\[[0-9;]*m([^\x1b]+)\x1b\[0m")
 GENERATE_TOKENS_SYNOPSIS = (
     b"duckinfer generate-tokens --model <directory | owner/model> <max-new-tokens> "
-    b"<token-id> [token-id ...] [--device <auto | cpu | cuda[:index] | metal[:index]>] [sampling options]\n"
+    b"<token-id> [token-id ...] [--device <auto | cpu | cuda[:index] | metal[:index]>] [CPU memory options] [sampling options]\n"
 )
 USAGE = b"Usage: " + GENERATE_TOKENS_SYNOPSIS
 MODEL_ID = "example/Tiny"
@@ -59,7 +59,12 @@ def other_stream(stream):
 
 
 def read_output(result, stream, status):
-    assert result.returncode == status and getattr(result, other_stream(stream)) == b"", result
+    other = getattr(result, other_stream(stream))
+    if status == 0 and stream == "stdout" and other and result.args[1:2] == ["generate-tokens"]:
+        assert other.startswith(b"CPU memory ") and b"max_pages=" in other and other.count(b"\n") == 1, result
+    else:
+        assert other == b"", result
+    assert result.returncode == status, result
     return getattr(result, stream)
 
 

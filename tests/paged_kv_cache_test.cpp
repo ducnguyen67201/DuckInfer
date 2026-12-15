@@ -7,6 +7,7 @@
 #include <exception>
 #include <initializer_list>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <span>
 #include <stdexcept>
@@ -17,6 +18,7 @@
 
 namespace {
 
+using duckinfer::model::cpu::KVCapacityBusy;
 using duckinfer::model::cpu::KVPagePool;
 using duckinfer::model::cpu::KVRows;
 using duckinfer::model::cpu::PagedKVCache;
@@ -141,6 +143,86 @@ void test_pool_capacity_and_page_reuse() {
     }
     expect(pool->leased_pages() == 0, "Request destruction left leased pages behind");
     expect(pool->allocated_pages() == 3, "Retirement discarded previously allocated pages instead of retaining them");
+}
+
+void test_admission_credits() {
+    const auto pool = std::make_shared<KVPagePool>(1, 1, 16, 3);
+    expect(pool->can_reserve_tokens(48), "Exactly three pages should fit");
+    expect_error<std::invalid_argument>(
+        [&] {
+            static_cast<void>(pool->can_reserve_tokens(0));
+        },
+        "An empty request could reserve credits");
+    expect_error<std::invalid_argument>(
+        [&] {
+            static_cast<void>(pool->can_reserve_tokens(49));
+        },
+        "An impossible request was allowed to wait");
+    expect_error<std::invalid_argument>(
+        [&] {
+            PagedKVCache oversized(pool, std::numeric_limits<std::size_t>::max());
+        },
+        "Rounding a token budget overflowed the page count");
+
+    {
+        PagedKVCache first(pool, 20);
+        expect(pool->credited_pages() == 2 && pool->leased_pages() == 0 && pool->allocated_pages() == 0,
+               "Admission allocated payload before prefill");
+        first.reserve(15);
+        expect(pool->can_reserve_tokens(16) && !pool->can_reserve_tokens(17),
+               "Admission ignored a request's future page or charged its first page twice");
+        expect_error<KVCapacityBusy>(
+            [&] {
+                PagedKVCache second(pool, 20);
+            },
+            "A stale availability check could overcommit the pool");
+        first.reserve(17);
+        expect(pool->credited_pages() == 2 && pool->leased_pages() == 2, "Decode charged a reserved page twice");
+        expect_error<std::length_error>(
+            [&] {
+                first.reserve(33);
+            },
+            "A request exceeded its page credits");
+        first.truncate(16);
+        expect(pool->leased_pages() == 1 && !pool->can_reserve_tokens(17), "Rollback gave away a future page");
+        first.reserve(17);
+    }
+    expect(pool->credited_pages() == 0 && pool->leased_pages() == 0 && pool->can_reserve_tokens(48),
+           "Finishing a request left pages or credits occupied");
+    {
+        PagedKVCache second(pool, 20);
+        second.reserve(17);
+        expect(pool->allocated_pages() == 2, "A later request could not reuse the previous pages");
+    }
+    {
+        PagedKVCache cancelled(pool, 48);
+        expect(pool->credited_pages() == 3, "Expected all three page credits before cancellation");
+    }
+    expect(pool->can_reserve_tokens(48), "Cancellation before prefill leaked unused credits");
+}
+
+void test_direct_requests_share_admission_limit() {
+    const auto   pool = std::make_shared<KVPagePool>(1, 1, 16, 3);
+    PagedKVCache direct(pool);
+    direct.reserve(17);
+    expect(!pool->can_reserve_tokens(17), "Admission ignored direct page leases");
+    direct.truncate(16);
+    {
+        PagedKVCache admitted(pool, 32);
+        expect_error<std::length_error>(
+            [&] {
+                direct.reserve(17);
+            },
+            "Direct growth took a credited page");
+        expect(direct.block_table().size() == 1 && pool->credited_pages() == 3 && pool->leased_pages() == 1,
+               "A failed direct reservation changed pool accounting");
+        admitted.reserve(32);
+        admitted.truncate(0);
+        expect(!pool->can_reserve_tokens(1), "Truncating a live admitted request lost its credits");
+    }
+    direct.reserve(48);
+    direct.truncate(0);
+    expect(pool->credited_pages() == 0 && pool->can_reserve_tokens(48), "Direct rollback retained page credits");
 }
 
 void test_truncation_rolls_back_layers_and_releases_pages() {
@@ -292,6 +374,8 @@ int main() {
     try {
         test_rows_cross_page_boundary();
         test_pool_capacity_and_page_reuse();
+        test_admission_credits();
+        test_direct_requests_share_admission_limit();
         test_truncation_rolls_back_layers_and_releases_pages();
         test_invalid_geometry_and_appends();
         test_mixed_length_payload_usage();

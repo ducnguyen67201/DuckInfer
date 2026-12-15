@@ -2,6 +2,7 @@
 #define DUCKINFER_ENGINE_ENGINE_HPP
 
 #include "kv_cache/kv_cache_manager.hpp"
+#include "model/cpu/memory_options.hpp"
 #include "model_runner.hpp"
 
 #include <cstdint>
@@ -40,7 +41,8 @@ class Engine {
 
     void        run(bool print_submit = false);
     static void run_supervised(std::optional<ModelRunner> model_runner  = std::nullopt,
-                               KVCacheLogging             cache_logging = KVCacheLogging::Off);
+                               KVCacheLogging             cache_logging = KVCacheLogging::Off,
+                               model::cpu::MemoryOptions  memory        = {});
 
   private:
     explicit Engine(std::optional<ModelRunner> model_runner);

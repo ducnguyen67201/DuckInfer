@@ -70,7 +70,9 @@ After prefill succeeds, the engine retains immutable prompt blocks for later req
 
 The December 8, 2026 Codex discussion started the local working KV implementation for Qwen2 and Llama on CPU. The decoder owns one pool of 16-token pages. Each page holds FP32 keys and values for all decoder layers. A request owns a logical block table that maps token ranges to physical page IDs. Growing the table leaves existing page IDs and payload addresses stable. The tiled attention kernel reads bounded spans directly from the page containing each range. [Paged KV issue #88](https://github.com/ducnguyen67201/DuckInfer/issues/88) · [Page pool and block table](/src/model/cpu/paged_kv_cache.hpp) · [CPU tiled attention](/docs/architecture/model-architecture-support.md#cpu-tiled-attention)
 
-The default page limit covers `protocol::MAX_ACTIVE_GENERATIONS` full model contexts, rounding each context up to a whole page. The pool allocates payload on demand. Prefill, decode, and prefix restore reserve the pages they need before writing KV. If capacity runs out, the operation reports an error and returns any pages already reserved for that operation, including reservations for earlier rows in a decode batch. The engine handles cancellation between synchronous model actions. Request destruction returns the pages for immediate reuse, and the pool retains allocated payload up to its high-water mark for the lifetime of the decoder and any surviving requests. [CPU decoder](/src/model/cpu/dense_decoder.cpp) · [Active request limit](/src/protocol/messages.hpp)
+Before prefill, the [engine](/src/engine/engine.cpp) reserves one page credit per 16 tokens of prompt and requested output, rounding up. If a request exceeds the [entire pool](#cpu-memory-budget), HTTP chat returns 400. If other requests hold the credits, the engine keeps decoding and retries the waiting request.
+
+The [decoder](/src/model/cpu/dense_decoder.cpp) allocates pages as tokens arrive or a prefix is restored. A failed batch reservation rolls back all rows. Completion, cancellation and errors return credits and pages to the pool. The pool retains allocated memory for reuse.
 
 The mixed-length allocator fixture counts KV payload bytes. Live bytes cover written token rows, leased bytes include spare rows in active pages, and allocated bytes include idle pages that can be reused. The synthetic FP32 fixture uses two layers, four floats per key or value row, and seven 1,024-byte pages. Run `ctest --test-dir build -R '^paged_kv_cache$' -V` after building. These results were checked on Apple M4 Max with macOS 15.7.7, at base `1642d8e` plus the paging change. [Allocator fixture](/tests/paged_kv_cache_test.cpp)
 
@@ -81,6 +83,26 @@ The mixed-length allocator fixture counts KV payload bytes. Live bytes cover wri
 | 3, 17, 49 after a new request reuses the pages | 4,416 | 7,168 | 7,168 |
 
 The Qwen2 and Llama fixtures compare logits across page boundaries with a scalar FP64 reference. Standalone requests verify batched decode, reservation failure and retry, retirement and page reuse, and prefix copies that cross a page boundary. The CPU HTTP fixture checks exact-prefix hits. An HTTP run with the pinned Qwen2.5-0.5B-Instruct checkpoint on macOS arm64 verified batched overlap and that the surviving stream matched standalone generation when the other stream was cancelled. [Native decoder fixture](/tests/native_cpu_decoder_test.cpp) · [Reproduce the HTTP check](/CONTRIBUTING.md#verify-cpu-decode-batching)
+
+#### CPU memory budget
+
+Duc approved the startup budget, launch options and request admission rules for Qwen2 and Llama in the December 14, 2026 Codex review of [#93](https://github.com/ducnguyen67201/DuckInfer/issues/93). The CPU implementation covers `serve` and `generate-tokens`, including automatic CPU selection. The [approved diagram](/docs/architecture/cpu-memory-budget-architecture.svg) and [editable source](/docs/architecture/cpu-memory-budget-architecture.json) reference the code at design time.
+
+![CPU startup example. Of 10 GiB available after loading weights, 80% gives 8 GiB. After 2 GiB for buffers and prefix growth, 6 GiB fits 16,384 pages of 384 KiB each.](/docs/architecture/cpu-memory-budget-architecture.svg)
+
+Sizing by context length alone can exceed available RAM. To avoid querying the OS during decoding, DuckInfer [measures available RAM](/src/model/cpu/available_memory.cpp) once after loading weights. The page limit stays fixed until restart. Later allocations can still fail under memory pressure.
+
+| Platform | What constrains available RAM |
+| --- | --- |
+| Linux | `MemAvailable`, process limits and visible cgroup v1/v2 ancestors |
+| macOS | Free pages plus estimated reclaimable file-backed pages, subject to the resident limit. Apple silicon shares memory with the GPU. |
+| Windows | Available physical and virtual memory, commit limits and the current job’s limits |
+
+The [planner](/src/model/cpu/memory_budget.cpp) takes 80% of the smallest available memory estimate. Override the fraction with `--memory-utilization` (0 < value ≤ 1, up to six decimal places). After allowing for runtime buffers and [prefix cache](#kv-prefix-cache) growth, the planner rounds down to whole pages. The model context across all [request slots](/src/protocol/messages.hpp) sets an upper bound. Use `--cpu-kv-cache-mib` (positive integer) to lower it further.
+
+The startup log reports `max_pages` and the limiting factor (`binding=memory`, `manual` or `context`). Incomplete readings require a manual cap. Known limits still apply. Startup fails if the budget cannot fit one page.
+
+[Verification](/CONTRIBUTING.md#verify-the-cpu-memory-budget) covered macOS arm64 and simulated Linux limits. Native Linux and Windows checks remain pending.
 
 ### CUDA working KV pages
 

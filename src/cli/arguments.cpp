@@ -2,6 +2,8 @@
 
 #include "../protocol/messages.hpp"
 #include "../terminal_color.hpp"
+#include "model/cpu/memory_options.hpp"
+#include "model/device.hpp"
 
 #include <algorithm>
 #include <array>
@@ -9,6 +11,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <ostream>
 #include <span>
@@ -16,6 +19,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <vector>
 
 namespace duckinfer::cli {
 namespace {
@@ -32,6 +36,11 @@ constexpr std::string_view LOG_KV_CACHE_SHORT      = "-L";
 constexpr std::string_view VERBOSE_OPTION          = "--verbose";
 constexpr std::string_view VERBOSE_SHORT           = "-v";
 constexpr std::string_view PRINT_SUBMIT_OPTION     = "--print-submit";
+constexpr std::string_view UTILIZATION_OPTION      = "--memory-utilization";
+constexpr std::string_view KV_MIB_OPTION           = "--cpu-kv-cache-mib";
+constexpr std::size_t      BYTES_PER_MIB           = std::size_t{ 1024 } * 1024;
+constexpr std::uint32_t    PPM_PER_UNIT            = 1'000'000;
+constexpr std::size_t      FRACTION_DIGITS         = 6;
 constexpr std::string_view DECODE_OPTION           = "--decode";
 constexpr std::string_view DEVICE_LABEL            = "auto | cpu | cuda[:index] | metal[:index]";
 constexpr std::string_view DEVICE_DESCRIPTION =
@@ -41,11 +50,52 @@ constexpr bool is_verbose_option(std::string_view option) {
     return option == VERBOSE_OPTION || option == VERBOSE_SHORT;
 }
 
+std::uint32_t parse_utilization(std::string_view value) {
+    constexpr auto ERROR_MESSAGE =
+        "--memory-utilization expects a decimal greater than 0 and at most 1 with up to six decimal places";
+    const auto dot      = value.find('.');
+    const auto whole    = value.substr(0, dot);
+    const auto fraction = dot == std::string_view::npos ? std::string_view{} : value.substr(dot + 1);
+    if ((!whole.empty() && whole != "0" && whole != "1") || (dot != std::string_view::npos && fraction.empty()) ||
+        fraction.size() > FRACTION_DIGITS) {
+        throw std::invalid_argument(ERROR_MESSAGE);
+    }
+
+    // Scale decimal digits directly so rounding cannot lose a page at an exact boundary.
+    std::uint32_t ppm   = whole == "1" ? PPM_PER_UNIT : 0;
+    auto          place = PPM_PER_UNIT;
+    for (const char digit : fraction) {
+        if (digit < '0' || digit > '9') {
+            throw std::invalid_argument(ERROR_MESSAGE);
+        }
+        place /= 10;
+        ppm += static_cast<std::uint32_t>(digit - '0') * place;
+    }
+    if (ppm == 0 || ppm > PPM_PER_UNIT) {
+        throw std::invalid_argument(ERROR_MESSAGE);
+    }
+    return ppm;
+}
+
+std::size_t parse_kv_bytes(std::string_view value) {
+    std::size_t  mib         = 0;
+    const auto * begin       = value.data();
+    const auto * end         = begin + value.size();
+    const auto [next, error] = std::from_chars(begin, end, mib);
+    if (error != std::errc{} || next != end || mib == 0 ||
+        mib > std::numeric_limits<std::size_t>::max() / BYTES_PER_MIB) {
+        throw std::invalid_argument(
+            "--cpu-kv-cache-mib expects a positive integer in MiB within the addressable range");
+    }
+    return mib * BYTES_PER_MIB;
+}
+
 void print_generate_tokens_syntax(std::ostream & out, const Palette & palette) {
     out << "duckinfer " << palette.apply(Style::Accent, "generate-tokens") << ' '
         << palette.apply(Style::Accent, MODEL_OPTION)
         << " <directory | owner/model> <max-new-tokens> <token-id> [token-id ...] ["
-        << palette.apply(Style::Accent, DEVICE_OPTION) << " <" << DEVICE_LABEL << ">] [sampling options]";
+        << palette.apply(Style::Accent, DEVICE_OPTION) << " <" << DEVICE_LABEL
+        << ">] [CPU memory options] [sampling options]";
 }
 
 void read_model(ServeArguments & arguments, std::string_view value) {
@@ -84,6 +134,9 @@ std::optional<EngineArguments> parse_automatic_engine_arguments(std::span<const 
     EngineArguments result{ .endpoint = std::nullopt, .print_submit = false, .model = std::nullopt };
     bool            device_seen = false;
     while (!arguments.empty()) {
+        if (consume_memory_option(arguments, result.memory)) {
+            continue;
+        }
         const std::string_view option = arguments.front();
         if (option == LOG_KV_CACHE_OPTION || is_verbose_option(option)) {
             bool & enabled = option == LOG_KV_CACHE_OPTION ? result.log_kv_cache : result.verbose;
@@ -124,6 +177,42 @@ std::chrono::milliseconds parse_timeout(std::string_view argument) {
 
 }  // namespace
 
+bool consume_memory_option(std::span<const char * const> & arguments, model::cpu::MemoryOptions & memory) {
+    const std::string_view option = arguments.empty() ? "" : arguments.front();
+    if (option != UTILIZATION_OPTION && option != KV_MIB_OPTION) {
+        return false;
+    }
+    if ((option == UTILIZATION_OPTION && memory.utilization_ppm) || (option == KV_MIB_OPTION && memory.kv_bytes)) {
+        throw std::invalid_argument("Specify " + std::string(option) + " only once");
+    }
+    if (arguments.size() < 2 || !is_option_value(arguments[1])) {
+        throw std::invalid_argument(std::string(option) + " expects a value");
+    }
+    if (option == UTILIZATION_OPTION) {
+        memory.utilization_ppm = parse_utilization(arguments[1]);
+    } else {
+        memory.kv_bytes = parse_kv_bytes(arguments[1]);
+    }
+    arguments = arguments.subspan(2);
+    return true;
+}
+
+std::vector<std::string> format_memory_options(const model::cpu::MemoryOptions & memory) {
+    std::vector<std::string> result;
+    if (memory.utilization_ppm) {
+        const auto ppm      = *memory.utilization_ppm;
+        const auto fraction = std::to_string(ppm % PPM_PER_UNIT);
+        result.emplace_back(UTILIZATION_OPTION);
+        result.push_back(std::to_string(ppm / PPM_PER_UNIT) + "." +
+                         std::string(FRACTION_DIGITS - fraction.size(), '0') + fraction);
+    }
+    if (memory.kv_bytes) {
+        result.emplace_back(KV_MIB_OPTION);
+        result.push_back(std::to_string(*memory.kv_bytes / BYTES_PER_MIB));
+    }
+    return result;
+}
+
 void print_usage(std::ostream & out, const Palette & palette) {
     out << palette.apply(Style::Heading, "Usage:") << '\n'
         << "  duckinfer " << palette.apply(Style::Accent, "inspect-checkpoint") << " <directory | owner/model>\n"
@@ -137,7 +226,7 @@ void print_usage(std::ostream & out, const Palette & palette) {
     for (const auto & option : SERVE_OPTIONS) {
         out << " [" << palette.apply(Style::Accent, option.name) << " <" << option.value_label << ">]";
     }
-    out << " [" << palette.apply(Style::Accent, LOG_KV_CACHE_SHORT) << " [true | false] | "
+    out << " [CPU memory options] [" << palette.apply(Style::Accent, LOG_KV_CACHE_SHORT) << " [true | false] | "
         << palette.apply(Style::Accent, LOG_KV_CACHE_OPTION) << " [true | false]] ["
         << palette.apply(Style::Accent, VERBOSE_SHORT) << " | " << palette.apply(Style::Accent, VERBOSE_OPTION)
         << "]\n  duckinfer " << palette.apply(Style::Accent, "engine") << " <ipc-endpoint> ["
@@ -156,6 +245,13 @@ void print_usage(std::ostream & out, const Palette & palette) {
         << "  Include prefix cache hits and misses when KV cache logging is enabled.\n"
         << "\nThe default WebSocket port is " << DEFAULT_WEBSOCKET_PORT << ".\n"
         << "Place serve options before or after " << SERVE_COMMAND << ", in either order.\n"
+        << '\n'
+        << palette.apply(Style::Heading, "CPU memory options for serve and generate-tokens") << '\n'
+        << "  " << palette.apply(Style::Accent, UTILIZATION_OPTION)
+        << " <fraction>  Budget this share of available RAM after loading weights. Default 0.80.\n"
+        << "      Supply a decimal greater than 0 and at most 1 with up to six decimal places.\n"
+        << "  " << palette.apply(Style::Accent, KV_MIB_OPTION)
+        << " <MiB>  Cap working KV on CPU. Supply a positive integer in MiB.\n"
         << "\nFor generate-tokens, you can also pass the model as the first positional argument.\n\n"
         << palette.apply(Style::Heading, "Sampling options for generate-tokens") << '\n'
         << "  " << palette.apply(Style::Accent, "--temperature")
@@ -244,6 +340,9 @@ std::optional<ServeArguments> parse_serve_arguments(std::span<const char * const
     bool                                   serve_seen        = false;
     bool                                   log_kv_cache_seen = false;
     while (!arguments.empty()) {
+        if (consume_memory_option(arguments, result.memory)) {
+            continue;
+        }
         const std::string_view token = arguments.front();
         if (token == SERVE_COMMAND) {
             if (serve_seen) {

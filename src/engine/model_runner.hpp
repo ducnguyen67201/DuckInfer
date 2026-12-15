@@ -3,6 +3,7 @@
 
 #include "backend/execution_backend.hpp"
 #include "model/checkpoint.hpp"
+#include "model/cpu/memory_options.hpp"
 #include "model/decoder_model.hpp"
 #include "model/device.hpp"
 #include "sampling/sampling_config.hpp"
@@ -72,6 +73,9 @@ class ModelRunner {
     static ModelRunner for_generation(std::unique_ptr<ExecutionBackend> embedding_backend,
                                       const model::Checkpoint &         checkpoint,
                                       model::DeviceSpec                 device = {});
+
+    // Called once by launch paths after the temporary checkpoint has been released.
+    void configure_cpu_memory(const model::cpu::MemoryOptions & options, std::size_t prefix_bytes, bool serving);
 
     std::unique_ptr<model::DecoderRequest> start_request() const;
     // Prefills a private decoder request. The runner must outlive the generation.

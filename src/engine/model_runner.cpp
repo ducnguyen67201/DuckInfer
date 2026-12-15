@@ -4,6 +4,10 @@
 #include "engine/kv_cache/kv_cache_manager.hpp"
 #include "model/cacheable_decoder_request.hpp"
 #include "model/checkpoint.hpp"
+#include "model/cpu/available_memory.hpp"
+#include "model/cpu/dense_decoder_model.hpp"
+#include "model/cpu/memory_budget.hpp"
+#include "model/cpu/memory_options.hpp"
 #include "model/decoder_model.hpp"
 #include "model/device.hpp"
 #include "model/family_config.hpp"
@@ -25,6 +29,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <iostream>
 #include <limits>
 #include <memory>
 #include <new>
@@ -203,6 +208,24 @@ ModelRunner ModelRunner::for_generation(std::unique_ptr<ExecutionBackend> embedd
     ModelRunner runner(std::move(embedding_backend), checkpoint);
     runner.decoder_ = std::move(decoder);
     return runner;
+}
+
+void ModelRunner::configure_cpu_memory(const model::cpu::MemoryOptions & options,
+                                       std::size_t                       prefix_bytes,
+                                       bool                              serving) {
+    auto * cpu = dynamic_cast<model::cpu::DenseDecoderModel *>(decoder_.get());
+    if (cpu == nullptr) {
+        if (options.utilization_ppm || options.kv_bytes) {
+            std::cerr << "CPU memory options ignored for the selected non-CPU decoder\n";
+        }
+        return;
+    }
+    auto &     decoder  = cpu->decoder();
+    const auto snapshot = model::cpu::available_memory();
+    const auto costs    = model::cpu::estimate_memory_costs(decoder.config(), prefix_bytes, serving);
+    const auto plan     = model::cpu::plan_memory(snapshot, options, costs);
+    std::cerr << plan.diagnostics << '\n';
+    decoder.configure_kv_pool(plan.max_pages);
 }
 
 const model::DecoderModel & ModelRunner::decoder() const {

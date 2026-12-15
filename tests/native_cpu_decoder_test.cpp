@@ -340,7 +340,7 @@ void test_decode_batch(Family family) {
     expect_logits(request_b->forward(next_b), standalone_b->forward(next_b));
 }
 
-constexpr std::size_t CPU_KV_PAGE_TOKENS = 16;
+constexpr std::size_t CPU_KV_PAGE_TOKENS = duckinfer::model::cpu::DenseDecoder::WORKING_KV_PAGE_TOKENS;
 
 duckinfer::model::cpu::DenseDecoder make_paging_decoder(Family family, std::size_t max_pages) {
     namespace model = duckinfer::model;
@@ -407,6 +407,31 @@ void test_paged_decode_and_retirement(Family family) {
     compare_batch({ DecodeBatchRow{ *c, 0 }, DecodeBatchRow{ *a, 1 } }, prompt_c, prompt_a);
 }
 
+void test_cpu_page_admission_and_cancellation(Family family) {
+    constexpr auto CAPACITY   = CPU_KV_PAGE_TOKENS + 4;
+    const auto     decoder    = make_paging_decoder(family, 3);
+    const auto     standalone = make_paging_decoder(family, 2);
+    bool           oversized  = false;
+    try {
+        static_cast<void>(decoder.can_start_request((3 * CPU_KV_PAGE_TOKENS) + 1));
+    } catch (const std::invalid_argument &) {
+        oversized = true;
+    }
+    expect(oversized, "CPU let a four-page request wait for a three-page pool");
+
+    auto       first  = decoder.start_request_with_capacity(CAPACITY);
+    const auto prompt = paging_prompt(CPU_KV_PAGE_TOKENS + 1, 0);
+    static_cast<void>(first->forward(std::span(prompt).first(CPU_KV_PAGE_TOKENS - 1)));
+    expect(!decoder.can_start_request(CAPACITY) && decoder.can_start_request(CPU_KV_PAGE_TOKENS),
+           "Prefill should leave one unreserved page while the first request waits to cross the boundary");
+    expect_logits_and_greedy(first->forward(std::span(prompt).last(2)), standalone.start_request()->forward(prompt));
+    first.reset();
+    expect(decoder.can_start_request(CAPACITY), "Cancellation left the waiting two-page request blocked");
+    const auto next        = decoder.start_request_with_capacity(CAPACITY);
+    const auto next_prompt = paging_prompt(CPU_KV_PAGE_TOKENS + 2, 3);
+    expect_logits_and_greedy(next->forward(next_prompt), standalone.start_request()->forward(next_prompt));
+}
+
 void test_paged_batch_capacity_rollback() {
     using duckinfer::model::DecodeBatchRow;
     const auto decoder    = make_paging_decoder(Family::Qwen2, 3);
@@ -435,7 +460,9 @@ void test_paged_batch_capacity_rollback() {
 
     // A failed batch must return any pages reserved for earlier rows.
     const auto probe = std::span(prompt_a).first(1);
-    expect_logits_and_greedy(decoder.start_request()->forward(probe), standalone.start_request()->forward(probe));
+    expect(decoder.can_start_request(probe.size()), "Failed batch retained the last free CPU page credit");
+    expect_logits_and_greedy(decoder.start_request_with_capacity(probe.size())->forward(probe),
+                             standalone.start_request()->forward(probe));
 
     const auto next_b = std::span{ &rows[1].previous_token, 1 };
     prompt_b.push_back(next_b.front());
@@ -850,6 +877,8 @@ int main(int argc, char ** argv) {
         test_decode_batch(Family::Llama);
         test_paged_decode_and_retirement(Family::Qwen2);
         test_paged_decode_and_retirement(Family::Llama);
+        test_cpu_page_admission_and_cancellation(Family::Qwen2);
+        test_cpu_page_admission_and_cancellation(Family::Llama);
         test_paged_batch_capacity_rollback();
         test_paged_prefix_snapshot(Family::Qwen2);
         test_paged_prefix_snapshot(Family::Llama);

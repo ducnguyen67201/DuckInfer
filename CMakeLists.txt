@@ -42,7 +42,9 @@ target_link_libraries(duckinfer_checkpoint PUBLIC nlohmann_json::nlohmann_json P
 target_compile_features(duckinfer_checkpoint PUBLIC cxx_std_20)
 
 add_library(duckinfer_cpu_decoder STATIC
+    src/model/cpu/available_memory.cpp
     src/model/cpu/cpu_ops.cpp
+    src/model/cpu/memory_budget.cpp
     src/model/cpu/dense_layer.cpp
     src/model/cpu/dense_decoder.cpp
     src/model/cpu/normalization.cpp
@@ -51,6 +53,9 @@ add_library(duckinfer_cpu_decoder STATIC
     src/model/qwen2/qwen2_model.cpp
 )
 target_link_libraries(duckinfer_cpu_decoder PUBLIC duckinfer_checkpoint PRIVATE Threads::Threads)
+if(WIN32)
+    target_link_libraries(duckinfer_cpu_decoder PRIVATE psapi)
+endif()
 
 if(APPLE)
     find_library(DUCKINFER_ACCELERATE_FRAMEWORK Accelerate)
@@ -275,6 +280,13 @@ if(BUILD_TESTING)
     target_link_libraries(duckinfer_kv_cache_manager_test PRIVATE duckinfer_kv_cache)
     add_test(NAME kv_cache_manager COMMAND duckinfer_kv_cache_manager_test)
     set_tests_properties(kv_cache_manager PROPERTIES LABELS unit)
+
+    foreach(test_name IN ITEMS available_memory cpu_memory_budget)
+        add_executable(duckinfer_${test_name}_test tests/${test_name}_test.cpp)
+        target_link_libraries(duckinfer_${test_name}_test PRIVATE duckinfer_cpu_decoder)
+        add_test(NAME ${test_name} COMMAND duckinfer_${test_name}_test)
+        set_tests_properties(${test_name} PROPERTIES LABELS unit)
+    endforeach()
 
     add_executable(duckinfer_paged_kv_cache_test tests/paged_kv_cache_test.cpp)
     target_link_libraries(duckinfer_paged_kv_cache_test PRIVATE duckinfer_cpu_decoder)
