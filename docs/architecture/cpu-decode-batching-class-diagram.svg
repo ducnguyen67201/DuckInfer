@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg viewBox="0 0 1038 802" role="img" lang="en" aria-labelledby="archify-diagram-title archify-diagram-description" data-animation="trace" data-preset="classic" data-quality-profile="showcase" data-class-ui="" data-reader-fit="intrinsic-height" data-reader-min-text="7.5" style="--flow-cycle: 5.324s; width: 1038px; height: 802px; min-width: 0px;" width="1038" height="802" xmlns="http://www.w3.org/2000/svg" data-theme="light"><style>
+<svg viewBox="0 0 1050 1162" role="img" lang="en" aria-labelledby="archify-diagram-title archify-diagram-description" data-animation="trace" data-preset="classic" data-quality-profile="showcase" data-class-ui="" data-reader-fit="intrinsic-height" data-reader-min-text="7.5" style="--flow-cycle: 6.074s; width: 1050px; height: 1162px; min-width: 0px;" width="1050" height="1162" xmlns="http://www.w3.org/2000/svg" data-theme="light"><style>
 /*
 JetBrains Mono variable WOFF2 subsets from Google Fonts service revision v24.
 These fixed bytes are shared by the viewer and its SVG/raster exports.
@@ -443,171 +443,284 @@ svg[data-preset="editorial"] { --flow-halo-peak: 0.07; --flow-glow-peak: 0.28; -
 }
 @keyframes archify-relay-ripple { 
   0% { r: 2px; opacity: var(--flow-peak, 0.6); }
-  14.088%, 100% { r: 20px; opacity: 0; }
+  12.349%, 100% { r: 20px; opacity: 0; }
 }
 @keyframes archify-relay-comet-0 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  2.107% { opacity: var(--flow-peak, 0.9); }
-  10.533% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
-  13.538%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+  1.917% { opacity: var(--flow-peak, 0.9); }
+  9.585% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  12.219%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
 }
 @keyframes archify-relay-wake-0 { 
   0% { stroke-dashoffset: var(--flow-len, 0px); opacity: var(--flow-peak, 0.3); animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  10.533% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
-  27.439%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+  9.585% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
+  24.403%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
 @keyframes archify-relay-comet-1 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  2.173% { opacity: var(--flow-peak, 0.9); }
-  10.864% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
-  13.87%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+  1.383% { opacity: var(--flow-peak, 0.9); }
+  6.915% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  9.55%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
 }
 @keyframes archify-relay-wake-1 { 
   0% { stroke-dashoffset: var(--flow-len, 0px); opacity: var(--flow-peak, 0.3); animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  10.864% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
-  27.77%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+  6.915% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
+  21.734%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
 @keyframes archify-relay-comet-2 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  2.254% { opacity: var(--flow-peak, 0.9); }
-  12.814% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
-  15.819%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+  1.482% { opacity: var(--flow-peak, 0.9); }
+  7.409% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  10.044%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
 }
 @keyframes archify-relay-wake-2 { 
-  0%, 3.844% { opacity: 0; }
-  12.814% { opacity: var(--flow-peak, 0.3); }
-  29.72%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+  0%, 2.223% { opacity: 0; }
+  7.409% { opacity: var(--flow-peak, 0.3); }
+  22.227%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
 @keyframes archify-relay-comet-3 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  2.254% { opacity: var(--flow-peak, 0.9); }
-  28.177% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
-  31.182%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+  1.394% { opacity: var(--flow-peak, 0.9); }
+  6.968% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  9.602%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
 }
 @keyframes archify-relay-wake-3 { 
   0% { stroke-dashoffset: var(--flow-len, 0px); opacity: var(--flow-peak, 0.3); animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  28.177% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
-  45.083%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+  6.968% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
+  21.786%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
 @keyframes archify-relay-comet-4 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  1.811% { opacity: var(--flow-peak, 0.9); }
-  9.057% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
-  12.062%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+  1.383% { opacity: var(--flow-peak, 0.9); }
+  6.915% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  9.55%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
 }
 @keyframes archify-relay-wake-4 { 
   0% { stroke-dashoffset: var(--flow-len, 0px); opacity: var(--flow-peak, 0.3); animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  9.057% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
-  25.963%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+  6.915% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
+  21.734%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
 @keyframes archify-relay-comet-5 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  2.026% { opacity: var(--flow-peak, 0.9); }
-  10.13% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
-  13.136%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+  1.976% { opacity: var(--flow-peak, 0.9); }
+  24.697% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  27.332%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
 }
 @keyframes archify-relay-wake-5 { 
   0% { stroke-dashoffset: var(--flow-len, 0px); opacity: var(--flow-peak, 0.3); animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  10.13% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
-  27.036%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+  24.697% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
+  39.515%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
 @keyframes archify-relay-comet-6 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  1.578% { opacity: var(--flow-peak, 0.9); }
-  7.889% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
-  10.895%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+  1.383% { opacity: var(--flow-peak, 0.9); }
+  6.915% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  9.55%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
 }
 @keyframes archify-relay-wake-6 { 
   0% { stroke-dashoffset: var(--flow-len, 0px); opacity: var(--flow-peak, 0.3); animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  7.889% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
-  24.795%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+  6.915% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
+  21.734%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
 @keyframes archify-relay-comet-7 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  1.578% { opacity: var(--flow-peak, 0.9); }
-  7.889% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
-  10.895%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+  1.599% { opacity: var(--flow-peak, 0.9); }
+  7.997% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  10.632%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
 }
 @keyframes archify-relay-wake-7 { 
   0% { stroke-dashoffset: var(--flow-len, 0px); opacity: var(--flow-peak, 0.3); animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  7.889% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
-  24.795%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+  7.997% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
+  22.815%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
 @keyframes archify-relay-comet-8 { 
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  1.583% { opacity: var(--flow-peak, 0.9); }
-  7.916% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
-  10.922%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+  1.388% { opacity: var(--flow-peak, 0.9); }
+  6.939% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  9.573%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
 }
 @keyframes archify-relay-wake-8 { 
   0% { stroke-dashoffset: var(--flow-len, 0px); opacity: var(--flow-peak, 0.3); animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  7.916% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
-  24.822%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+  6.939% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
+  21.757%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
 @keyframes archify-relay-comet-9 {
   0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
-  1.959% { opacity: var(--flow-peak, 0.9); }
-  9.795% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
-  12.8%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+  1.976% { opacity: var(--flow-peak, 0.9); }
+  23.402% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  26.036%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
 }
 @keyframes archify-relay-wake-9 {
-  0%, 2.938% { opacity: 0; }
-  9.795% { opacity: var(--flow-peak, 0.3); }
-  26.701%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+  0%, 7.021% { opacity: 0; }
+  23.402% { opacity: var(--flow-peak, 0.3); }
+  38.22%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+}
+@keyframes archify-relay-comet-10 {
+  0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
+  1.976% { opacity: var(--flow-peak, 0.9); }
+  17.757% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  20.391%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+}
+@keyframes archify-relay-wake-10 {
+  0%, 5.327% { opacity: 0; }
+  17.757% { opacity: var(--flow-peak, 0.3); }
+  32.575%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+}
+@keyframes archify-relay-comet-11 {
+  0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
+  1.383% { opacity: var(--flow-peak, 0.9); }
+  6.915% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  9.55%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+}
+@keyframes archify-relay-wake-11 {
+  0% { stroke-dashoffset: var(--flow-len, 0px); opacity: var(--flow-peak, 0.3); animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
+  6.915% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
+  21.734%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+}
+@keyframes archify-relay-comet-12 {
+  0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
+  1.893% { opacity: var(--flow-peak, 0.9); }
+  9.467% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  12.102%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+}
+@keyframes archify-relay-wake-12 {
+  0%, 2.84% { opacity: 0; }
+  9.467% { opacity: var(--flow-peak, 0.3); }
+  24.286%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+}
+@keyframes archify-relay-comet-13 {
+  0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
+  1.976% { opacity: var(--flow-peak, 0.9); }
+  10.643% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  13.278%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+}
+@keyframes archify-relay-wake-13 {
+  0% { stroke-dashoffset: var(--flow-len, 0px); opacity: var(--flow-peak, 0.3); animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
+  10.643% { stroke-dashoffset: 0px; opacity: var(--flow-peak, 0.3); }
+  25.462%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+}
+@keyframes archify-relay-comet-14 {
+  0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
+  1.976% { opacity: var(--flow-peak, 0.9); }
+  24.697% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  27.332%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+}
+@keyframes archify-relay-wake-14 {
+  0%, 7.409% { opacity: 0; }
+  24.697% { opacity: var(--flow-peak, 0.3); }
+  39.515%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+}
+@keyframes archify-relay-comet-15 {
+  0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
+  1.517% { opacity: var(--flow-peak, 0.9); }
+  7.586% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  10.22%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+}
+@keyframes archify-relay-wake-15 {
+  0%, 2.276% { opacity: 0; }
+  7.586% { opacity: var(--flow-peak, 0.3); }
+  22.404%, 100% { stroke-dashoffset: 0px; opacity: 0; }
+}
+@keyframes archify-relay-comet-16 {
+  0% { stroke-dashoffset: calc(var(--flow-len, 0px) + var(--flow-shift, 0px)); opacity: 0; animation-timing-function: cubic-bezier(0.45, 0.05, 0.35, 1); }
+  1.899% { opacity: var(--flow-peak, 0.9); }
+  9.497% { stroke-dashoffset: var(--flow-shift, 0px); opacity: var(--flow-peak, 0.9); }
+  12.131%, 100% { stroke-dashoffset: var(--flow-shift, 0px); opacity: 0; }
+}
+@keyframes archify-relay-wake-16 {
+  0%, 2.849% { opacity: 0; }
+  9.497% { opacity: var(--flow-peak, 0.3); }
+  24.315%, 100% { stroke-dashoffset: 0px; opacity: 0; }
 }
 @keyframes archify-relay-node-0 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
   0% { filter: var(--ambient-node-base-filter, none); }
-  2.254%, 7.889% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
-  22.541% { filter: var(--ambient-node-base-filter, none); }
+  1.976%, 6.915% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  19.758% { filter: var(--ambient-node-base-filter, none); }
 }
 @keyframes archify-relay-node-1 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
-  10.533% { filter: var(--ambient-node-base-filter, none); }
-  12.787%, 18.422% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
-  33.074% { filter: var(--ambient-node-base-filter, none); }
+  0% { filter: var(--ambient-node-base-filter, none); }
+  1.976%, 6.915% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  19.758% { filter: var(--ambient-node-base-filter, none); }
 }
 @keyframes archify-relay-node-2 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
-  10.864% { filter: var(--ambient-node-base-filter, none); }
-  13.118%, 18.754% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
-  33.406% { filter: var(--ambient-node-base-filter, none); }
+  0% { filter: var(--ambient-node-base-filter, none); }
+  1.976%, 6.915% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  19.758% { filter: var(--ambient-node-base-filter, none); }
 }
 @keyframes archify-relay-node-3 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
-  25.225% { filter: var(--ambient-node-base-filter, none); }
-  27.479%, 33.114% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
-  47.766% { filter: var(--ambient-node-base-filter, none); }
+  9.585% { filter: var(--ambient-node-base-filter, none); }
+  11.561%, 16.5% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  29.343% { filter: var(--ambient-node-base-filter, none); }
 }
 @keyframes archify-relay-node-4 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
-  20.632% { filter: var(--ambient-node-base-filter, none); }
-  22.886%, 28.522% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
-  43.173% { filter: var(--ambient-node-base-filter, none); }
+  6.915% { filter: var(--ambient-node-base-filter, none); }
+  8.891%, 13.83% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  26.673% { filter: var(--ambient-node-base-filter, none); }
 }
 @keyframes archify-relay-node-5 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
-  32.305% { filter: var(--ambient-node-base-filter, none); }
-  34.559%, 40.195% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
-  54.847% { filter: var(--ambient-node-base-filter, none); }
+  7.586% { filter: var(--ambient-node-base-filter, none); }
+  9.561%, 14.501% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  27.343% { filter: var(--ambient-node-base-filter, none); }
 }
 @keyframes archify-relay-node-6 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
-  36.16% { filter: var(--ambient-node-base-filter, none); }
-  38.414%, 44.049% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
-  58.701% { filter: var(--ambient-node-base-filter, none); }
+  16.559% { filter: var(--ambient-node-base-filter, none); }
+  18.535%, 23.474% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  36.317% { filter: var(--ambient-node-base-filter, none); }
 }
 @keyframes archify-relay-node-7 { 
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
-  37.233% { filter: var(--ambient-node-base-filter, none); }
-  39.487%, 45.123% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
-  59.775% { filter: var(--ambient-node-base-filter, none); }
+  26.318% { filter: var(--ambient-node-base-filter, none); }
+  28.294%, 33.234% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  46.076% { filter: var(--ambient-node-base-filter, none); }
 }
 @keyframes archify-relay-node-8 {
   0%, 100% { filter: var(--ambient-node-base-filter, none); }
-  47.001% { filter: var(--ambient-node-base-filter, none); }
-  49.255%, 54.891% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
-  69.542% { filter: var(--ambient-node-base-filter, none); }
+  15.477% { filter: var(--ambient-node-base-filter, none); }
+  17.453%, 22.392% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  35.235% { filter: var(--ambient-node-base-filter, none); }
+}
+@keyframes archify-relay-node-9 {
+  0%, 100% { filter: var(--ambient-node-base-filter, none); }
+  18.64% { filter: var(--ambient-node-base-filter, none); }
+  20.616%, 25.556% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  38.398% { filter: var(--ambient-node-base-filter, none); }
+}
+@keyframes archify-relay-node-10 {
+  0%, 100% { filter: var(--ambient-node-base-filter, none); }
+  26.591% { filter: var(--ambient-node-base-filter, none); }
+  28.566%, 33.506% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  46.348% { filter: var(--ambient-node-base-filter, none); }
+}
+@keyframes archify-relay-node-11 {
+  0%, 100% { filter: var(--ambient-node-base-filter, none); }
+  41.607% { filter: var(--ambient-node-base-filter, none); }
+  43.583%, 48.522% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  61.365% { filter: var(--ambient-node-base-filter, none); }
+}
+@keyframes archify-relay-node-12 {
+  0%, 100% { filter: var(--ambient-node-base-filter, none); }
+  27.202% { filter: var(--ambient-node-base-filter, none); }
+  29.178%, 34.117% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  46.96% { filter: var(--ambient-node-base-filter, none); }
+}
+@keyframes archify-relay-node-13 {
+  0%, 100% { filter: var(--ambient-node-base-filter, none); }
+  44.984% { filter: var(--ambient-node-base-filter, none); }
+  46.96%, 51.899% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  64.742% { filter: var(--ambient-node-base-filter, none); }
+}
+@keyframes archify-relay-node-14 {
+  0%, 100% { filter: var(--ambient-node-base-filter, none); }
+  53.546% { filter: var(--ambient-node-base-filter, none); }
+  55.522%, 60.461% { filter: var(--ambient-node-base-filter,) drop-shadow(0 0 10px var(--arrow-emphasis)); }
+  73.304% { filter: var(--ambient-node-base-filter, none); }
 }
 svg[data-class-ui] .cl-zebra { fill: color-mix(in srgb, var(--cl-hue) 6%, transparent); }
 svg[data-class-ui] .cl-param { fill: color-mix(in srgb, var(--text) 72%, var(--text-muted)); }
@@ -646,7 +759,7 @@ svg[data-class-ui]:has([data-legend-semantic-kind="composition"]:is(:hover, :foc
 svg[data-class-ui]:has([data-legend-semantic-kind="aggregation"]:is(:hover, :focus-within)) [data-class-relationship]:not([data-class-relationship="aggregation"]) { opacity: 0.15; }
 svg[data-class-ui] [data-node-id][data-class-kind][data-emphasis] &gt; .cl-type { stroke-width: 2.4; }
 :root, svg { --bg: #f4f5f7; --grid: #e9edf2; --canvas-dot: #e2e7ec; --text: #111827; --text-muted: #5b6474; --text-dim: #9aa3b2; --text-faint: #6b7280; --panel: #ffffff; --panel-border: #e5e7eb; --lane-fill: rgba(248, 250, 252, 0.65); --lane-stroke: #cbd5e1; --arrow: #64748b; --arrow-emphasis: #059669; --arrow-security: #b43b57; --arrow-dashed: #6d4fc2; --edge-label: #5b6474; --mask: #ffffff; --frontend-fill: rgba(34, 211, 238, 0.15); --frontend-stroke: #0891b2; --backend-fill: rgba(52, 211, 153, 0.18); --backend-stroke: #059669; --database-fill: rgba(167, 139, 250, 0.2); --database-stroke: #7c3aed; --cloud-fill: rgba(251, 191, 36, 0.18); --cloud-stroke: #d97706; --security-fill: rgba(251, 113, 133, 0.15); --security-stroke: #e11d48; --messagebus-fill: rgba(251, 146, 60, 0.15); --messagebus-stroke: #ea580c; --external-fill: rgba(148, 163, 184, 0.18); --external-stroke: #64748b; --toolbar-bg: rgba(255, 255, 255, 0.92); --toolbar-border: #cbd5e1; --toolbar-text: #334155; --toolbar-hover: #ffffff; --toolbar-menu-bg: #ffffff; --reader-accent: #077f9c; --flow-cycle: ; --flow-halo-peak: ; --flow-glow-peak: ; --flow-tail-peak: ; --flow-head-peak: ; --flow-wake-peak: ; --flow-ripple-peak: ; --flow-peak: ; --cl-hue: ; }
-</style><rect x="0" y="0" width="1038" height="802" fill="#f4f5f7"/><metadata id="archify-software-notices">NOTICE
+</style><rect x="0" y="0" width="1050" height="1162" fill="#f4f5f7"/><metadata id="archify-software-notices">NOTICE
 Archify
 Copyright (c) 2026 tt-a1i (Archify)
 Copyright (c) 2025 Cocoon AI
@@ -1012,8 +1125,8 @@ The Atlas 3D view includes the unmodified minified build of
 License. It is embedded in the analysis page and runs only when Atlas 3D is
 opened. The complete license is preserved in
 `modules/code-analysis/overlay/vendor/THREE-LICENSE.txt` in the packaged Skill.</metadata>
-        <title id="archify-diagram-title">DuckInfer #95 · Phase 1 scheduler design</title>
-        <desc id="archify-diagram-description">A class and interface diagram generated by Archify.</desc>
+        <title id="archify-diagram-title">DuckInfer #95 · Phase 2 working KV design for review</title>
+        <desc id="archify-diagram-description">The Phase 1 scheduler selects requests. Phase 2 moves live KV credits and block tables into the engine. Source links show the #100 baseline.</desc>
         <!-- Definitions -->
         <defs>
           <marker id="arrowhead" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
@@ -1034,6 +1147,9 @@ opened. The complete license is preserved in
           <!-- UML relationship markers -->
           <marker id="cl-open" markerWidth="12" markerHeight="12" refX="11" refY="6" orient="auto" markerUnits="userSpaceOnUse" class="cl-marker" stroke-width="1.5" stroke-linejoin="round">
             <path d="M 1 1 L 11 6 L 1 11" fill="none"/>
+          </marker>
+          <marker id="cl-triangle" markerWidth="16" markerHeight="16" refX="15" refY="8" orient="auto" markerUnits="userSpaceOnUse" class="cl-marker" stroke-width="1.5" stroke-linejoin="round">
+            <path d="M 1 1.5 L 15 8 L 1 14.5 Z" class="cl-marker-hollow"/>
           </marker>
           <marker id="cl-diamond-filled" markerWidth="20" markerHeight="12" refX="1" refY="6" orient="auto" markerUnits="userSpaceOnUse" class="cl-marker" stroke-width="1.5" stroke-linejoin="round">
             <path d="M 1 6 L 10 1 L 19 6 L 10 11 Z" class="cl-marker-filled"/>
@@ -1083,266 +1199,420 @@ opened. The complete license is preserved in
         <rect width="100%" height="100%" fill="url(#grid)"/>
 
         <!-- Relationships (before types for correct z-order) -->
-        <path data-edge-from="engine" data-edge-to="engine-endpoint" data-edge-label="1 endpoint" data-edge-key="0" data-edge-id="engine-owns-endpoint" data-class-relationship="composition" data-composition-points="417,122;260,122" d="M 417 122 L 260 122" class="a-default cl-relationship" data-animate="edge" style="--step: 0;" stroke-width="1.5" marker-start="url(#cl-diamond-filled)"/>
-        <path data-edge-from="engine" data-edge-to="model-runner" data-edge-label="0..1 runner" data-edge-key="1" data-edge-id="engine-owns-runner" data-class-relationship="composition" data-composition-points="617,122;641,122;641,138;722,138;722,109;746,109" d="M 617 122 L 633 122 Q 641 122 641 130 L 641 130 Q 641 138 649 138 L 714 138 Q 722 138 722 130 L 722 117 Q 722 109 730 109 L 746 109" class="a-default cl-relationship" data-animate="edge" style="--step: 1;" stroke-width="1.5" marker-start="url(#cl-diamond-filled)"/>
-        <path data-edge-from="engine-endpoint" data-edge-to="generation-manager" data-edge-label="Creates 1 per serve loop" data-edge-key="2" data-edge-id="endpoint-creates-manager" data-class-relationship="dependency" data-composition-points="160,154;160,345" d="M 160 154 L 160 345" class="a-default cl-relationship cl-dashed" data-animate="edge" style="--step: 2;" stroke-width="1.5" marker-end="url(#cl-open)"/>
-        <path data-edge-from="generation-manager" data-edge-to="model-runner" data-edge-label="Dispatches selected rows" data-edge-key="3" data-edge-id="manager-borrows-runner" data-class-relationship="association" data-composition-points="270.5,384;367,384;367,152;746,152" d="M 270.5 384 L 359 384 Q 367 384 367 376 L 367 160 Q 367 152 375 152 L 746 152" class="a-default cl-relationship" data-animate="edge" style="--step: 3;" stroke-width="1.5" marker-end="url(#cl-open)"/>
-        <path data-edge-from="generation-manager" data-edge-to="scheduler" data-edge-label="1 scheduler" data-edge-key="4" data-edge-id="manager-owns-scheduler" data-emphasis="" data-class-relationship="composition" data-composition-points="270.5,410;405.5,410" d="M 270.5 410 L 405.5 410" class="a-default cl-relationship" data-animate="edge" style="--step: 4;" stroke-width="1.5" marker-start="url(#cl-diamond-filled)"/>
-        <path data-edge-from="generation-manager" data-edge-to="active-generation" data-edge-label="0..5 active records" data-edge-key="5" data-edge-id="manager-owns-records" data-class-relationship="composition" data-composition-points="160,449;160,600" d="M 160 449 L 160 600" class="a-default cl-relationship" data-animate="edge" style="--step: 5;" stroke-width="1.5" marker-start="url(#cl-diamond-filled)"/>
-        <path data-edge-from="active-generation" data-edge-to="generation" data-edge-label="0..1" data-edge-key="6" data-edge-id="record-owns-generation" data-class-relationship="composition" data-composition-points="288,667;380,667" d="M 288 667 L 380 667" class="a-default cl-relationship" data-animate="edge" style="--step: 6;" stroke-width="1.5" marker-start="url(#cl-diamond-filled)"/>
-        <path data-edge-from="model-runner" data-edge-to="decoder-model" data-edge-label="1 loaded backend" data-edge-key="7" data-edge-id="runner-owns-model" data-class-relationship="composition" data-composition-points="880,204;880,310" d="M 880 204 L 880 310" class="a-default cl-relationship" data-animate="edge" style="--step: 7;" stroke-width="1.5" marker-start="url(#cl-diamond-filled)"/>
-        <path data-edge-from="generation" data-edge-to="decoder-request" data-edge-label="1 private request" data-edge-key="8" data-edge-id="generation-owns-request" data-class-relationship="composition" data-composition-points="654,667;772,667" d="M 654 667 L 772 667" class="a-default cl-relationship" data-animate="edge" style="--step: 8;" stroke-width="1.5" marker-start="url(#cl-diamond-filled)"/>
-        <path data-edge-from="decoder-model" data-edge-to="decoder-request" data-edge-label="Creates on prefill" data-edge-key="9" data-edge-id="model-creates-request" data-class-relationship="dependency" data-composition-points="880,484;880,630" d="M 880 484 L 880 630" class="a-default cl-relationship cl-dashed" data-animate="edge" style="--step: 9;" stroke-width="1.5" marker-end="url(#cl-open)"/>
+        <path data-edge-from="engine" data-edge-to="engine-endpoint" data-edge-label="1 endpoint" data-edge-key="0" data-edge-id="engine-owns-endpoint" data-class-relationship="composition" data-composition-points="429,92;266,92" d="M 429 92 L 266 92" class="a-default cl-relationship" data-animate="edge" style="--step: 0;" stroke-width="1.5" marker-start="url(#cl-diamond-filled)"/>
+        <path data-edge-from="engine" data-edge-to="model-runner" data-edge-label="0..1 runner" data-edge-key="1" data-edge-id="engine-owns-runner" data-class-relationship="composition" data-composition-points="529,109;529,220" d="M 529 109 L 529 220" class="a-default cl-relationship" data-animate="edge" style="--step: 1;" stroke-width="1.5" marker-start="url(#cl-diamond-filled)"/>
+        <path data-edge-from="engine-endpoint" data-edge-to="generation-manager" data-edge-label="Creates 1 per serve loop" data-edge-key="2" data-edge-id="endpoint-creates-manager" data-class-relationship="dependency" data-composition-points="166,124;166,250" d="M 166 124 L 166 250" class="a-default cl-relationship cl-dashed" data-animate="edge" style="--step: 2;" stroke-width="1.5" marker-end="url(#cl-open)"/>
+        <path data-edge-from="generation-manager" data-edge-to="model-runner" data-edge-label="Dispatches" data-edge-key="3" data-edge-id="manager-borrows-runner" data-class-relationship="association" data-composition-points="276.5,302;395,302" d="M 276.5 302 L 395 302" class="a-default cl-relationship" data-animate="edge" style="--step: 3;" stroke-width="1.5" marker-end="url(#cl-open)"/>
+        <path data-edge-from="generation-manager" data-edge-to="scheduler" data-edge-label="Phase 1 scheduler" data-edge-key="4" data-edge-id="manager-owns-scheduler" data-class-relationship="composition" data-composition-points="166,354;166,460" d="M 166 354 L 166 460" class="a-default cl-relationship" data-animate="edge" style="--step: 4;" stroke-width="1.5" marker-start="url(#cl-diamond-filled)"/>
+        <path data-edge-from="generation-manager" data-edge-to="active-generation" data-edge-label="0..5 active records" data-edge-key="5" data-edge-id="manager-owns-records" data-class-relationship="composition" data-composition-points="55.5,302;14,302;14,847;38,847" d="M 55.5 302 L 22 302 Q 14 302 14 310 L 14 839 Q 14 847 22 847 L 38 847" class="a-default cl-relationship" data-animate="edge" style="--step: 5;" stroke-width="1.5" marker-start="url(#cl-diamond-filled)"/>
+        <path data-edge-from="active-generation" data-edge-to="generation" data-edge-label="0..1" data-edge-key="6" data-edge-id="record-owns-generation" data-class-relationship="composition" data-composition-points="294,847;392,847" d="M 294 847 L 392 847" class="a-default cl-relationship" data-animate="edge" style="--step: 6;" stroke-width="1.5" marker-start="url(#cl-diamond-filled)"/>
+        <path data-edge-from="model-runner" data-edge-to="decoder-model" data-edge-label="1 loaded backend" data-edge-key="7" data-edge-id="runner-owns-model" data-class-relationship="composition" data-composition-points="529,384;529,520" d="M 529 384 L 529 520" class="a-default cl-relationship" data-animate="edge" style="--step: 7;" stroke-width="1.5" marker-start="url(#cl-diamond-filled)"/>
+        <path data-edge-from="generation" data-edge-to="decoder-request" data-edge-label="1 private request" data-edge-key="8" data-edge-id="generation-owns-request" data-class-relationship="composition" data-composition-points="666,860;784,860" d="M 666 860 L 784 860" class="a-default cl-relationship" data-animate="edge" style="--step: 8;" stroke-width="1.5" marker-start="url(#cl-diamond-filled)"/>
+        <path data-edge-from="decoder-model" data-edge-to="decoder-request" data-edge-label="Binds on prefill" data-edge-key="9" data-edge-id="model-creates-request" data-class-relationship="dependency" data-composition-points="637,577;710.5,577;710.5,834;784,834" d="M 637 577 L 702.5 577 Q 710.5 577 710.5 585 L 710.5 826 Q 710.5 834 718.5 834 L 784 834" class="a-default cl-relationship cl-dashed" data-animate="edge" style="--step: 9;" stroke-width="1.5" marker-end="url(#cl-open)"/>
+        <path data-edge-from="model-runner" data-edge-to="prefix-cache" data-edge-label="Copies pinned prefix to private KV" data-edge-key="10" data-edge-id="runner-reads-prefix" data-class-relationship="dependency" data-composition-points="663,289;718.5,289;718.5,92;774,92" d="M 663 289 L 710.5 289 Q 718.5 289 718.5 281 L 718.5 100 Q 718.5 92 726.5 92 L 774 92" class="a-default cl-relationship cl-dashed" data-animate="edge" style="--step: 10;" stroke-width="1.5" marker-end="url(#cl-open)"/>
+        <path data-edge-from="model-runner" data-edge-to="block-manager" data-edge-label="1 manager" data-edge-key="11" data-edge-id="runner-owns-blocks" data-emphasis="" data-class-relationship="composition" data-composition-points="663,315;758,315" d="M 663 315 L 758 315" class="a-default cl-relationship" data-animate="edge" style="--step: 11;" stroke-width="1.5" marker-start="url(#cl-diamond-filled)"/>
+        <path data-edge-from="block-manager" data-edge-to="block-lease" data-edge-label="Ready grants page credits" data-edge-key="12" data-edge-id="manager-issues-lease" data-emphasis="" data-class-relationship="dependency" data-composition-points="892,364;892,525" d="M 892 364 L 892 525" class="a-default cl-relationship cl-dashed" data-animate="edge" style="--step: 12;" stroke-width="1.5" marker-end="url(#cl-open)"/>
+        <path data-edge-from="decoder-request" data-edge-to="block-lease" data-edge-label="Ordered table per request" data-edge-key="13" data-edge-id="request-holds-lease" data-class-relationship="association" data-composition-points="892,810;892,629" d="M 892 810 L 892 629" class="a-default cl-relationship" data-animate="edge" style="--step: 12;" stroke-width="1.5" marker-end="url(#cl-open)"/>
+        <path data-edge-from="block-lease" data-edge-to="page-store" data-edge-label="Binds (id, generation, epoch) on demand" data-edge-key="14" data-edge-id="lease-binds-pages" data-class-relationship="dependency" data-composition-points="1013.5,577;1037.5,577;1037.5,981;529,981;529,1005" d="M 1013.5 577 L 1029.5 577 Q 1037.5 577 1037.5 585 L 1037.5 973 Q 1037.5 981 1029.5 981 L 537 981 Q 529 981 529 989 L 529 1005" class="a-default cl-relationship cl-dashed" data-animate="edge" style="--step: 12;" stroke-width="1.5" marker-end="url(#cl-open)"/>
+        <path data-edge-from="cpu-pages" data-edge-to="page-store" data-edge-label="RAM pages" data-edge-key="15" data-edge-id="cpu-implements-store" data-class-relationship="realization" data-composition-points="300,1052;429,1052" d="M 300 1052 L 429 1052" class="a-default cl-relationship cl-dashed" data-animate="edge" style="--step: 12;" stroke-width="1.5" marker-end="url(#cl-triangle)"/>
+        <path data-edge-from="cuda-pages" data-edge-to="page-store" data-edge-label="VRAM slabs" data-edge-key="16" data-edge-id="cuda-implements-store" data-class-relationship="realization" data-composition-points="790.5,1052;629,1052" d="M 790.5 1052 L 629 1052" class="a-default cl-relationship cl-dashed" data-animate="edge" style="--step: 12;" stroke-width="1.5" marker-end="url(#cl-triangle)"/>
 
         <!-- Types -->
         <g id="node-engine-endpoint" data-node-id="engine-endpoint" data-node-label="EngineEndpoint" tabindex="0" role="button" aria-label="Focus EngineEndpoint, Engine-side ZeroMQ endpoint, Class" aria-pressed="false" data-node-kind="class" data-node-sublabel="Engine-side ZeroMQ endpoint" data-node-context="Class" data-class-kind="class" class="cl-hue-backend">
           <title>EngineEndpoint · Engine-side ZeroMQ endpoint · Class</title>
-          <rect x="60" y="90" width="200" height="64" rx="8" class="c-mask"/>
-          <rect x="60" y="90" width="200" height="64" rx="8" class="c-backend cl-type" data-animate="node" style="--step: 0; --flow-node-name: archify-relay-node-1;" stroke-width="1.2"/>
-          <path class="cl-header c-backend" stroke="none" d="M 68 90 H 252 A 8 8 0 0 1 260 98 V 124 H 60 V 98 A 8 8 0 0 1 68 90 Z"/>
-          <path class="cl-cap" d="M 72 91.4 H 248" stroke-width="2.6" stroke-linecap="round" fill="none"/>
+          <rect x="66" y="60" width="200" height="64" rx="8" class="c-mask"/>
+          <rect x="66" y="60" width="200" height="64" rx="8" class="c-backend cl-type" data-animate="node" style="--step: 0; --flow-node-name: archify-relay-node-3;" stroke-width="1.2"/>
+          <path class="cl-header c-backend" stroke="none" d="M 74 60 H 258 A 8 8 0 0 1 266 68 V 94 H 66 V 68 A 8 8 0 0 1 74 60 Z"/>
+          <path class="cl-cap" d="M 78 61.4 H 254" stroke-width="2.6" stroke-linecap="round" fill="none"/>
           <g aria-hidden="true" class="cl-badge">
-            <rect x="72" y="99" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
-            <text x="80" y="110.5" class="t-backend cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">C</text>
+            <rect x="78" y="69" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
+            <text x="86" y="80.5" class="t-backend cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">C</text>
           </g>
           
-          <text data-node-label="" x="160" y="112" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">EngineEndpoint</text>
+          <text data-node-label="" x="166" y="82" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">EngineEndpoint</text>
           <g data-class-compartment="methods">
-            <line x1="60" y1="124" x2="260" y2="124" class="cl-rule" stroke-width="1"/>
-            <rect x="72" y="133.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="79" y="144" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="methods" x="92" y="144" class="t-primary cl-member" font-size="11">serve<tspan class="t-muted cl-punct">(</tspan><tspan class="t-muted cl-punct">)</tspan></text>
+            <line x1="66" y1="94" x2="266" y2="94" class="cl-rule" stroke-width="1"/>
+            <rect x="78" y="103.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="85" y="114" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="methods" x="98" y="114" class="t-primary cl-member" font-size="11">serve<tspan class="t-muted cl-punct">(</tspan><tspan class="t-muted cl-punct">)</tspan></text>
           </g>
         </g>
 
         <g id="node-engine" data-node-id="engine" data-node-label="Engine" tabindex="0" role="button" aria-label="Focus Engine, One engine instance per child PID, Class" aria-pressed="false" data-node-kind="class" data-node-sublabel="One engine instance per child PID" data-node-context="Class" data-class-kind="class" class="cl-hue-backend">
           <title>Engine · One engine instance per child PID · Class</title>
-          <rect x="417" y="105" width="200" height="34" rx="8" class="c-mask"/>
-          <rect x="417" y="105" width="200" height="34" rx="8" class="c-backend cl-type" data-animate="node" style="--step: 1; --flow-node-name: archify-relay-node-0;" stroke-width="1.2"/>
-          <path class="cl-header c-backend" stroke="none" d="M 425 105 H 609 A 8 8 0 0 1 617 113 V 139 H 417 V 113 A 8 8 0 0 1 425 105 Z"/>
-          <path class="cl-cap" d="M 429 106.4 H 605" stroke-width="2.6" stroke-linecap="round" fill="none"/>
+          <rect x="429" y="75" width="200" height="34" rx="8" class="c-mask"/>
+          <rect x="429" y="75" width="200" height="34" rx="8" class="c-backend cl-type" data-animate="node" style="--step: 1; --flow-node-name: archify-relay-node-0;" stroke-width="1.2"/>
+          <path class="cl-header c-backend" stroke="none" d="M 437 75 H 621 A 8 8 0 0 1 629 83 V 109 H 429 V 83 A 8 8 0 0 1 437 75 Z"/>
+          <path class="cl-cap" d="M 441 76.4 H 617" stroke-width="2.6" stroke-linecap="round" fill="none"/>
           <g aria-hidden="true" class="cl-badge">
-            <rect x="429" y="114" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
-            <text x="437" y="125.5" class="t-backend cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">C</text>
+            <rect x="441" y="84" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
+            <text x="449" y="95.5" class="t-backend cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">C</text>
           </g>
           
-          <text data-node-label="" x="517" y="127" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">Engine</text>
+          <text data-node-label="" x="529" y="97" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">Engine</text>
 
         </g>
 
         <g id="node-model-runner" data-node-id="model-runner" data-node-label="ModelRunner" tabindex="0" role="button" aria-label="Focus ModelRunner, Prefill and decode execution, Class" aria-pressed="false" data-node-kind="class" data-node-sublabel="Prefill and decode execution" data-node-context="Class" data-class-kind="class" class="cl-hue-backend">
           <title>ModelRunner · Prefill and decode execution · Class</title>
-          <rect x="746" y="40" width="268" height="164" rx="8" class="c-mask"/>
-          <rect x="746" y="40" width="268" height="164" rx="8" class="c-backend cl-type" data-animate="node" style="--step: 1; --flow-node-name: archify-relay-node-2;" stroke-width="1.2"/>
-          <path class="cl-header c-backend" stroke="none" d="M 754 40 H 1006 A 8 8 0 0 1 1014 48 V 74 H 746 V 48 A 8 8 0 0 1 754 40 Z"/>
-          <path class="cl-cap" d="M 758 41.4 H 1002" stroke-width="2.6" stroke-linecap="round" fill="none"/>
+          <rect x="395" y="220" width="268" height="164" rx="8" class="c-mask"/>
+          <rect x="395" y="220" width="268" height="164" rx="8" class="c-backend cl-type" data-animate="node" style="--step: 1; --flow-node-name: archify-relay-node-4;" stroke-width="1.2"/>
+          <path class="cl-header c-backend" stroke="none" d="M 403 220 H 655 A 8 8 0 0 1 663 228 V 254 H 395 V 228 A 8 8 0 0 1 403 220 Z"/>
+          <path class="cl-cap" d="M 407 221.4 H 651" stroke-width="2.6" stroke-linecap="round" fill="none"/>
           <g aria-hidden="true" class="cl-badge">
-            <rect x="758" y="49" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
-            <text x="766" y="60.5" class="t-backend cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">C</text>
+            <rect x="407" y="229" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
+            <text x="415" y="240.5" class="t-backend cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">C</text>
           </g>
           
-          <text data-node-label="" x="880" y="62" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">ModelRunner</text>
+          <text data-node-label="" x="529" y="242" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">ModelRunner</text>
           <g data-class-compartment="methods">
-            <line x1="746" y1="74" x2="1014" y2="74" class="cl-rule" stroke-width="1"/>
-            <rect x="758" y="83.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="765" y="94" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="methods" x="778" y="94" class="t-primary cl-member" font-size="11">start_generation<tspan class="t-muted cl-punct">(</tspan></text>
-            <text data-class-member="methods" data-class-continuation="" x="791.1999999999999" y="114" class="t-primary cl-member" font-size="11"><tspan class="t-muted cl-type-ref">prompt, …</tspan></text>
-            <text data-class-member="methods" data-class-continuation="" x="778" y="134" class="t-primary cl-member" font-size="11"><tspan class="t-muted cl-punct">)</tspan><tspan class="t-muted cl-punct">:</tspan> <tspan class="t-muted cl-type-ref">Generation</tspan></text>
-            <rect x="750" y="140" width="260" height="58" rx="4" class="cl-zebra"/><rect x="758" y="143.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="765" y="154" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="methods" x="778" y="154" class="t-primary cl-member" font-size="11">advance_decode_batch<tspan class="t-muted cl-punct">(</tspan></text>
-            <text data-class-member="methods" data-class-continuation="" x="791.1999999999999" y="174" class="t-primary cl-member" font-size="11"><tspan class="t-muted cl-type-ref">rows</tspan></text>
-            <text data-class-member="methods" data-class-continuation="" x="778" y="194" class="t-primary cl-member" font-size="11"><tspan class="t-muted cl-punct">)</tspan><tspan class="t-muted cl-punct">:</tspan> <tspan class="t-muted cl-type-ref">DecodeBatchResult[]</tspan></text>
+            <line x1="395" y1="254" x2="663" y2="254" class="cl-rule" stroke-width="1"/>
+            <rect x="407" y="263.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="414" y="274" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="methods" x="427" y="274" class="t-primary cl-member" font-size="11">try_start_generation<tspan class="t-muted cl-punct">(</tspan></text>
+            <text data-class-member="methods" data-class-continuation="" x="440.2" y="294" class="t-primary cl-member" font-size="11"><tspan class="t-muted cl-type-ref">prompt, …</tspan></text>
+            <text data-class-member="methods" data-class-continuation="" x="427" y="314" class="t-primary cl-member" font-size="11"><tspan class="t-muted cl-punct">)</tspan><tspan class="t-muted cl-punct">:</tspan> <tspan class="t-muted cl-type-ref">optional&lt;Generation&gt;</tspan></text>
+            <rect x="399" y="320" width="260" height="58" rx="4" class="cl-zebra"/><rect x="407" y="323.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="414" y="334" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="methods" x="427" y="334" class="t-primary cl-member" font-size="11">advance_decode_batch<tspan class="t-muted cl-punct">(</tspan></text>
+            <text data-class-member="methods" data-class-continuation="" x="440.2" y="354" class="t-primary cl-member" font-size="11"><tspan class="t-muted cl-type-ref">rows</tspan></text>
+            <text data-class-member="methods" data-class-continuation="" x="427" y="374" class="t-primary cl-member" font-size="11"><tspan class="t-muted cl-punct">)</tspan><tspan class="t-muted cl-punct">:</tspan> <tspan class="t-muted cl-type-ref">DecodeBatchResult[]</tspan></text>
           </g>
         </g>
 
         <g id="node-generation-manager" data-node-id="generation-manager" data-node-label="GenerationManager" tabindex="0" role="button" aria-label="Focus GenerationManager, Owns chat records and event order, Class" aria-pressed="false" data-node-kind="class" data-node-sublabel="Owns chat records and event order" data-node-context="Class" data-class-kind="class" class="cl-hue-backend">
           <title>GenerationManager · Owns chat records and event order · Class</title>
-          <rect x="49.5" y="345" width="221" height="104" rx="8" class="c-mask"/>
-          <rect x="49.5" y="345" width="221" height="104" rx="8" class="c-backend cl-type" data-animate="node" style="--step: 2; --flow-node-name: archify-relay-node-3;" stroke-width="1.2"/>
-          <path class="cl-header c-backend" stroke="none" d="M 57.5 345 H 262.5 A 8 8 0 0 1 270.5 353 V 379 H 49.5 V 353 A 8 8 0 0 1 57.5 345 Z"/>
-          <path class="cl-cap" d="M 61.5 346.4 H 258.5" stroke-width="2.6" stroke-linecap="round" fill="none"/>
+          <rect x="55.5" y="250" width="221" height="104" rx="8" class="c-mask"/>
+          <rect x="55.5" y="250" width="221" height="104" rx="8" class="c-backend cl-type" data-animate="node" style="--step: 2; --flow-node-name: archify-relay-node-9;" stroke-width="1.2"/>
+          <path class="cl-header c-backend" stroke="none" d="M 63.5 250 H 268.5 A 8 8 0 0 1 276.5 258 V 284 H 55.5 V 258 A 8 8 0 0 1 63.5 250 Z"/>
+          <path class="cl-cap" d="M 67.5 251.4 H 264.5" stroke-width="2.6" stroke-linecap="round" fill="none"/>
           <g aria-hidden="true" class="cl-badge">
-            <rect x="61.5" y="354" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
-            <text x="69.5" y="365.5" class="t-backend cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">C</text>
+            <rect x="67.5" y="259" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
+            <text x="75.5" y="270.5" class="t-backend cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">C</text>
           </g>
 
-          <text data-node-label="" x="160" y="367" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">GenerationManager</text>
+          <text data-node-label="" x="166" y="272" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">GenerationManager</text>
           <g data-class-compartment="methods">
-            <line x1="49.5" y1="379" x2="270.5" y2="379" class="cl-rule" stroke-width="1"/>
-            <rect x="61.5" y="388.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="68.5" y="399" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="methods" x="81.5" y="399" class="t-primary cl-member" font-size="11">admit<tspan class="t-muted cl-punct">(</tspan><tspan class="cl-param">route</tspan><tspan class="t-muted cl-punct">,</tspan> <tspan class="cl-param">request</tspan><tspan class="t-muted cl-punct">)</tspan></text>
-            <rect x="53.5" y="405" width="213" height="18" rx="4" class="cl-zebra"/><rect x="61.5" y="408.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="68.5" y="419" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="methods" x="81.5" y="419" class="t-primary cl-member" font-size="11">cancel<tspan class="t-muted cl-punct">(</tspan><tspan class="cl-param">route</tspan><tspan class="t-muted cl-punct">,</tspan> <tspan class="cl-param">request_id</tspan><tspan class="t-muted cl-punct">)</tspan></text>
-            <rect x="61.5" y="428.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="68.5" y="439" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="methods" x="81.5" y="439" class="t-primary cl-member" font-size="11">advance<tspan class="t-muted cl-punct">(</tspan><tspan class="t-muted cl-punct">)</tspan></text>
+            <line x1="55.5" y1="284" x2="276.5" y2="284" class="cl-rule" stroke-width="1"/>
+            <rect x="67.5" y="293.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="74.5" y="304" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="methods" x="87.5" y="304" class="t-primary cl-member" font-size="11">admit<tspan class="t-muted cl-punct">(</tspan><tspan class="cl-param">route</tspan><tspan class="t-muted cl-punct">,</tspan> <tspan class="cl-param">request</tspan><tspan class="t-muted cl-punct">)</tspan></text>
+            <rect x="59.5" y="310" width="213" height="18" rx="4" class="cl-zebra"/><rect x="67.5" y="313.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="74.5" y="324" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="methods" x="87.5" y="324" class="t-primary cl-member" font-size="11">cancel<tspan class="t-muted cl-punct">(</tspan><tspan class="cl-param">route</tspan><tspan class="t-muted cl-punct">,</tspan> <tspan class="cl-param">request_id</tspan><tspan class="t-muted cl-punct">)</tspan></text>
+            <rect x="67.5" y="333.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="74.5" y="344" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="methods" x="87.5" y="344" class="t-primary cl-member" font-size="11">advance<tspan class="t-muted cl-punct">(</tspan><tspan class="t-muted cl-punct">)</tspan></text>
           </g>
         </g>
 
-        <g id="node-scheduler" data-node-id="scheduler" data-node-label="Scheduler" tabindex="0" role="button" aria-label="Focus Scheduler, Tracks slot state and selects work, Class" aria-pressed="false" data-node-kind="class" data-node-sublabel="Tracks slot state and selects work" data-node-context="Class" data-emphasis="" data-class-kind="class" class="cl-hue-backend">
-          <title>Scheduler · Tracks slot state and selects work · Class</title>
-          <rect x="405.5" y="280" width="223" height="234" rx="8" class="c-mask"/>
-          <rect x="405.5" y="280" width="223" height="234" rx="8" class="c-backend cl-type" data-animate="node" style="--step: 4; --flow-node-name: archify-relay-node-6;" stroke-width="1.2"/>
-          <path class="cl-header c-backend" stroke="none" d="M 413.5 280 H 620.5 A 8 8 0 0 1 628.5 288 V 314 H 405.5 V 288 A 8 8 0 0 1 413.5 280 Z"/>
-          <path class="cl-cap" d="M 417.5 281.4 H 616.5" stroke-width="2.6" stroke-linecap="round" fill="none"/>
+        <g id="node-scheduler" data-node-id="scheduler" data-node-label="Scheduler" tabindex="0" role="button" aria-label="Focus Scheduler, Phase 1 · Selects waiting or running slots, Class" aria-pressed="false" data-node-kind="class" data-node-sublabel="Phase 1 · Selects waiting or running slots" data-node-context="Class" data-class-kind="class" class="cl-hue-backend">
+          <title>Scheduler · Phase 1 · Selects waiting or running slots · Class</title>
+          <rect x="54.5" y="460" width="223" height="234" rx="8" class="c-mask"/>
+          <rect x="54.5" y="460" width="223" height="234" rx="8" class="c-backend cl-type" data-animate="node" style="--step: 4; --flow-node-name: archify-relay-node-12;" stroke-width="1.2"/>
+          <path class="cl-header c-backend" stroke="none" d="M 62.5 460 H 269.5 A 8 8 0 0 1 277.5 468 V 494 H 54.5 V 468 A 8 8 0 0 1 62.5 460 Z"/>
+          <path class="cl-cap" d="M 66.5 461.4 H 265.5" stroke-width="2.6" stroke-linecap="round" fill="none"/>
           <g aria-hidden="true" class="cl-badge">
-            <rect x="417.5" y="289" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
-            <text x="425.5" y="300.5" class="t-backend cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">C</text>
+            <rect x="66.5" y="469" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
+            <text x="74.5" y="480.5" class="t-backend cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">C</text>
           </g>
           
-          <text data-node-label="" x="517" y="302" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">Scheduler</text>
+          <text data-node-label="" x="166" y="482" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">Scheduler</text>
           <g data-class-compartment="attributes">
-            <line x1="405.5" y1="314" x2="628.5" y2="314" class="cl-rule" stroke-width="1"/>
-            <rect x="417.5" y="323.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-private"/><text x="424.5" y="334" class="t-muted cl-vis cl-vis-private" font-size="11" text-anchor="middle">-</text><text data-class-member="attributes" x="437.5" y="334" class="t-primary cl-member" font-size="11">slots_</text><text x="616.5" y="334" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">SlotInfo[]</text>
-            <rect x="409.5" y="340" width="215" height="18" rx="4" class="cl-zebra"/><rect x="417.5" y="343.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-private"/><text x="424.5" y="354" class="t-muted cl-vis cl-vis-private" font-size="11" text-anchor="middle">-</text><text data-class-member="attributes" x="437.5" y="354" class="t-primary cl-member" font-size="11">waiting_</text><text x="616.5" y="354" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">Slot[]</text>
-            <rect x="417.5" y="363.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-private"/><text x="424.5" y="374" class="t-muted cl-vis cl-vis-private" font-size="11" text-anchor="middle">-</text><text data-class-member="attributes" x="437.5" y="374" class="t-primary cl-member" font-size="11">running_</text><text x="616.5" y="374" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">Slot[]</text>
+            <line x1="54.5" y1="494" x2="277.5" y2="494" class="cl-rule" stroke-width="1"/>
+            <rect x="66.5" y="503.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-private"/><text x="73.5" y="514" class="t-muted cl-vis cl-vis-private" font-size="11" text-anchor="middle">-</text><text data-class-member="attributes" x="86.5" y="514" class="t-primary cl-member" font-size="11">slots_</text><text x="265.5" y="514" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">SlotInfo[]</text>
+            <rect x="58.5" y="520" width="215" height="18" rx="4" class="cl-zebra"/><rect x="66.5" y="523.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-private"/><text x="73.5" y="534" class="t-muted cl-vis cl-vis-private" font-size="11" text-anchor="middle">-</text><text data-class-member="attributes" x="86.5" y="534" class="t-primary cl-member" font-size="11">waiting_</text><text x="265.5" y="534" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">Slot[]</text>
+            <rect x="66.5" y="543.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-private"/><text x="73.5" y="554" class="t-muted cl-vis cl-vis-private" font-size="11" text-anchor="middle">-</text><text data-class-member="attributes" x="86.5" y="554" class="t-primary cl-member" font-size="11">running_</text><text x="265.5" y="554" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">Slot[]</text>
           </g>
           <g data-class-compartment="methods">
-            <line x1="405.5" y1="384" x2="628.5" y2="384" class="cl-rule" stroke-width="1"/>
-            <rect x="409.5" y="390" width="215" height="18" rx="4" class="cl-zebra"/><rect x="417.5" y="393.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="424.5" y="404" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="methods" x="437.5" y="404" class="t-primary cl-member" font-size="11">submit<tspan class="t-muted cl-punct">(</tspan><tspan class="t-muted cl-punct">)</tspan></text><text x="616.5" y="404" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">optional&lt;Slot&gt;</text>
-            <rect x="417.5" y="413.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="424.5" y="424" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="methods" x="437.5" y="424" class="t-primary cl-member" font-size="11">state<tspan class="t-muted cl-punct">(</tspan><tspan class="cl-param">slot</tspan><tspan class="t-muted cl-punct">)</tspan></text><text x="616.5" y="424" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">RequestState</text>
-            <rect x="409.5" y="430" width="215" height="18" rx="4" class="cl-zebra"/><rect x="417.5" y="433.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="424.5" y="444" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="methods" x="437.5" y="444" class="t-primary cl-member" font-size="11">next<tspan class="t-muted cl-punct">(</tspan><tspan class="t-muted cl-punct">)</tspan></text><text x="616.5" y="444" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">Turn</text>
-            <rect x="417.5" y="453.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="424.5" y="464" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="methods" x="437.5" y="464" class="t-primary cl-member" font-size="11">blocked<tspan class="t-muted cl-punct">(</tspan><tspan class="t-muted cl-punct">)</tspan></text><text x="616.5" y="464" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">Turn</text>
-            <rect x="409.5" y="470" width="215" height="18" rx="4" class="cl-zebra"/><rect x="417.5" y="473.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="424.5" y="484" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="methods" x="437.5" y="484" class="t-primary cl-member" font-size="11">keep_running<tspan class="t-muted cl-punct">(</tspan><tspan class="cl-param">slot</tspan><tspan class="t-muted cl-punct">)</tspan></text>
-            <rect x="417.5" y="493.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="424.5" y="504" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="methods" x="437.5" y="504" class="t-primary cl-member" font-size="11">retire<tspan class="t-muted cl-punct">(</tspan><tspan class="cl-param">slot</tspan><tspan class="t-muted cl-punct">,</tspan> <tspan class="cl-param">outcome</tspan><tspan class="t-muted cl-punct">)</tspan></text><text x="616.5" y="504" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">bool</text>
+            <line x1="54.5" y1="564" x2="277.5" y2="564" class="cl-rule" stroke-width="1"/>
+            <rect x="58.5" y="570" width="215" height="18" rx="4" class="cl-zebra"/><rect x="66.5" y="573.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="73.5" y="584" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="methods" x="86.5" y="584" class="t-primary cl-member" font-size="11">submit<tspan class="t-muted cl-punct">(</tspan><tspan class="t-muted cl-punct">)</tspan></text><text x="265.5" y="584" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">optional&lt;Slot&gt;</text>
+            <rect x="66.5" y="593.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="73.5" y="604" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="methods" x="86.5" y="604" class="t-primary cl-member" font-size="11">state<tspan class="t-muted cl-punct">(</tspan><tspan class="cl-param">slot</tspan><tspan class="t-muted cl-punct">)</tspan></text><text x="265.5" y="604" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">RequestState</text>
+            <rect x="58.5" y="610" width="215" height="18" rx="4" class="cl-zebra"/><rect x="66.5" y="613.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="73.5" y="624" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="methods" x="86.5" y="624" class="t-primary cl-member" font-size="11">next<tspan class="t-muted cl-punct">(</tspan><tspan class="t-muted cl-punct">)</tspan></text><text x="265.5" y="624" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">Turn</text>
+            <rect x="66.5" y="633.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="73.5" y="644" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="methods" x="86.5" y="644" class="t-primary cl-member" font-size="11">blocked<tspan class="t-muted cl-punct">(</tspan><tspan class="t-muted cl-punct">)</tspan></text><text x="265.5" y="644" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">Turn</text>
+            <rect x="58.5" y="650" width="215" height="18" rx="4" class="cl-zebra"/><rect x="66.5" y="653.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="73.5" y="664" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="methods" x="86.5" y="664" class="t-primary cl-member" font-size="11">keep_running<tspan class="t-muted cl-punct">(</tspan><tspan class="cl-param">slot</tspan><tspan class="t-muted cl-punct">)</tspan></text>
+            <rect x="66.5" y="673.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="73.5" y="684" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="methods" x="86.5" y="684" class="t-primary cl-member" font-size="11">retire<tspan class="t-muted cl-punct">(</tspan><tspan class="cl-param">slot</tspan><tspan class="t-muted cl-punct">,</tspan> <tspan class="cl-param">outcome</tspan><tspan class="t-muted cl-punct">)</tspan></text><text x="265.5" y="684" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">bool</text>
           </g>
         </g>
 
         <g id="node-decoder-model" data-node-id="decoder-model" data-node-label="DecoderModel" tabindex="0" role="button" aria-label="Focus DecoderModel, Loaded backend · optional CPU batch, Interface" aria-pressed="false" data-node-kind="interface" data-node-sublabel="Loaded backend · optional CPU batch" data-node-context="Interface" data-class-kind="interface" class="cl-hue-frontend">
           <title>DecoderModel · Loaded backend · optional CPU batch · Interface</title>
-          <rect x="746" y="310" width="268" height="174" rx="8" class="c-mask"/>
-          <rect x="746" y="310" width="268" height="174" rx="8" class="c-frontend cl-type" data-animate="node" style="--step: 7; --flow-node-name: archify-relay-node-4;" stroke-width="1.2"/>
-          <path class="cl-header c-frontend" stroke="none" d="M 754 310 H 1006 A 8 8 0 0 1 1014 318 V 354 H 746 V 318 A 8 8 0 0 1 754 310 Z"/>
-          <path class="cl-cap" d="M 758 311.4 H 1002" stroke-width="2.6" stroke-linecap="round" fill="none"/>
+          <rect x="421" y="520" width="216" height="114" rx="8" class="c-mask"/>
+          <rect x="421" y="520" width="216" height="114" rx="8" class="c-frontend cl-type" data-animate="node" style="--step: 7; --flow-node-name: archify-relay-node-6;" stroke-width="1.2"/>
+          <path class="cl-header c-frontend" stroke="none" d="M 429 520 H 629 A 8 8 0 0 1 637 528 V 564 H 421 V 528 A 8 8 0 0 1 429 520 Z"/>
+          <path class="cl-cap" d="M 433 521.4 H 625" stroke-width="2.6" stroke-linecap="round" fill="none"/>
           <g aria-hidden="true" class="cl-badge">
-            <rect x="758" y="324" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
-            <text x="766" y="335.5" class="t-frontend cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">I</text>
+            <rect x="433" y="534" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
+            <text x="441" y="545.5" class="t-frontend cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">I</text>
           </g>
-          <text x="880" y="326" class="t-muted cl-stereotype" font-size="9.5" text-anchor="middle">«interface»</text>
-          <text data-node-label="" x="880" y="344" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">DecoderModel</text>
+          <text x="529" y="536" class="t-muted cl-stereotype" font-size="9.5" text-anchor="middle">«interface»</text>
+          <text data-node-label="" x="529" y="554" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">DecoderModel</text>
           <g data-class-compartment="methods">
-            <line x1="746" y1="354" x2="1014" y2="354" class="cl-rule" stroke-width="1"/>
-            <rect x="758" y="363.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="765" y="374" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="methods" x="778" y="374" class="t-primary cl-member" font-size="11">start_request_with_capacity<tspan class="t-muted cl-punct">(</tspan></text>
-            <text data-class-member="methods" data-class-continuation="" x="791.1999999999999" y="394" class="t-primary cl-member" font-size="11"><tspan class="t-muted cl-type-ref">tokens</tspan></text>
-            <text data-class-member="methods" data-class-continuation="" x="778" y="414" class="t-primary cl-member" font-size="11"><tspan class="t-muted cl-punct">)</tspan></text>
-            <rect x="750" y="420" width="260" height="58" rx="4" class="cl-zebra"/><rect x="758" y="423.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="765" y="434" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="methods" x="778" y="434" class="t-primary cl-member" font-size="11">forward_decode_batch<tspan class="t-muted cl-punct">(</tspan></text>
-            <text data-class-member="methods" data-class-continuation="" x="791.1999999999999" y="454" class="t-primary cl-member" font-size="11"><tspan class="t-muted cl-type-ref">DecodeBatchRow[]</tspan></text>
-            <text data-class-member="methods" data-class-continuation="" x="778" y="474" class="t-primary cl-member" font-size="11"><tspan class="t-muted cl-punct">)</tspan></text>
+            <line x1="421" y1="564" x2="637" y2="564" class="cl-rule" stroke-width="1"/>
+            <rect x="433" y="573.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="440" y="584" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="methods" x="453" y="584" class="t-primary cl-member" font-size="11">make_page_store<tspan class="t-muted cl-punct">(</tspan><tspan class="cl-param">max_pages</tspan><tspan class="t-muted cl-punct">)</tspan></text>
+            <rect x="425" y="590" width="208" height="18" rx="4" class="cl-zebra"/><rect x="433" y="593.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="440" y="604" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="methods" x="453" y="604" class="t-primary cl-member" font-size="11">bind_request<tspan class="t-muted cl-punct">(</tspan><tspan class="cl-param">lease</tspan><tspan class="t-muted cl-punct">)</tspan></text>
+            <rect x="433" y="613.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="440" y="624" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="methods" x="453" y="624" class="t-primary cl-member" font-size="11">forward_decode_batch<tspan class="t-muted cl-punct">(</tspan><tspan class="cl-param">rows</tspan><tspan class="t-muted cl-punct">)</tspan></text>
           </g>
         </g>
 
         <g id="node-active-generation" data-node-id="active-generation" data-node-label="ActiveGeneration" tabindex="0" role="button" aria-label="Focus ActiveGeneration, One record per admitted request, Record" aria-pressed="false" data-node-kind="record" data-node-sublabel="One record per admitted request" data-node-context="Record" data-class-kind="record" class="cl-hue-database">
           <title>ActiveGeneration · One record per admitted request · Record</title>
-          <rect x="32" y="600" width="256" height="134" rx="8" class="c-mask"/>
-          <rect x="32" y="600" width="256" height="134" rx="8" class="c-database cl-type" data-animate="node" style="--step: 5; --flow-node-name: archify-relay-node-7;" stroke-width="1.2"/>
-          <path class="cl-header c-database" stroke="none" d="M 40 600 H 280 A 8 8 0 0 1 288 608 V 644 H 32 V 608 A 8 8 0 0 1 40 600 Z"/>
-          <path class="cl-cap" d="M 44 601.4 H 276" stroke-width="2.6" stroke-linecap="round" fill="none"/>
+          <rect x="38" y="780" width="256" height="134" rx="8" class="c-mask"/>
+          <rect x="38" y="780" width="256" height="134" rx="8" class="c-database cl-type" data-animate="node" style="--step: 5; --flow-node-name: archify-relay-node-13;" stroke-width="1.2"/>
+          <path class="cl-header c-database" stroke="none" d="M 46 780 H 286 A 8 8 0 0 1 294 788 V 824 H 38 V 788 A 8 8 0 0 1 46 780 Z"/>
+          <path class="cl-cap" d="M 50 781.4 H 282" stroke-width="2.6" stroke-linecap="round" fill="none"/>
           <g aria-hidden="true" class="cl-badge">
-            <rect x="44" y="614" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
-            <text x="52" y="625.5" class="t-database cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">R</text>
+            <rect x="50" y="794" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
+            <text x="58" y="805.5" class="t-database cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">R</text>
           </g>
-          <text x="160" y="616" class="t-muted cl-stereotype" font-size="9.5" text-anchor="middle">«record»</text>
-          <text data-node-label="" x="160" y="634" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">ActiveGeneration</text>
+          <text x="166" y="796" class="t-muted cl-stereotype" font-size="9.5" text-anchor="middle">«record»</text>
+          <text data-node-label="" x="166" y="814" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">ActiveGeneration</text>
           <g data-class-compartment="attributes">
-            <line x1="32" y1="644" x2="288" y2="644" class="cl-rule" stroke-width="1"/>
-            <rect x="44" y="653.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="51" y="664" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="attributes" x="64" y="664" class="t-primary cl-member" font-size="11">request</text><text x="276" y="664" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">Generate</text>
-            <rect x="36" y="670" width="248" height="18" rx="4" class="cl-zebra"/><rect x="44" y="673.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="51" y="684" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="attributes" x="64" y="684" class="t-primary cl-member" font-size="11">routing_identity</text><text x="276" y="684" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">string</text>
-            <rect x="44" y="693.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="51" y="704" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="attributes" x="64" y="704" class="t-primary cl-member" font-size="11">sequence</text><text x="276" y="704" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">uint32</text>
-            <rect x="36" y="710" width="248" height="18" rx="4" class="cl-zebra"/><rect x="44" y="713.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="51" y="724" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="attributes" x="64" y="724" class="t-primary cl-member" font-size="11">generation</text><text x="276" y="724" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">optional&lt;Generation&gt;</text>
+            <line x1="38" y1="824" x2="294" y2="824" class="cl-rule" stroke-width="1"/>
+            <rect x="50" y="833.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="57" y="844" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="attributes" x="70" y="844" class="t-primary cl-member" font-size="11">request</text><text x="282" y="844" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">Generate</text>
+            <rect x="42" y="850" width="248" height="18" rx="4" class="cl-zebra"/><rect x="50" y="853.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="57" y="864" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="attributes" x="70" y="864" class="t-primary cl-member" font-size="11">routing_identity</text><text x="282" y="864" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">string</text>
+            <rect x="50" y="873.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="57" y="884" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="attributes" x="70" y="884" class="t-primary cl-member" font-size="11">sequence</text><text x="282" y="884" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">uint32</text>
+            <rect x="42" y="890" width="248" height="18" rx="4" class="cl-zebra"/><rect x="50" y="893.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="57" y="904" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="attributes" x="70" y="904" class="t-primary cl-member" font-size="11">generation</text><text x="282" y="904" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">optional&lt;Generation&gt;</text>
           </g>
         </g>
 
         <g id="node-generation" data-node-id="generation" data-node-label="ModelRunner::Generation" tabindex="0" role="button" aria-label="Focus ModelRunner::Generation, Per-chat token and sampling state, Class" aria-pressed="false" data-node-kind="class" data-node-sublabel="Per-chat token and sampling state" data-node-context="Class" data-class-kind="class" class="cl-hue-backend">
           <title>ModelRunner::Generation · Per-chat token and sampling state · Class</title>
-          <rect x="380" y="590" width="274" height="154" rx="8" class="c-mask"/>
-          <rect x="380" y="590" width="274" height="154" rx="8" class="c-backend cl-type" data-animate="node" style="--step: 6; --flow-node-name: archify-relay-node-8;" stroke-width="1.2"/>
-          <path class="cl-header c-backend" stroke="none" d="M 388 590 H 646 A 8 8 0 0 1 654 598 V 624 H 380 V 598 A 8 8 0 0 1 388 590 Z"/>
-          <path class="cl-cap" d="M 392 591.4 H 642" stroke-width="2.6" stroke-linecap="round" fill="none"/>
+          <rect x="392" y="770" width="274" height="154" rx="8" class="c-mask"/>
+          <rect x="392" y="770" width="274" height="154" rx="8" class="c-backend cl-type" data-animate="node" style="--step: 6; --flow-node-name: archify-relay-node-14;" stroke-width="1.2"/>
+          <path class="cl-header c-backend" stroke="none" d="M 400 770 H 658 A 8 8 0 0 1 666 778 V 804 H 392 V 778 A 8 8 0 0 1 400 770 Z"/>
+          <path class="cl-cap" d="M 404 771.4 H 654" stroke-width="2.6" stroke-linecap="round" fill="none"/>
           <g aria-hidden="true" class="cl-badge">
-            <rect x="392" y="599" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
-            <text x="400" y="610.5" class="t-backend cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">C</text>
+            <rect x="404" y="779" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
+            <text x="412" y="790.5" class="t-backend cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">C</text>
           </g>
           
-          <text data-node-label="" x="517" y="612" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">ModelRunner::Generation</text>
+          <text data-node-label="" x="529" y="792" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">ModelRunner::Generation</text>
           <g data-class-compartment="attributes">
-            <line x1="380" y1="624" x2="654" y2="624" class="cl-rule" stroke-width="1"/>
-            <rect x="392" y="633.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-private"/><text x="399" y="644" class="t-muted cl-vis cl-vis-private" font-size="11" text-anchor="middle">-</text><text data-class-member="attributes" x="412" y="644" class="t-primary cl-member" font-size="11">sampler_</text><text x="642" y="644" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">TokenSampler</text>
-            <rect x="384" y="650" width="266" height="18" rx="4" class="cl-zebra"/><rect x="392" y="653.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-private"/><text x="399" y="664" class="t-muted cl-vis cl-vis-private" font-size="11" text-anchor="middle">-</text><text data-class-member="attributes" x="412" y="664" class="t-primary cl-member" font-size="11">tokens_</text><text x="642" y="664" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">TokenId[]</text>
+            <line x1="392" y1="804" x2="666" y2="804" class="cl-rule" stroke-width="1"/>
+            <rect x="404" y="813.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-private"/><text x="411" y="824" class="t-muted cl-vis cl-vis-private" font-size="11" text-anchor="middle">-</text><text data-class-member="attributes" x="424" y="824" class="t-primary cl-member" font-size="11">sampler_</text><text x="654" y="824" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">TokenSampler</text>
+            <rect x="396" y="830" width="266" height="18" rx="4" class="cl-zebra"/><rect x="404" y="833.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-private"/><text x="411" y="844" class="t-muted cl-vis cl-vis-private" font-size="11" text-anchor="middle">-</text><text data-class-member="attributes" x="424" y="844" class="t-primary cl-member" font-size="11">tokens_</text><text x="654" y="844" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">TokenId[]</text>
           </g>
           <g data-class-compartment="methods">
-            <line x1="380" y1="674" x2="654" y2="674" class="cl-rule" stroke-width="1"/>
-            <rect x="392" y="683.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-private"/><text x="399" y="694" class="t-muted cl-vis cl-vis-private" font-size="11" text-anchor="middle">-</text><text data-class-member="methods" x="412" y="694" class="t-primary cl-member" font-size="11">sample_step<tspan class="t-muted cl-punct">(</tspan></text>
-            <text data-class-member="methods" data-class-continuation="" x="425.2" y="714" class="t-primary cl-member" font-size="11"><tspan class="t-muted cl-type-ref">logits</tspan></text>
-            <text data-class-member="methods" data-class-continuation="" x="412" y="734" class="t-primary cl-member" font-size="11"><tspan class="t-muted cl-punct">)</tspan><tspan class="t-muted cl-punct">:</tspan> <tspan class="t-muted cl-type-ref">GenerationStep</tspan></text>
+            <line x1="392" y1="854" x2="666" y2="854" class="cl-rule" stroke-width="1"/>
+            <rect x="404" y="863.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-private"/><text x="411" y="874" class="t-muted cl-vis cl-vis-private" font-size="11" text-anchor="middle">-</text><text data-class-member="methods" x="424" y="874" class="t-primary cl-member" font-size="11">sample_step<tspan class="t-muted cl-punct">(</tspan></text>
+            <text data-class-member="methods" data-class-continuation="" x="437.2" y="894" class="t-primary cl-member" font-size="11"><tspan class="t-muted cl-type-ref">logits</tspan></text>
+            <text data-class-member="methods" data-class-continuation="" x="424" y="914" class="t-primary cl-member" font-size="11"><tspan class="t-muted cl-punct">)</tspan><tspan class="t-muted cl-punct">:</tspan> <tspan class="t-muted cl-type-ref">GenerationStep</tspan></text>
           </g>
         </g>
 
-        <g id="node-decoder-request" data-node-id="decoder-request" data-node-label="DecoderRequest" tabindex="0" role="button" aria-label="Focus DecoderRequest, Backend owns this chat’s working KV, Interface" aria-pressed="false" data-node-kind="interface" data-node-sublabel="Backend owns this chat’s working KV" data-node-context="Interface" data-class-kind="interface" class="cl-hue-frontend">
-          <title>DecoderRequest · Backend owns this chat’s working KV · Interface</title>
-          <rect x="772" y="630" width="216" height="74" rx="8" class="c-mask"/>
-          <rect x="772" y="630" width="216" height="74" rx="8" class="c-frontend cl-type" data-animate="node" style="--step: 8; --flow-node-name: archify-relay-node-5;" stroke-width="1.2"/>
-          <path class="cl-header c-frontend" stroke="none" d="M 780 630 H 980 A 8 8 0 0 1 988 638 V 674 H 772 V 638 A 8 8 0 0 1 780 630 Z"/>
-          <path class="cl-cap" d="M 784 631.4 H 976" stroke-width="2.6" stroke-linecap="round" fill="none"/>
+        <g id="node-decoder-request" data-node-id="decoder-request" data-node-label="DecoderRequest" tabindex="0" role="button" aria-label="Focus DecoderRequest, Appends KV through a private lease, Interface" aria-pressed="false" data-node-kind="interface" data-node-sublabel="Appends KV through a private lease" data-node-context="Interface" data-class-kind="interface" class="cl-hue-frontend">
+          <title>DecoderRequest · Appends KV through a private lease · Interface</title>
+          <rect x="784" y="810" width="216" height="74" rx="8" class="c-mask"/>
+          <rect x="784" y="810" width="216" height="74" rx="8" class="c-frontend cl-type" data-animate="node" style="--step: 8; --flow-node-name: archify-relay-node-11;" stroke-width="1.2"/>
+          <path class="cl-header c-frontend" stroke="none" d="M 792 810 H 992 A 8 8 0 0 1 1000 818 V 854 H 784 V 818 A 8 8 0 0 1 792 810 Z"/>
+          <path class="cl-cap" d="M 796 811.4 H 988" stroke-width="2.6" stroke-linecap="round" fill="none"/>
           <g aria-hidden="true" class="cl-badge">
-            <rect x="784" y="644" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
-            <text x="792" y="655.5" class="t-frontend cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">I</text>
+            <rect x="796" y="824" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
+            <text x="804" y="835.5" class="t-frontend cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">I</text>
           </g>
-          <text x="880" y="646" class="t-muted cl-stereotype" font-size="9.5" text-anchor="middle">«interface»</text>
-          <text data-node-label="" x="880" y="664" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">DecoderRequest</text>
+          <text x="892" y="826" class="t-muted cl-stereotype" font-size="9.5" text-anchor="middle">«interface»</text>
+          <text data-node-label="" x="892" y="844" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">DecoderRequest</text>
           <g data-class-compartment="methods">
-            <line x1="772" y1="674" x2="988" y2="674" class="cl-rule" stroke-width="1"/>
-            <rect x="784" y="683.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="791" y="694" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="methods" x="804" y="694" class="t-primary cl-member" font-size="11" style="font-style: italic">forward<tspan class="t-muted cl-punct">(</tspan><tspan class="cl-param">token_ids</tspan><tspan class="t-muted cl-punct">)</tspan></text><text x="976" y="694" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end" style="font-style: italic">Logits</text>
+            <line x1="784" y1="854" x2="1000" y2="854" class="cl-rule" stroke-width="1"/>
+            <rect x="796" y="863.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="803" y="874" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="methods" x="816" y="874" class="t-primary cl-member" font-size="11" style="font-style: italic">forward<tspan class="t-muted cl-punct">(</tspan><tspan class="cl-param">token_ids</tspan><tspan class="t-muted cl-punct">)</tspan></text><text x="988" y="874" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end" style="font-style: italic">Logits</text>
+          </g>
+        </g>
+
+        <g id="node-prefix-cache" data-node-id="prefix-cache" data-node-label="PrefixCache" tabindex="0" role="button" aria-label="Focus PrefixCache, Exact prefix snapshots · separate budget, Class" aria-pressed="false" data-node-kind="class" data-node-sublabel="Exact prefix snapshots · separate budget" data-node-context="Class" data-class-kind="class" class="cl-hue-backend">
+          <title>PrefixCache · Exact prefix snapshots · separate budget · Class</title>
+          <rect x="774" y="40" width="236" height="104" rx="8" class="c-mask"/>
+          <rect x="774" y="40" width="236" height="104" rx="8" class="c-backend cl-type" data-animate="node" style="--step: 10; --flow-node-name: archify-relay-node-7;" stroke-width="1.2"/>
+          <path class="cl-header c-backend" stroke="none" d="M 782 40 H 1002 A 8 8 0 0 1 1010 48 V 74 H 774 V 48 A 8 8 0 0 1 782 40 Z"/>
+          <path class="cl-cap" d="M 786 41.4 H 998" stroke-width="2.6" stroke-linecap="round" fill="none"/>
+          <g aria-hidden="true" class="cl-badge">
+            <rect x="786" y="49" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
+            <text x="794" y="60.5" class="t-backend cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">C</text>
+          </g>
+
+          <text data-node-label="" x="892" y="62" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">PrefixCache</text>
+          <g data-class-compartment="methods">
+            <line x1="774" y1="74" x2="1010" y2="74" class="cl-rule" stroke-width="1"/>
+            <rect x="786" y="83.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="793" y="94" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="methods" x="806" y="94" class="t-primary cl-member" font-size="11">acquire_prefix<tspan class="t-muted cl-punct">(</tspan><tspan class="t-muted cl-punct">)</tspan></text><text x="998" y="94" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">PrefixLease</text>
+            <rect x="778" y="100" width="228" height="18" rx="4" class="cl-zebra"/><rect x="786" y="103.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="793" y="114" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="methods" x="806" y="114" class="t-primary cl-member" font-size="11">publish_prefill<tspan class="t-muted cl-punct">(</tspan><tspan class="t-muted cl-punct">)</tspan></text>
+            <rect x="786" y="123.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="793" y="134" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="methods" x="806" y="134" class="t-primary cl-member" font-size="11">memory_usage<tspan class="t-muted cl-punct">(</tspan><tspan class="t-muted cl-punct">)</tspan></text><text x="998" y="134" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">MemoryUsage</text>
+          </g>
+        </g>
+
+        <g id="node-block-manager" data-node-id="block-manager" data-node-label="KVBlockManager" tabindex="0" role="button" aria-label="Focus KVBlockManager, Phase 2 · Credits and per-request tables, Class" aria-pressed="false" data-node-kind="class" data-node-sublabel="Phase 2 · Credits and per-request tables" data-node-context="Class" data-emphasis="" data-class-kind="class" class="cl-hue-backend">
+          <title>KVBlockManager · Phase 2 · Credits and per-request tables · Class</title>
+          <rect x="758" y="240" width="268" height="124" rx="8" class="c-mask"/>
+          <rect x="758" y="240" width="268" height="124" rx="8" class="c-backend cl-type" data-animate="node" style="--step: 11; --flow-node-name: archify-relay-node-8;" stroke-width="1.2"/>
+          <path class="cl-header c-backend" stroke="none" d="M 766 240 H 1018 A 8 8 0 0 1 1026 248 V 274 H 758 V 248 A 8 8 0 0 1 766 240 Z"/>
+          <path class="cl-cap" d="M 770 241.4 H 1014" stroke-width="2.6" stroke-linecap="round" fill="none"/>
+          <g aria-hidden="true" class="cl-badge">
+            <rect x="770" y="249" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
+            <text x="778" y="260.5" class="t-backend cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">C</text>
+          </g>
+
+          <text data-node-label="" x="892" y="262" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">KVBlockManager</text>
+          <g data-class-compartment="methods">
+            <line x1="758" y1="274" x2="1026" y2="274" class="cl-rule" stroke-width="1"/>
+            <rect x="770" y="283.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="777" y="294" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="methods" x="790" y="294" class="t-primary cl-member" font-size="11">reserve<tspan class="t-muted cl-punct">(</tspan></text>
+            <text data-class-member="methods" data-class-continuation="" x="803.1999999999999" y="314" class="t-primary cl-member" font-size="11"><tspan class="t-muted cl-type-ref">token_capacity</tspan></text>
+            <text data-class-member="methods" data-class-continuation="" x="790" y="334" class="t-primary cl-member" font-size="11"><tspan class="t-muted cl-punct">)</tspan><tspan class="t-muted cl-punct">:</tspan> <tspan class="t-muted cl-type-ref">Ready | Wait | Reject</tspan></text>
+            <rect x="762" y="340" width="260" height="18" rx="4" class="cl-zebra"/><rect x="770" y="343.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="777" y="354" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="methods" x="790" y="354" class="t-primary cl-member" font-size="11">usage<tspan class="t-muted cl-punct">(</tspan><tspan class="t-muted cl-punct">)</tspan></text><text x="1014" y="354" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">KVBlockUsage</text>
+          </g>
+        </g>
+
+        <g id="node-block-lease" data-node-id="block-lease" data-node-label="KVBlockLease" tabindex="0" role="button" aria-label="Focus KVBlockLease, Ordered handles · id, generation, epoch, Class" aria-pressed="false" data-node-kind="class" data-node-sublabel="Ordered handles · id, generation, epoch" data-node-context="Class" data-emphasis="" data-class-kind="class" class="cl-hue-backend">
+          <title>KVBlockLease · Ordered handles · id, generation, epoch · Class</title>
+          <rect x="770.5" y="525" width="243" height="104" rx="8" class="c-mask"/>
+          <rect x="770.5" y="525" width="243" height="104" rx="8" class="c-backend cl-type" data-animate="node" style="--step: 12; --flow-node-name: archify-relay-node-10;" stroke-width="1.2"/>
+          <path class="cl-header c-backend" stroke="none" d="M 778.5 525 H 1005.5 A 8 8 0 0 1 1013.5 533 V 559 H 770.5 V 533 A 8 8 0 0 1 778.5 525 Z"/>
+          <path class="cl-cap" d="M 782.5 526.4 H 1001.5" stroke-width="2.6" stroke-linecap="round" fill="none"/>
+          <g aria-hidden="true" class="cl-badge">
+            <rect x="782.5" y="534" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
+            <text x="790.5" y="545.5" class="t-backend cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">C</text>
+          </g>
+
+          <text data-node-label="" x="892" y="547" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">KVBlockLease</text>
+          <g data-class-compartment="methods">
+            <line x1="770.5" y1="559" x2="1013.5" y2="559" class="cl-rule" stroke-width="1"/>
+            <rect x="782.5" y="568.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="789.5" y="579" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="methods" x="802.5" y="579" class="t-primary cl-member" font-size="11">block_table<tspan class="t-muted cl-punct">(</tspan><tspan class="t-muted cl-punct">)</tspan></text><text x="1001.5" y="579" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">KVBlockHandle[]</text>
+            <rect x="774.5" y="585" width="235" height="18" rx="4" class="cl-zebra"/><rect x="782.5" y="588.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="789.5" y="599" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="methods" x="802.5" y="599" class="t-primary cl-member" font-size="11">reserve<tspan class="t-muted cl-punct">(</tspan><tspan class="cl-param">total_tokens</tspan><tspan class="t-muted cl-punct">)</tspan></text>
+            <rect x="782.5" y="608.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="789.5" y="619" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="methods" x="802.5" y="619" class="t-primary cl-member" font-size="11">truncate<tspan class="t-muted cl-punct">(</tspan><tspan class="cl-param">committed_tokens</tspan><tspan class="t-muted cl-punct">)</tspan></text>
+          </g>
+        </g>
+
+        <g id="node-page-store" data-node-id="page-store" data-node-label="KVPageStore" tabindex="0" role="button" aria-label="Focus KVPageStore, Maps handles to pages on demand, Interface" aria-pressed="false" data-node-kind="interface" data-node-sublabel="Maps handles to pages on demand" data-node-context="Interface" data-emphasis="" data-class-kind="interface" class="cl-hue-frontend">
+          <title>KVPageStore · Maps handles to pages on demand · Interface</title>
+          <rect x="429" y="1005" width="200" height="94" rx="8" class="c-mask"/>
+          <rect x="429" y="1005" width="200" height="94" rx="8" class="c-frontend cl-type" data-animate="node" style="--step: 12; --flow-node-name: archify-relay-node-5;" stroke-width="1.2"/>
+          <path class="cl-header c-frontend" stroke="none" d="M 437 1005 H 621 A 8 8 0 0 1 629 1013 V 1049 H 429 V 1013 A 8 8 0 0 1 437 1005 Z"/>
+          <path class="cl-cap" d="M 441 1006.4 H 617" stroke-width="2.6" stroke-linecap="round" fill="none"/>
+          <g aria-hidden="true" class="cl-badge">
+            <rect x="441" y="1019" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
+            <text x="449" y="1030.5" class="t-frontend cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">I</text>
+          </g>
+          <text x="529" y="1021" class="t-muted cl-stereotype" font-size="9.5" text-anchor="middle">«interface»</text>
+          <text data-node-label="" x="529" y="1039" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">KVPageStore</text>
+          <g data-class-compartment="methods">
+            <line x1="429" y1="1049" x2="629" y2="1049" class="cl-rule" stroke-width="1"/>
+            <rect x="441" y="1058.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="448" y="1069" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="methods" x="461" y="1069" class="t-primary cl-member" font-size="11" style="font-style: italic">bind<tspan class="t-muted cl-punct">(</tspan><tspan class="cl-param">KVBlockHandle</tspan><tspan class="t-muted cl-punct">)</tspan></text>
+            <rect x="433" y="1075" width="192" height="18" rx="4" class="cl-zebra"/><rect x="441" y="1078.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-public"/><text x="448" y="1089" class="t-muted cl-vis cl-vis-public" font-size="11" text-anchor="middle">+</text><text data-class-member="methods" x="461" y="1089" class="t-primary cl-member" font-size="11" style="font-style: italic">unbind<tspan class="t-muted cl-punct">(</tspan><tspan class="cl-param">KVBlockHandle</tspan><tspan class="t-muted cl-punct">)</tspan></text>
+          </g>
+        </g>
+
+        <g id="node-cpu-pages" data-node-id="cpu-pages" data-node-label="CpuPageStore" tabindex="0" role="button" aria-label="Focus CpuPageStore, Allocates or reuses RAM pages, Class" aria-pressed="false" data-node-kind="class" data-node-sublabel="Allocates or reuses RAM pages" data-node-context="Class" data-class-kind="class" class="cl-hue-backend">
+          <title>CpuPageStore · Allocates or reuses RAM pages · Class</title>
+          <rect x="32" y="1000" width="268" height="104" rx="8" class="c-mask"/>
+          <rect x="32" y="1000" width="268" height="104" rx="8" class="c-backend cl-type" data-animate="node" style="--step: 12; --flow-node-name: archify-relay-node-1;" stroke-width="1.2"/>
+          <path class="cl-header c-backend" stroke="none" d="M 40 1000 H 292 A 8 8 0 0 1 300 1008 V 1034 H 32 V 1008 A 8 8 0 0 1 40 1000 Z"/>
+          <path class="cl-cap" d="M 44 1001.4 H 288" stroke-width="2.6" stroke-linecap="round" fill="none"/>
+          <g aria-hidden="true" class="cl-badge">
+            <rect x="44" y="1009" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
+            <text x="52" y="1020.5" class="t-backend cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">C</text>
+          </g>
+
+          <text data-node-label="" x="166" y="1022" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">CpuPageStore</text>
+          <g data-class-compartment="methods">
+            <line x1="32" y1="1034" x2="300" y2="1034" class="cl-rule" stroke-width="1"/>
+            <rect x="44" y="1043.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-private"/><text x="51" y="1054" class="t-muted cl-vis cl-vis-private" font-size="11" text-anchor="middle">-</text><text data-class-member="methods" x="64" y="1054" class="t-primary cl-member" font-size="11">layer_storage<tspan class="t-muted cl-punct">(</tspan></text>
+            <text data-class-member="methods" data-class-continuation="" x="77.19999999999999" y="1074" class="t-primary cl-member" font-size="11"><tspan class="t-muted cl-type-ref">block, layer</tspan></text>
+            <text data-class-member="methods" data-class-continuation="" x="64" y="1094" class="t-primary cl-member" font-size="11"><tspan class="t-muted cl-punct">)</tspan><tspan class="t-muted cl-punct">:</tspan> <tspan class="t-muted cl-type-ref">span&lt;float&gt;</tspan></text>
+          </g>
+        </g>
+
+        <g id="node-cuda-pages" data-node-id="cuda-pages" data-node-label="CudaPageStore" tabindex="0" role="button" aria-label="Focus CudaPageStore, VRAM slabs · device table stays in CUDA, Class" aria-pressed="false" data-node-kind="class" data-node-sublabel="VRAM slabs · device table stays in CUDA" data-node-context="Class" data-class-kind="class" class="cl-hue-backend">
+          <title>CudaPageStore · VRAM slabs · device table stays in CUDA · Class</title>
+          <rect x="790.5" y="1020" width="203" height="64" rx="8" class="c-mask"/>
+          <rect x="790.5" y="1020" width="203" height="64" rx="8" class="c-backend cl-type" data-animate="node" style="--step: 12; --flow-node-name: archify-relay-node-2;" stroke-width="1.2"/>
+          <path class="cl-header c-backend" stroke="none" d="M 798.5 1020 H 985.5 A 8 8 0 0 1 993.5 1028 V 1054 H 790.5 V 1028 A 8 8 0 0 1 798.5 1020 Z"/>
+          <path class="cl-cap" d="M 802.5 1021.4 H 981.5" stroke-width="2.6" stroke-linecap="round" fill="none"/>
+          <g aria-hidden="true" class="cl-badge">
+            <rect x="802.5" y="1029" width="16" height="16" rx="4.8" class="cl-badge-chip"/>
+            <text x="810.5" y="1040.5" class="t-backend cl-badge-letter" font-size="10" font-weight="800" text-anchor="middle">C</text>
+          </g>
+
+          <text data-node-label="" x="892" y="1042" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">CudaPageStore</text>
+          <g data-class-compartment="methods">
+            <line x1="790.5" y1="1054" x2="993.5" y2="1054" class="cl-rule" stroke-width="1"/>
+            <rect x="802.5" y="1063.5" width="14" height="14" rx="4" class="cl-vis-chip cl-vis-private"/><text x="809.5" y="1074" class="t-muted cl-vis cl-vis-private" font-size="11" text-anchor="middle">-</text><text data-class-member="methods" x="822.5" y="1074" class="t-primary cl-member" font-size="11">page_base<tspan class="t-muted cl-punct">(</tspan><tspan class="cl-param">block</tspan><tspan class="t-muted cl-punct">)</tspan></text><text x="981.5" y="1074" class="t-muted cl-member cl-type-ref" font-size="11" text-anchor="end">float*</text>
           </g>
         </g>
 
         <!-- Relationship labels -->
         <g data-edge-from="engine" data-edge-to="engine-endpoint" data-edge-label="1 endpoint" data-edge-key="0" data-edge-id="engine-owns-endpoint" data-class-relationship="composition">
-          <rect x="304.05" y="106" width="68.9" height="14" rx="7" class="c-mask cl-label-box"/>
-          <text x="338.5" y="116" class="t-muted" font-size="9.5" text-anchor="middle">1 endpoint</text>
+          <rect x="313.05" y="76" width="68.9" height="14" rx="7" class="c-mask cl-label-box"/>
+          <text x="347.5" y="86" class="t-muted" font-size="9.5" text-anchor="middle">1 endpoint</text>
         </g>
         <g data-edge-from="engine" data-edge-to="model-runner" data-edge-label="0..1 runner" data-edge-key="1" data-edge-id="engine-owns-runner" data-class-relationship="composition">
-          <rect x="644.105" y="118" width="74.79" height="14" rx="7" class="c-mask cl-label-box"/>
-          <text x="681.5" y="128" class="t-muted" font-size="9.5" text-anchor="middle">0..1 runner</text>
+          <rect x="535" y="158.5" width="74.79" height="14" rx="7" class="c-mask cl-label-box"/>
+          <text x="572.395" y="168.5" class="t-muted" font-size="9.5" text-anchor="middle">0..1 runner</text>
         </g>
         <g data-edge-from="engine-endpoint" data-edge-to="generation-manager" data-edge-label="Creates 1 per serve loop" data-edge-key="2" data-edge-id="endpoint-creates-manager" data-class-relationship="dependency">
-          <rect x="166" y="243.5" width="151.35999999999999" height="14" rx="7" class="c-mask cl-label-box"/>
-          <text x="241.68" y="253.5" class="t-muted" font-size="9.5" text-anchor="middle">Creates 1 per serve loop</text>
+          <rect x="172" y="181" width="151.35999999999999" height="14" rx="7" class="c-mask cl-label-box"/>
+          <text x="247.68" y="191" class="t-muted" font-size="9.5" text-anchor="middle">Creates 1 per serve loop</text>
         </g>
-        <g data-edge-from="generation-manager" data-edge-to="model-runner" data-edge-label="Dispatches selected rows" data-edge-key="3" data-edge-id="manager-borrows-runner" data-class-relationship="association">
-          <rect x="209.64" y="261" width="151.35999999999999" height="14" rx="7" class="c-mask cl-label-box"/>
-          <text x="285.32" y="271" class="t-muted" font-size="9.5" text-anchor="middle">Dispatches selected rows</text>
+        <g data-edge-from="generation-manager" data-edge-to="model-runner" data-edge-label="Dispatches" data-edge-key="3" data-edge-id="manager-borrows-runner" data-class-relationship="association">
+          <rect x="301.3" y="286" width="68.9" height="14" rx="7" class="c-mask cl-label-box"/>
+          <text x="335.75" y="296" class="t-muted" font-size="9.5" text-anchor="middle">Dispatches</text>
         </g>
-        <g data-edge-from="generation-manager" data-edge-to="scheduler" data-edge-label="1 scheduler" data-edge-key="4" data-edge-id="manager-owns-scheduler" data-emphasis="" data-class-relationship="composition">
-          <rect x="300.605" y="394" width="74.79" height="14" rx="7" class="c-mask cl-label-box"/>
-          <text x="338" y="404" class="t-muted" font-size="9.5" text-anchor="middle">1 scheduler</text>
+        <g data-edge-from="generation-manager" data-edge-to="scheduler" data-edge-label="Phase 1 scheduler" data-edge-key="4" data-edge-id="manager-owns-scheduler" data-class-relationship="composition">
+          <rect x="172" y="401" width="110.13" height="14" rx="7" class="c-mask cl-label-box"/>
+          <text x="227.065" y="411" class="t-muted" font-size="9.5" text-anchor="middle">Phase 1 scheduler</text>
         </g>
         <g data-edge-from="generation-manager" data-edge-to="active-generation" data-edge-label="0..5 active records" data-edge-key="5" data-edge-id="manager-owns-records" data-class-relationship="composition">
-          <rect x="166" y="518.5" width="121.91" height="14" rx="7" class="c-mask cl-label-box"/>
-          <text x="226.95499999999998" y="528.5" class="t-muted" font-size="9.5" text-anchor="middle">0..5 active records</text>
+          <rect x="20" y="431.25" width="121.91" height="14" rx="7" class="c-mask cl-label-box"/>
+          <text x="80.955" y="441.25" class="t-muted" font-size="9.5" text-anchor="middle">0..5 active records</text>
         </g>
         <g data-edge-from="active-generation" data-edge-to="generation" data-edge-label="0..1" data-edge-key="6" data-edge-id="record-owns-generation" data-class-relationship="composition">
-          <rect x="317.22" y="651" width="33.56" height="14" rx="7" class="c-mask cl-label-box"/>
-          <text x="334" y="661" class="t-muted" font-size="9.5" text-anchor="middle">0..1</text>
+          <rect x="326.22" y="831" width="33.56" height="14" rx="7" class="c-mask cl-label-box"/>
+          <text x="343" y="841" class="t-muted" font-size="9.5" text-anchor="middle">0..1</text>
         </g>
         <g data-edge-from="model-runner" data-edge-to="decoder-model" data-edge-label="1 loaded backend" data-edge-key="7" data-edge-id="runner-owns-model" data-class-relationship="composition">
-          <rect x="886" y="251" width="104.24" height="14" rx="7" class="c-mask cl-label-box"/>
-          <text x="938.12" y="261" class="t-muted" font-size="9.5" text-anchor="middle">1 loaded backend</text>
+          <rect x="535" y="446" width="104.24" height="14" rx="7" class="c-mask cl-label-box"/>
+          <text x="587.12" y="456" class="t-muted" font-size="9.5" text-anchor="middle">1 loaded backend</text>
         </g>
         <g data-edge-from="generation" data-edge-to="decoder-request" data-edge-label="1 private request" data-edge-key="8" data-edge-id="generation-owns-request" data-class-relationship="composition">
-          <rect x="657.935" y="639" width="110.13" height="14" rx="7" class="c-mask cl-label-box"/>
-          <text x="713" y="649" class="t-muted" font-size="9.5" text-anchor="middle">1 private request</text>
+          <rect x="669.935" y="878" width="110.13" height="14" rx="7" class="c-mask cl-label-box"/>
+          <text x="725" y="888" class="t-muted" font-size="9.5" text-anchor="middle">1 private request</text>
         </g>
-        <g data-edge-from="decoder-model" data-edge-to="decoder-request" data-edge-label="Creates on prefill" data-edge-key="9" data-edge-id="model-creates-request" data-class-relationship="dependency">
-          <rect x="886" y="551" width="116.02" height="14" rx="7" class="c-mask cl-label-box"/>
-          <text x="944.01" y="561" class="t-muted" font-size="9.5" text-anchor="middle">Creates on prefill</text>
+        <g data-edge-from="decoder-model" data-edge-to="decoder-request" data-edge-label="Binds on prefill" data-edge-key="9" data-edge-id="model-creates-request" data-class-relationship="dependency">
+          <rect x="716.5" y="699.5" width="104.24" height="14" rx="7" class="c-mask cl-label-box"/>
+          <text x="768.62" y="709.5" class="t-muted" font-size="9.5" text-anchor="middle">Binds on prefill</text>
+        </g>
+        <g data-edge-from="model-runner" data-edge-to="prefix-cache" data-edge-label="Copies pinned prefix to private KV" data-edge-key="10" data-edge-id="runner-reads-prefix" data-class-relationship="dependency">
+          <rect x="724.5" y="184.5" width="210.26" height="14" rx="7" class="c-mask cl-label-box"/>
+          <text x="829.63" y="194.5" class="t-muted" font-size="9.5" text-anchor="middle">Copies pinned prefix to private KV</text>
+        </g>
+        <g data-edge-from="model-runner" data-edge-to="block-manager" data-edge-label="1 manager" data-edge-key="11" data-edge-id="runner-owns-blocks" data-emphasis="" data-class-relationship="composition">
+          <rect x="678.995" y="333" width="63.01" height="14" rx="7" class="c-mask cl-label-box"/>
+          <text x="710.5" y="343" class="t-muted" font-size="9.5" text-anchor="middle">1 manager</text>
+        </g>
+        <g data-edge-from="block-manager" data-edge-to="block-lease" data-edge-label="Ready grants page credits" data-edge-key="12" data-edge-id="manager-issues-lease" data-emphasis="" data-class-relationship="dependency">
+          <rect x="728.75" y="437.5" width="157.25" height="14" rx="7" class="c-mask cl-label-box"/>
+          <text x="807.375" y="447.5" class="t-muted" font-size="9.5" text-anchor="middle">Ready grants page credits</text>
+        </g>
+        <g data-edge-from="decoder-request" data-edge-to="block-lease" data-edge-label="Ordered table per request" data-edge-key="13" data-edge-id="request-holds-lease" data-class-relationship="association">
+          <rect x="728.75" y="757.75" width="157.25" height="14" rx="7" class="c-mask cl-label-box"/>
+          <text x="807.375" y="767.75" class="t-muted" font-size="9.5" text-anchor="middle">Ordered table per request</text>
+        </g>
+        <g data-edge-from="block-lease" data-edge-to="page-store" data-edge-label="Binds (id, generation, epoch) on demand" data-edge-key="14" data-edge-id="lease-binds-pages" data-class-relationship="dependency">
+          <rect x="791.79" y="923.5" width="239.71" height="14" rx="7" class="c-mask cl-label-box"/>
+          <text x="911.645" y="933.5" class="t-muted" font-size="9.5" text-anchor="middle">Binds (id, generation, epoch) on demand</text>
+        </g>
+        <g data-edge-from="cpu-pages" data-edge-to="page-store" data-edge-label="RAM pages" data-edge-key="15" data-edge-id="cpu-implements-store" data-class-relationship="realization">
+          <rect x="332.995" y="1036" width="63.01" height="14" rx="7" class="c-mask cl-label-box"/>
+          <text x="364.5" y="1046" class="t-muted" font-size="9.5" text-anchor="middle">RAM pages</text>
+        </g>
+        <g data-edge-from="cuda-pages" data-edge-to="page-store" data-edge-label="VRAM slabs" data-edge-key="16" data-edge-id="cuda-implements-store" data-class-relationship="realization">
+          <rect x="675.3" y="1036" width="68.9" height="14" rx="7" class="c-mask cl-label-box"/>
+          <text x="709.75" y="1046" class="t-muted" font-size="9.5" text-anchor="middle">VRAM slabs</text>
         </g>
 
         <!-- Legend -->
         <g data-legend="">
-          <text x="24" y="766" class="t-primary" font-size="12" font-weight="650">Legend</text>
-          <g data-legend-semantic-kind="dependency" data-legend-x="24" data-legend-baseline="786" data-legend-width="117">
-            <rect class="cl-legend-hit" tabindex="0" role="img" aria-label="Depends on" x="18" y="771" width="129" height="22" rx="11"/><path d="M 26 782 L 56 782" class="a-default cl-relationship cl-dashed" stroke-width="1.5" marker-end="url(#cl-open)"/>
-            <text x="66" y="786" class="t-muted" font-size="12" font-weight="500">Depends on</text>
+          <text x="24" y="1126" class="t-primary" font-size="12" font-weight="650">Legend</text>
+          <g data-legend-semantic-kind="dependency" data-legend-x="24" data-legend-baseline="1146" data-legend-width="117">
+            <rect class="cl-legend-hit" tabindex="0" role="img" aria-label="Depends on" x="18" y="1131" width="129" height="22" rx="11"/><path d="M 26 1142 L 56 1142" class="a-default cl-relationship cl-dashed" stroke-width="1.5" marker-end="url(#cl-open)"/>
+            <text x="66" y="1146" class="t-muted" font-size="12" font-weight="500">Depends on</text>
           </g>
-          <g data-legend-semantic-kind="association" data-legend-x="163" data-legend-baseline="786" data-legend-width="124">
-            <rect class="cl-legend-hit" tabindex="0" role="img" aria-label="Association" x="157" y="771" width="136" height="22" rx="11"/><path d="M 165 782 L 195 782" class="a-default cl-relationship" stroke-width="1.5" marker-end="url(#cl-open)"/>
-            <text x="205" y="786" class="t-muted" font-size="12" font-weight="500">Association</text>
+          <g data-legend-semantic-kind="association" data-legend-x="163" data-legend-baseline="1146" data-legend-width="124">
+            <rect class="cl-legend-hit" tabindex="0" role="img" aria-label="Association" x="157" y="1131" width="136" height="22" rx="11"/><path d="M 165 1142 L 195 1142" class="a-default cl-relationship" stroke-width="1.5" marker-end="url(#cl-open)"/>
+            <text x="205" y="1146" class="t-muted" font-size="12" font-weight="500">Association</text>
           </g>
-          <g data-legend-semantic-kind="composition" data-legend-x="309" data-legend-baseline="786" data-legend-width="124">
-            <rect class="cl-legend-hit" tabindex="0" role="img" aria-label="Composition" x="303" y="771" width="136" height="22" rx="11"/><path d="M 311 782 L 341 782" class="a-default cl-relationship" stroke-width="1.5" marker-start="url(#cl-diamond-filled)"/>
-            <text x="351" y="786" class="t-muted" font-size="12" font-weight="500">Composition</text>
+          <g data-legend-semantic-kind="realization" data-legend-x="309" data-legend-baseline="1146" data-legend-width="117">
+            <rect class="cl-legend-hit" tabindex="0" role="img" aria-label="Implements" x="303" y="1131" width="129" height="22" rx="11"/><path d="M 311 1142 L 341 1142" class="a-default cl-relationship cl-dashed" stroke-width="1.5" marker-end="url(#cl-triangle)"/>
+            <text x="351" y="1146" class="t-muted" font-size="12" font-weight="500">Implements</text>
+          </g>
+          <g data-legend-semantic-kind="composition" data-legend-x="448" data-legend-baseline="1146" data-legend-width="124">
+            <rect class="cl-legend-hit" tabindex="0" role="img" aria-label="Composition" x="442" y="1131" width="136" height="22" rx="11"/><path d="M 450 1142 L 480 1142" class="a-default cl-relationship" stroke-width="1.5" marker-start="url(#cl-diamond-filled)"/>
+            <text x="490" y="1146" class="t-muted" font-size="12" font-weight="500">Composition</text>
           </g>
         </g>
       </svg>

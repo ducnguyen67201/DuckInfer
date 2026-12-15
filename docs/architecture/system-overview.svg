@@ -1343,15 +1343,15 @@ opened. The complete license is preserved in
         <text x="1187" y="415.5" class="t-muted" font-size="8.6" text-anchor="middle">Admission, queue and batch plans</text>
         </g>
 
-        <g id="node-kv" data-node-id="kv" data-node-label="KVCacheManager" tabindex="0" role="button" aria-label="Focus KVCacheManager, Reserve and release KV capacity, Engine process · C++" aria-pressed="false" data-node-kind="database" data-node-sublabel="Reserve and release KV capacity" data-node-context="Engine process · C++">
-          <title>KVCacheManager · Reserve and release KV capacity · Engine process · C++</title>
+        <g id="node-kv" data-node-id="kv" data-node-label="KVBlockManager" tabindex="0" role="button" aria-label="Focus KVBlockManager, Reserve and release KV capacity, Engine process · C++" aria-pressed="false" data-node-kind="database" data-node-sublabel="Reserve and release KV capacity" data-node-context="Engine process · C++">
+          <title>KVBlockManager · Reserve and release KV capacity · Engine process · C++</title>
           <rect x="1100" y="195" width="174" height="65" rx="8" class="c-mask"/>
           <rect x="1100" y="195" width="174" height="65" rx="8" class="c-database" data-animate="node" style="--step: 6; --flow-node-name: archify-relay-node-15;" stroke-width="1.5"/>
           <g aria-hidden="true" data-semantic-sigil="database" class="semantic-sigil s-database" transform="translate(1106 201) scale(0.6875)">
             <ellipse cx="8" cy="4" rx="5" ry="2"/>
             <path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2"/>
           </g>
-          <text data-node-label="" x="1187" y="225.5" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">KVCacheManager</text>
+          <text data-node-label="" x="1187" y="225.5" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">KVBlockManager</text>
         <text x="1187" y="241.5" class="t-muted" font-size="8.9" text-anchor="middle">Reserve and release KV capacity</text>
         </g>
 

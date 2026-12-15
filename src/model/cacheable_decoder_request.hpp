@@ -20,6 +20,8 @@ class CacheableDecoderRequest : public DecoderRequest {
     // The snapshot must remain valid after the producing request is destroyed.
     virtual std::unique_ptr<const KVCacheBlock> copy_kv_block(std::size_t start_position,
                                                               std::size_t token_count) const = 0;
+    // Retry a full prefill after a partial restore, keeping the original working KV reservation.
+    virtual void                                discard_restored_prefix() noexcept           = 0;
     // Append a snapshot from the same decoder at the current request position.
     virtual void restore_kv_block(const KVCacheBlock & block, std::size_t token_count)       = 0;
 };

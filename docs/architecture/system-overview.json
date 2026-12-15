@@ -109,7 +109,7 @@
     {
       "id": "kv",
       "type": "database",
-      "label": "KVCacheManager",
+      "label": "KVBlockManager",
       "sublabel": "Reserve and release KV capacity",
       "pos": [
         1100,
@@ -428,7 +428,7 @@
       "items": [
         "The local checkpoint holds pretrained weights in SafeTensors, model config and tokenizer files. The engine loads a pinned revision.",
         "The runner loads one model per engine. Requests share its weights in GPU-accessible memory.",
-        "KVCacheManager accounts for per-request capacity and owns cache lifetime. The runner owns the K/V tensors in device memory and exposes cache handles.",
+        "KVBlockManager reserves working KV capacity and tracks each request’s block table. The backend stores the pages. PrefixCache keeps copies of complete blocks for exact prefix matches under a separate budget.",
         "Context includes prompt and generated tokens. Active requests share weights and add to the KV budget as their contexts grow.",
         "The first design reserves KV capacity for the prompt and output cap before running a request. A request waits for free capacity or is rejected if it can never fit."
       ]

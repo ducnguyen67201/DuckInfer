@@ -1,5 +1,5 @@
-#ifndef DUCKINFER_ENGINE_KV_CACHE_MANAGER_HPP
-#define DUCKINFER_ENGINE_KV_CACHE_MANAGER_HPP
+#ifndef DUCKINFER_ENGINE_KV_CACHE_PREFIX_CACHE_HPP
+#define DUCKINFER_ENGINE_KV_CACHE_PREFIX_CACHE_HPP
 
 #include "model/cacheable_decoder_request.hpp"
 
@@ -17,7 +17,7 @@ namespace duckinfer {
 
 // Owns retained KV for one prepared decoder in the serial engine. Request
 // working memory is outside this budget.
-class KVCacheManager {
+class PrefixCache {
   public:
     static constexpr std::size_t BLOCK_TOKENS = 16;
     using CopyBlock                           = std::function<std::unique_ptr<const model::KVCacheBlock>(std::size_t)>;
@@ -52,13 +52,15 @@ class KVCacheManager {
         std::span<const PinnedBlock> blocks() const;
 
       private:
-        friend class KVCacheManager;
+        friend class PrefixCache;
         std::vector<PinnedBlock> blocks_;
     };
 
-    explicit KVCacheManager(std::size_t max_resident_bytes);
-    KVCacheManager(const KVCacheManager &)             = delete;
-    KVCacheManager & operator=(const KVCacheManager &) = delete;
+    explicit PrefixCache(std::size_t max_resident_bytes);
+    PrefixCache(const PrefixCache &)             = delete;
+    PrefixCache & operator=(const PrefixCache &) = delete;
+
+    bool enabled() const noexcept { return max_resident_bytes_ != 0; }
 
     PrefixLease acquire_prefix(std::span<const std::uint32_t> prompt, std::size_t max_reuse_tokens);
     // After successful prefill, copy missing complete blocks at their start positions.
@@ -103,4 +105,4 @@ class KVCacheManager {
 
 }  // namespace duckinfer
 
-#endif  // DUCKINFER_ENGINE_KV_CACHE_MANAGER_HPP
+#endif  // DUCKINFER_ENGINE_KV_CACHE_PREFIX_CACHE_HPP

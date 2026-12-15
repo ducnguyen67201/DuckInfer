@@ -1,5 +1,6 @@
 #include "model/cpu/memory_budget.hpp"
 
+#include "engine/kv_cache/kv_block_manager.hpp"
 #include "model/cpu/available_memory.hpp"
 #include "model/cpu/dense_decoder.hpp"
 #include "model/cpu/memory_options.hpp"
@@ -88,8 +89,9 @@ MemoryCosts estimate_memory_costs(const DenseDecoderConfig & config, std::size_t
         // One snapshot exists before eviction. Allow for each retained block's key and index.
         fixed = sum(fixed, sum(page_bytes, product(prefix_growth / page_bytes, 256)));
     }
-    // Pool slots, free IDs, request block tables, token IDs and repetition tracking.
-    constexpr auto METADATA = sizeof(float *) + (3 * sizeof(KVPageId)) + (PAGE_TOKENS * 48);
+    // Include spare block table capacity, token IDs and repetition tracking.
+    constexpr auto BLOCK_METADATA = sizeof(std::size_t) + sizeof(std::uint64_t) + (2 * sizeof(KVBlockHandle));
+    constexpr auto METADATA       = CpuPageStore::metadata_per_page() + BLOCK_METADATA + (PAGE_TOKENS * 48);
     return {
         .page_bytes        = page_bytes,
         .context_pages     = DenseDecoder::context_page_capacity(layer.max_position_embeddings),

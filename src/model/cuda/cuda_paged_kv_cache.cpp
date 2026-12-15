@@ -1,20 +1,20 @@
 #include "model/cuda/cuda_paged_kv_cache.hpp"
 
+#include "engine/kv_cache/kv_block_manager.hpp"
+
 #include <algorithm>
 #include <limits>
 #include <mutex>
 #include <new>
+#include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace duckinfer::model::cuda {
 namespace {
-
-std::size_t pages_for(std::size_t tokens) noexcept {
-    constexpr auto PAGE_TOKENS = CudaKVPagePool::PAGE_TOKENS;
-    return (tokens / PAGE_TOKENS) + static_cast<std::size_t>(tokens % PAGE_TOKENS != 0);
-}
 
 std::size_t checked_product(std::size_t left, std::size_t right) {
     if (right != 0 && left > std::numeric_limits<std::size_t>::max() / right) {
@@ -59,7 +59,7 @@ DeviceAllocation allocate(int device, std::size_t bytes) {
     int current = 0;
     check_cuda(cudaGetDevice(&current), "Query CUDA KV allocation device");
     if (current != device) {
-        throw std::logic_error("CUDA working KV allocation requires the pool's current device");
+        throw std::logic_error("CUDA working KV allocation requires the store's current device");
     }
 
     void *     memory = nullptr;
@@ -75,25 +75,60 @@ DeviceAllocation allocate(int device, std::size_t bytes) {
     return DeviceAllocation(memory, { device });
 }
 
+CudaPageStore & cuda_store(const std::unique_ptr<KVBlockLease> & blocks) {
+    auto * store = blocks ? dynamic_cast<CudaPageStore *>(&blocks->store()) : nullptr;
+    if (store == nullptr) {
+        throw std::invalid_argument("CUDA paged KV request requires a CUDA block lease");
+    }
+    return *store;
+}
+
 }  // namespace
+
+struct CudaPageStore::Impl {
+    struct Slab {
+        DeviceAllocation                          memory;
+        std::vector<std::optional<KVBlockHandle>> bindings;
+    };
+
+    void require_healthy() const {
+        if (poisoned) {
+            throw std::runtime_error("CUDA working KV pool is unavailable after a failed stream drain");
+        }
+    }
+
+    std::optional<KVBlockHandle> & binding(std::size_t id) { return slabs[id / slab_pages].bindings[id % slab_pages]; }
+
+    int                                device;
+    std::size_t                        layer_count;
+    std::size_t                        row_width;
+    std::size_t                        slab_pages;
+    std::vector<Slab>                  slabs;
+    std::unique_ptr<CudaKVDeviceTable> quarantined_tables;
+    std::size_t                        allocated_pages = 0;
+    bool                               poisoned        = false;
+    // A worker can resolve addresses while a different request grows the slab vector.
+    std::mutex                         mutex;
+};
 
 struct CudaKVDeviceTable {
     explicit CudaKVDeviceTable(int device) : device_bases(nullptr, { device }) {}
 
-    void upload(cudaStream_t stream, std::span<const CudaKVPagePool::Page> pages, std::size_t max_pages, int device) {
-        if (uploaded_pages == pages.size()) {
+    void upload(cudaStream_t stream, std::span<const KVBlockHandle> pages, const CudaPageStore & store) {
+        if (uploaded_pages >= pages.size()) {
+            uploaded_pages = pages.size();
             return;
         }
         if (capacity < pages.size()) {
-            const auto new_capacity = expanded_capacity(capacity, pages.size(), max_pages);
-            device_bases            = allocate(device, checked_product(new_capacity, sizeof(float *)));
+            const auto new_capacity = expanded_capacity(capacity, pages.size(), store.max_pages());
+            device_bases            = allocate(store.impl_->device, checked_product(new_capacity, sizeof(float *)));
             capacity                = new_capacity;
             uploaded_pages          = 0;
         }
 
         host_bases.resize(pages.size());
         for (std::size_t logical_page = uploaded_pages; logical_page < pages.size(); ++logical_page) {
-            host_bases[logical_page] = pages[logical_page].base;
+            host_bases[logical_page] = store.page_base(pages[logical_page]);
         }
         const auto count = pages.size() - uploaded_pages;
         check_cuda(cudaMemcpyAsync(bases() + uploaded_pages, host_bases.data() + uploaded_pages,
@@ -111,182 +146,79 @@ struct CudaKVDeviceTable {
     std::unique_ptr<CudaKVDeviceTable> next_quarantined;
 };
 
-struct CudaKVPagePool::Impl {
-    void require_healthy() const {
-        if (poisoned) {
-            throw std::runtime_error("CUDA working KV pool is unavailable after a failed stream drain");
-        }
-    }
-
-    std::size_t admission_pages(std::size_t tokens) const {
-        const auto pages = pages_for(tokens);
-        if (pages == 0 || pages > max_pages) {
-            throw std::invalid_argument("CUDA request token budget is outside the working KV pool capacity");
-        }
-        return pages;
-    }
-
-    void allocate_slab() {
-        const auto count     = std::min(slab_pages, max_pages - allocated_pages);
-        const auto new_total = allocated_pages + count;
-        if (new_total > free_pages.capacity()) {
-            // Keep room to return every committed page without allocating during rollback.
-            free_pages.reserve(expanded_capacity(free_pages.capacity(), new_total, max_pages));
-        }
-
-        auto         slab = allocate(device, checked_product(count, page_bytes));
-        auto * const base = static_cast<float *>(slab.get());
-        slabs.push_back(std::move(slab));
-        for (std::size_t page = count; page != 0; --page) {
-            const auto offset = page - 1;
-            free_pages.push_back({ allocated_pages + offset, base + offset * (page_bytes / sizeof(float)) });
-        }
-        allocated_pages = new_total;
-    }
-
-    int                                device;
-    std::size_t                        layer_count;
-    std::size_t                        row_width;
-    std::size_t                        max_pages;
-    std::size_t                        slab_pages;
-    std::size_t                        page_bytes;
-    std::vector<DeviceAllocation>      slabs;
-    std::vector<Page>                  free_pages;
-    std::unique_ptr<CudaKVDeviceTable> quarantined_tables;
-    std::size_t                        allocated_pages = 0;
-    std::size_t                        credited_pages  = 0;
-    bool                               poisoned        = false;
-    mutable std::mutex                 mutex;
-};
-
-CudaKVPageCredit::CudaKVPageCredit(std::shared_ptr<CudaKVPagePool> pool, std::size_t page_count) noexcept :
-    pool_(std::move(pool)),
-    page_count_(page_count) {}
-
-CudaKVPageCredit::CudaKVPageCredit(CudaKVPageCredit && other) noexcept :
-    pool_(std::move(other.pool_)),
-    page_count_(std::exchange(other.page_count_, 0)) {}
-
-CudaKVPageCredit & CudaKVPageCredit::operator=(CudaKVPageCredit && other) noexcept {
-    if (this != &other) {
-        release();
-        pool_       = std::move(other.pool_);
-        page_count_ = std::exchange(other.page_count_, 0);
-    }
-    return *this;
-}
-
-CudaKVPageCredit::~CudaKVPageCredit() {
-    release();
-}
-
-void CudaKVPageCredit::release() noexcept {
-    if (pool_) {
-        pool_->release_credit(page_count_);
-        pool_.reset();
-    }
-}
-
-CudaKVPagePool::CudaKVPagePool(int         device,
-                               std::size_t layer_count,
-                               std::size_t row_width,
-                               std::size_t max_pages,
-                               std::size_t slab_pages) :
+CudaPageStore::CudaPageStore(int         device,
+                             std::size_t layer_count,
+                             std::size_t row_width,
+                             std::size_t max_pages,
+                             std::size_t slab_pages) :
+    KVPageStore(PAGE_TOKENS, max_pages, bytes_per_page(layer_count, row_width), "CUDA"),
     impl_(std::make_unique<Impl>()) {
-    if (device < 0 || max_pages == 0 || slab_pages == 0) {
-        throw std::invalid_argument("CUDA working KV pool requires a valid device and positive page counts");
+    if (device < 0 || slab_pages == 0) {
+        throw std::invalid_argument("CUDA working KV requires a valid device and positive slab size");
     }
     impl_->device      = device;
     impl_->layer_count = layer_count;
     impl_->row_width   = row_width;
-    impl_->max_pages   = max_pages;
     impl_->slab_pages  = slab_pages;
-    impl_->page_bytes  = page_bytes(layer_count, row_width);
 }
 
-CudaKVPagePool::~CudaKVPagePool() = default;
+CudaPageStore::~CudaPageStore() = default;
 
-std::size_t CudaKVPagePool::page_bytes(std::size_t layer_count, std::size_t row_width) {
+std::size_t CudaPageStore::bytes_per_page(std::size_t layer_count, std::size_t row_width) {
     if (layer_count == 0 || row_width == 0) {
         throw std::invalid_argument("CUDA working KV page dimensions must be positive");
     }
     return checked_product(checked_product(layer_count, row_width), 2 * PAGE_TOKENS * sizeof(float));
 }
 
-bool CudaKVPagePool::can_reserve_tokens(std::size_t total_tokens) const {
-    const auto            pages = impl_->admission_pages(total_tokens);
+void CudaPageStore::bind(KVBlockHandle block) {
     const std::lock_guard lock(impl_->mutex);
     impl_->require_healthy();
-    return pages <= impl_->max_pages - impl_->credited_pages;
-}
-
-std::optional<CudaKVPageCredit> CudaKVPagePool::try_reserve_tokens(std::size_t total_tokens) {
-    const auto            pages = impl_->admission_pages(total_tokens);
-    const std::lock_guard lock(impl_->mutex);
-    impl_->require_healthy();
-    if (pages > impl_->max_pages - impl_->credited_pages) {
-        return std::nullopt;
+    if (block.id >= max_pages()) {
+        throw std::out_of_range("CUDA working KV block exceeds the store capacity");
     }
-    auto pool = shared_from_this();
-    impl_->credited_pages += pages;
-    return CudaKVPageCredit(std::move(pool), pages);
+    while (block.id >= impl_->allocated_pages) {
+        const auto count  = std::min(impl_->slab_pages, max_pages() - impl_->allocated_pages);
+        auto       memory = allocate(impl_->device, checked_product(count, page_bytes()));
+        impl_->slabs.push_back({ std::move(memory), std::vector<std::optional<KVBlockHandle>>(count) });
+        impl_->allocated_pages += count;
+    }
+    auto & binding = impl_->binding(block.id);
+    if (binding) {
+        throw std::logic_error("CUDA working KV page is already bound");
+    }
+    binding = block;
 }
 
-bool CudaKVPagePool::healthy() const {
+void CudaPageStore::unbind(KVBlockHandle block) noexcept {
+    const std::lock_guard lock(impl_->mutex);
+    if (block.id < impl_->allocated_pages && impl_->binding(block.id) == block) {
+        impl_->binding(block.id).reset();
+    }
+}
+
+std::size_t CudaPageStore::allocated_pages() const noexcept {
+    const std::lock_guard lock(impl_->mutex);
+    return impl_->allocated_pages;
+}
+
+bool CudaPageStore::healthy() const noexcept {
     const std::lock_guard lock(impl_->mutex);
     return !impl_->poisoned;
 }
 
-void CudaKVPagePool::require_healthy() const {
+float * CudaPageStore::page_base(KVBlockHandle block) const {
     const std::lock_guard lock(impl_->mutex);
     impl_->require_healthy();
+    if (block.id >= impl_->allocated_pages || impl_->binding(block.id) != block) {
+        throw std::logic_error("Stale CUDA working KV block handle");
+    }
+    const auto & slab   = impl_->slabs[block.id / impl_->slab_pages];
+    const auto   offset = (block.id % impl_->slab_pages) * (page_bytes() / sizeof(float));
+    return static_cast<float *>(slab.memory.get()) + offset;
 }
 
-void CudaKVPagePool::release_credit(std::size_t count) noexcept {
-    const std::lock_guard lock(impl_->mutex);
-    impl_->credited_pages -= count;
-}
-
-void CudaKVPagePool::acquire_pages(std::span<Page> pages, bool acquire_credit) {
-    const std::lock_guard lock(impl_->mutex);
-    impl_->require_healthy();
-    if ((acquire_credit && pages.size() > impl_->max_pages - impl_->credited_pages) ||
-        pages.size() > (impl_->max_pages - impl_->allocated_pages) + impl_->free_pages.size()) {
-        throw std::length_error("CUDA working KV page pool exhausted");
-    }
-
-    std::size_t acquired = 0;
-    try {
-        for (auto & page : pages) {
-            if (impl_->free_pages.empty()) {
-                impl_->allocate_slab();
-            }
-            page = impl_->free_pages.back();
-            impl_->free_pages.pop_back();
-            ++acquired;
-        }
-    } catch (...) {
-        for (const auto & page : pages.first(acquired)) {
-            impl_->free_pages.push_back(page);
-        }
-        throw;
-    }
-    if (acquire_credit) {
-        impl_->credited_pages += pages.size();
-    }
-}
-
-void CudaKVPagePool::release_pages(std::span<const Page> pages, bool release_credit) noexcept {
-    const std::lock_guard lock(impl_->mutex);
-    for (const auto & page : pages) {
-        impl_->free_pages.push_back(page);
-    }
-    if (release_credit) {
-        impl_->credited_pages -= pages.size();
-    }
-}
-
-void CudaKVPagePool::quarantine(std::unique_ptr<CudaKVDeviceTable> table) noexcept {
+void CudaPageStore::quarantine(std::unique_ptr<CudaKVDeviceTable> table) noexcept {
     const std::lock_guard lock(impl_->mutex);
     impl_->poisoned = true;
     if (table) {
@@ -295,45 +227,31 @@ void CudaKVPagePool::quarantine(std::unique_ptr<CudaKVDeviceTable> table) noexce
     }
 }
 
-CudaPagedKVCache::CudaPagedKVCache(std::shared_ptr<CudaKVPagePool> pool) : pool_(std::move(pool)) {
-    if (!pool_) {
-        throw std::invalid_argument("CUDA paged KV request requires a pool");
+CudaPagedKVCache::CudaPagedKVCache(std::unique_ptr<KVBlockLease> blocks,
+                                   int                           device,
+                                   std::size_t                   layer_count,
+                                   std::size_t                   row_width) :
+    blocks_(std::move(blocks)),
+    store_(cuda_store(blocks_)) {
+    if (store_.impl_->device != device || store_.impl_->layer_count != layer_count ||
+        store_.impl_->row_width != row_width) {
+        throw std::invalid_argument("Working KV lease does not match the CUDA device or decoder layout");
     }
-    pool_->require_healthy();
-    table_ = std::make_unique<CudaKVDeviceTable>(pool_->impl_->device);
+    table_ = std::make_unique<CudaKVDeviceTable>(device);
 }
 
-CudaPagedKVCache::CudaPagedKVCache(CudaKVPageCredit credit) : CudaPagedKVCache(credit.pool_) {
-    credit_.emplace(std::move(credit));
-}
-
-CudaPagedKVCache::~CudaPagedKVCache() {
-    rollback(0);
-}
+CudaPagedKVCache::~CudaPagedKVCache() = default;
 
 void CudaPagedKVCache::reserve(std::size_t total_tokens) {
-    pool_->require_healthy();
-    const auto current_pages = pages_.size();
-    const auto needed_pages  = pages_for(total_tokens);
-    const auto limit         = credit_ ? credit_->page_count_ : pool_->impl_->max_pages;
-    if (needed_pages > limit) {
-        throw std::length_error("CUDA working KV request exceeds its page limit");
-    }
-    if (needed_pages > current_pages) {
-        pages_.resize(needed_pages);
-        try {
-            pool_->acquire_pages(std::span(pages_).subspan(current_pages), !credit_);
-        } catch (...) {
-            pages_.resize(current_pages);
-            throw;
-        }
-    }
+    blocks_->reserve(total_tokens);
     reserved_tokens_ = std::max(reserved_tokens_, total_tokens);
 }
 
 void CudaPagedKVCache::upload(cudaStream_t stream) {
-    pool_->require_healthy();
-    table_->upload(stream, pages_, pool_->impl_->max_pages, pool_->impl_->device);
+    if (!healthy()) {
+        throw std::runtime_error("Cannot upload CUDA working KV after a failed stream drain");
+    }
+    table_->upload(stream, blocks_->block_table(), store_);
 }
 
 float * const * CudaPagedKVCache::device_page_bases() const noexcept {
@@ -341,37 +259,34 @@ float * const * CudaPagedKVCache::device_page_bases() const noexcept {
 }
 
 CudaKVRows CudaPagedKVCache::rows(std::size_t layer, std::size_t start, std::size_t max_tokens) const {
-    pool_->require_healthy();
-    const auto & pool = *pool_->impl_;
-    if (layer >= pool.layer_count || start >= reserved_tokens_) {
+    constexpr auto PAGE_TOKENS = CudaPageStore::PAGE_TOKENS;
+    const auto &   layout      = *store_.impl_;
+    const auto     blocks      = blocks_->block_table();
+    const auto     index       = start / PAGE_TOKENS;
+    if (layer >= layout.layer_count || start >= reserved_tokens_ || index >= blocks.size()) {
         throw std::out_of_range("CUDA working KV copy is outside the reserved rows");
     }
 
-    constexpr auto PAGE_TOKENS = CudaKVPagePool::PAGE_TOKENS;
-    const auto     slot        = start % PAGE_TOKENS;
-    const auto     side_width  = PAGE_TOKENS * pool.row_width;
-    const auto     layer_start = (layer * 2 * side_width) + slot * pool.row_width;
-    auto * const   keys        = pages_[start / PAGE_TOKENS].base + layer_start;
-    const auto     count       = std::min({ max_tokens, reserved_tokens_ - start, PAGE_TOKENS - slot });
+    const auto   slot        = start % PAGE_TOKENS;
+    const auto   side_width  = PAGE_TOKENS * layout.row_width;
+    const auto   layer_start = (layer * 2 * side_width) + slot * layout.row_width;
+    auto * const keys        = store_.page_base(blocks[index]) + layer_start;
+    const auto   count       = std::min({ max_tokens, reserved_tokens_ - start, PAGE_TOKENS - slot });
     return { keys, keys + side_width, count };
 }
 
 void CudaPagedKVCache::rollback(std::size_t committed_tokens) noexcept {
-    if (poisoned_) {
+    if (!table_) {
         return;
     }
-    const auto keep_pages = pages_for(committed_tokens);
-    if (keep_pages < pages_.size()) {
-        pool_->release_pages(std::span(pages_).subspan(keep_pages), !credit_);
-        pages_.resize(keep_pages);
-    }
+    blocks_->truncate(committed_tokens);
     reserved_tokens_       = std::min(reserved_tokens_, committed_tokens);
-    table_->uploaded_pages = std::min(table_->uploaded_pages, keep_pages);
+    table_->uploaded_pages = std::min(table_->uploaded_pages, blocks_->block_table().size());
 }
 
 void CudaPagedKVCache::poison() noexcept {
-    poisoned_ = true;
-    pool_->quarantine(std::move(table_));
+    store_.quarantine(std::move(table_));
+    blocks_->poison();
 }
 
 }  // namespace duckinfer::model::cuda

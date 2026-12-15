@@ -1,6 +1,8 @@
 #ifndef DUCKINFER_MODEL_DECODER_MODEL_HPP
 #define DUCKINFER_MODEL_DECODER_MODEL_HPP
 
+#include "engine/kv_cache/kv_block_manager.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -33,15 +35,10 @@ class DecoderModel {
   public:
     virtual ~DecoderModel() = default;
 
-    virtual DecoderLimits                   limits() const        = 0;
-    virtual std::unique_ptr<DecoderRequest> start_request() const = 0;
-
-    // Backends with shared working memory can defer prefill until its full token budget fits.
-    virtual bool can_start_request(std::size_t /*token_capacity*/) const { return true; }
-
-    virtual std::unique_ptr<DecoderRequest> start_request_with_capacity(std::size_t /*token_capacity*/) const {
-        return start_request();
-    }
+    virtual DecoderLimits                limits() const                                                             = 0;
+    // The engine owns the store and passes a private lease to each request.
+    virtual std::unique_ptr<KVPageStore> make_page_store(std::optional<std::size_t> max_pages = std::nullopt) const = 0;
+    virtual std::unique_ptr<DecoderRequest> bind_request(std::unique_ptr<KVBlockLease> blocks) const                = 0;
 
     virtual bool supports_decode_batch() const noexcept { return false; }
 

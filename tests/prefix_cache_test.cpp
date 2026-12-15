@@ -1,4 +1,4 @@
-#include "engine/kv_cache/kv_cache_manager.hpp"
+#include "engine/kv_cache/prefix_cache.hpp"
 
 #include "model/cacheable_decoder_request.hpp"
 
@@ -18,12 +18,12 @@
 
 namespace {
 
-using duckinfer::KVCacheManager;
+using duckinfer::PrefixCache;
 using duckinfer::model::KVCacheBlock;
 
-constexpr auto BLOCK_TOKENS = KVCacheManager::BLOCK_TOKENS;
+constexpr auto BLOCK_TOKENS = PrefixCache::BLOCK_TOKENS;
 
-static_assert(!std::is_copy_constructible_v<KVCacheManager::PrefixLease>);
+static_assert(!std::is_copy_constructible_v<PrefixCache::PrefixLease>);
 
 void expect(bool condition, std::string_view diagnostic) {
     if (!condition) {
@@ -52,7 +52,7 @@ std::size_t fixture_block_bytes() {
 }
 
 void test_longest_exact_prefix() {
-    KVCacheManager             manager(3 * fixture_block_bytes());
+    PrefixCache                manager(3 * fixture_block_bytes());
     std::vector<std::uint32_t> prompt((2 * BLOCK_TOKENS) + 1, 1);
     std::ranges::fill(std::span(prompt).subspan(BLOCK_TOKENS, BLOCK_TOKENS), 2);
     expect(manager.acquire_prefix(prompt, prompt.size()).blocks().empty(), "An empty cache returned a hit");
@@ -83,12 +83,12 @@ void test_longest_exact_prefix() {
 }
 
 void test_pins_and_slot_generations() {
-    KVCacheManager                   manager(2 * fixture_block_bytes());
+    PrefixCache                      manager(2 * fixture_block_bytes());
     const std::vector<std::uint32_t> prefix(2 * BLOCK_TOKENS, 1);
     const std::vector<std::uint32_t> other(BLOCK_TOKENS, 2);
     manager.publish_prefill(prefix, copy_fixture_block);
 
-    KVCacheManager::BlockHandle leaf{};
+    PrefixCache::BlockHandle leaf{};
     {
         const auto pinned = manager.acquire_prefix(prefix, prefix.size());
         expect(pinned.blocks().size() == 2, "The published chain is missing");
@@ -110,7 +110,7 @@ void test_pins_and_slot_generations() {
 }
 
 void test_least_recently_used_leaf() {
-    KVCacheManager                   manager(2 * fixture_block_bytes());
+    PrefixCache                      manager(2 * fixture_block_bytes());
     const std::vector<std::uint32_t> first(BLOCK_TOKENS, 1);
     const std::vector<std::uint32_t> second(BLOCK_TOKENS, 2);
     const std::vector<std::uint32_t> third(BLOCK_TOKENS, 3);
@@ -124,12 +124,15 @@ void test_least_recently_used_leaf() {
 }
 
 void test_resident_payload_budget() {
-    KVCacheManager                   disabled(0);
-    KVCacheManager                   manager(fixture_block_bytes() - 1);
+    PrefixCache                      disabled(0);
+    PrefixCache                      manager(fixture_block_bytes() - 1);
     const std::vector<std::uint32_t> prompt(BLOCK_TOKENS, 1);
     disabled.publish_prefill(prompt, [](std::size_t) -> std::unique_ptr<const KVCacheBlock> {
         throw std::runtime_error("Disabled caching copied a block");
     });
+    expect(!disabled.enabled() && disabled.acquire_prefix(prompt, prompt.size()).blocks().empty(),
+           "A zero budget must disable prefix reuse");
+    expect(manager.enabled(), "A nonzero budget should enable lookups even when a block cannot fit");
     manager.publish_prefill(prompt, copy_fixture_block);
     expect(manager.acquire_prefix(prompt, prompt.size()).blocks().empty(),
            "The budget did not account for the payload's resident size");

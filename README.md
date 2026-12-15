@@ -122,10 +122,10 @@ Each successful chat reports how much of its tokenized prompt came from the pref
 
 #### Working KV cache
 
-Qwen2 and Llama store each request’s keys and values in private 16-token pages. The decoder reuses pages after completion or cancellation.
+Qwen2 and Llama store each request’s keys and values in private 16-token pages. The [engine](/docs/architecture/cpp-module-design.md#working-kv-admission) reserves capacity before prefill. Pages are allocated on demand and reused after completion or cancellation.
 
 - **CPU** · `serve` and `generate-tokens` budget 80% of available RAM once after loading weights. Use `--memory-utilization 0.60` for 60% or `--cpu-kv-cache-mib 512` to cap working KV at 512 MiB. [How DuckInfer sets the page limit](/docs/architecture/cpp-module-design.md#cpu-memory-budget)
-- **CUDA** · The GPU has a separate VRAM budget. Paging was verified on an NVIDIA Tesla T4. [CUDA settings and checks](/docs/build.md#verify-cuda-kv-paging)
+- **CUDA** · The GPU has a separate VRAM budget. The original paging path passed on a Tesla T4. The new block manager still needs NVIDIA verification. [CUDA settings and checks](/docs/build.md#verify-cuda-kv-paging)
 
 #### Memory logs
 

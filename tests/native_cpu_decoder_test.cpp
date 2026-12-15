@@ -1,5 +1,7 @@
 #include "backend/execution_backend.hpp"
 #include "checkpoint_fixture.hpp"
+#include "engine/kv_cache/kv_block_manager.hpp"
+#include "engine/kv_cache/prefix_cache.hpp"
 #include "engine/model_runner.hpp"
 #include "model/cacheable_decoder_request.hpp"
 #include "model/checkpoint.hpp"
@@ -35,6 +37,7 @@
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -187,6 +190,20 @@ void expect_logits_and_greedy(std::span<const float> actual, std::span<const flo
     expect(greedy.select(actual, expected.size()) == expected_token, "Unexpected greedy token");
 }
 
+// Exercise the decoder with the same manager and page store used by the engine.
+template <class Decoder> struct TestRequests {
+    const Decoder &           model;
+    duckinfer::KVBlockManager blocks;
+
+    explicit TestRequests(const Decoder & decoder, std::optional<std::size_t> pages = std::nullopt) :
+        model(decoder),
+        blocks(decoder.make_page_store(pages)) {}
+
+    auto start_request() const { return model.bind_request(blocks.direct()); }
+
+    auto start_request_with_capacity(std::size_t tokens) const { return model.bind_request(blocks.require(tokens)); }
+};
+
 std::unique_ptr<duckinfer::model::DecoderModel> load_decoder(const std::filesystem::path & directory, Family family) {
     namespace model = duckinfer::model;
     const model::Checkpoint checkpoint(directory);
@@ -201,8 +218,9 @@ std::unique_ptr<duckinfer::model::DecoderModel> load_decoder(const std::filesyst
 void test_prefill_and_decode(Family family) {
     const duckinfer::test::TemporaryDirectory directory;
     write_checkpoint(directory.path(), family);
-    const auto model  = load_decoder(directory.path(), family);
-    const auto limits = model->limits();
+    const auto         model = load_decoder(directory.path(), family);
+    const TestRequests requests(*model);
+    const auto         limits = model->limits();
     expect(limits.vocabulary_size == 3 && limits.context_length == 8 && limits.eos_token_ids.size() == 1 &&
                limits.eos_token_ids.front() == 1,
            "The model did not preserve the checkpoint decoding limits");
@@ -220,16 +238,16 @@ void test_prefill_and_decode(Family family) {
     const float      head_scale     = family == Family::Qwen2 ? -1.0F : 2.0F;
     const std::array expected{ half_value * scale, second_feature * scale, head_scale * half_value * scale };
 
-    expect_logits(model->start_request()->forward(PROMPT), expected);
+    expect_logits(requests.start_request()->forward(PROMPT), expected);
 
-    const auto request = model->start_request();
+    const auto request = requests.start_request();
     static_cast<void>(request->forward(first_token));
-    expect(std::abs(model->start_request()->forward(next_token).at(0)) < 1e-5F,
+    expect(std::abs(requests.start_request()->forward(next_token).at(0)) < 1e-5F,
            "The new request used another request's cache");
     expect_logits(request->forward(next_token), expected);
 
     using duckinfer::model::CacheableDecoderRequest;
-    const auto   restored         = model->start_request();
+    const auto   restored         = requests.start_request();
     const auto & source           = dynamic_cast<const CacheableDecoderRequest &>(*request);
     auto &       restored_request = dynamic_cast<CacheableDecoderRequest &>(*restored);
     restored_request.restore_kv_block(*source.copy_kv_block(0, first_token.size()), first_token.size());
@@ -246,9 +264,10 @@ void test_long_context_attention(Family family) {
     write_checkpoint(
         directory.path(), family,
         { .position_dependent_attention = true, .context_length = PREFIX_LENGTHS.back(), .layer_count = 2 });
-    const auto model      = load_decoder(directory.path(), family);
-    const auto chunked    = model->start_request();
-    const auto sequential = model->start_request();
+    const auto         model = load_decoder(directory.path(), family);
+    const TestRequests requests(*model);
+    const auto         chunked    = requests.start_request();
+    const auto         sequential = requests.start_request();
 
     std::array<std::uint32_t, PREFIX_LENGTHS.back()> prompt{};
     for (std::size_t position = 0; position < prompt.size(); ++position) {
@@ -275,7 +294,7 @@ void test_long_context_attention(Family family) {
         const std::array expected{ x, y, head_scale * x };
         expect_logits_and_greedy(chunked->forward(segment), expected);
         expect_logits_and_greedy(sequential->forward(segment.last(1)), expected);
-        expect_logits_and_greedy(model->start_request()->forward(std::span(prompt).first(end)), expected);
+        expect_logits_and_greedy(requests.start_request()->forward(std::span(prompt).first(end)), expected);
         start = end;
     }
 }
@@ -297,15 +316,16 @@ void test_decode_batch(Family family) {
 
     const duckinfer::test::TemporaryDirectory directory;
     write_checkpoint(directory.path(), family, { .position_dependent_attention = true });
-    const auto model = load_decoder(directory.path(), family);
+    const auto         model = load_decoder(directory.path(), family);
+    const TestRequests requests(*model);
     expect(model->supports_decode_batch(), "The CPU decoder did not advertise batched decode");
 
     constexpr std::array<std::uint32_t, 5> PROMPT_A{ 0, 1, 2, 0, 1 };
     constexpr std::array<std::uint32_t, 2> PROMPT_B{ 2, 0 };
-    const auto                             request_a    = model->start_request();
-    const auto                             request_b    = model->start_request();
-    const auto                             standalone_a = model->start_request();
-    const auto                             standalone_b = model->start_request();
+    const auto                             request_a    = requests.start_request();
+    const auto                             request_b    = requests.start_request();
+    const auto                             standalone_a = requests.start_request();
+    const auto                             standalone_b = requests.start_request();
     static_cast<void>(request_a->forward(PROMPT_A));
     static_cast<void>(request_b->forward(PROMPT_B));
     static_cast<void>(standalone_a->forward(PROMPT_A));
@@ -345,7 +365,7 @@ void test_decode_batch(Family family) {
 
 constexpr std::size_t CPU_KV_PAGE_TOKENS = duckinfer::model::cpu::DenseDecoder::WORKING_KV_PAGE_TOKENS;
 
-duckinfer::model::cpu::DenseDecoder make_paging_decoder(Family family, std::size_t max_pages) {
+duckinfer::model::cpu::DenseDecoder make_paging_decoder(Family family) {
     namespace model = duckinfer::model;
     using model::llama::bind_model_tensors;
     using model::qwen2::bind_model_tensors;
@@ -361,7 +381,6 @@ duckinfer::model::cpu::DenseDecoder make_paging_decoder(Family family, std::size
             return model::cpu::DenseDecoder{
                 require_dense_config(config, "CPU"),
                 bind_model_tensors(config, tensors),
-                max_pages,
             };
         },
         checkpoint.family_config());
@@ -378,19 +397,21 @@ std::vector<std::uint32_t> paging_prompt(std::size_t length, std::size_t offset)
 
 void test_paged_decode_and_retirement(Family family) {
     using duckinfer::model::DecodeBatchRow;
-    const auto decoder    = make_paging_decoder(family, 4);
-    const auto standalone = make_paging_decoder(family, 2);
-    auto       a          = decoder.start_request();
-    auto       b          = decoder.start_request();
-    auto       prompt_a   = paging_prompt(CPU_KV_PAGE_TOKENS, 0);
-    auto       prompt_b   = paging_prompt((2 * CPU_KV_PAGE_TOKENS) - 1, 3);
+    const auto         decoder_model = make_paging_decoder(family);
+    const TestRequests decoder(decoder_model, 4);
+    const auto         standalone_model = make_paging_decoder(family);
+    const TestRequests standalone(standalone_model, 2);
+    auto               a        = decoder.start_request();
+    auto               b        = decoder.start_request();
+    auto               prompt_a = paging_prompt(CPU_KV_PAGE_TOKENS, 0);
+    auto               prompt_b = paging_prompt((2 * CPU_KV_PAGE_TOKENS) - 1, 3);
     expect_logits_and_greedy(a->forward(prompt_a), standalone.start_request()->forward(prompt_a));
     expect_logits_and_greedy(b->forward(prompt_b), standalone.start_request()->forward(prompt_b));
 
     const auto compare_batch = [&](const std::array<DecodeBatchRow, 2> & rows, auto & first_prompt,
                                    auto & second_prompt) {
-        const auto logits = decoder.forward_decode_batch(rows);
-        const auto vocab  = decoder.limits().vocabulary_size;
+        const auto logits = decoder.model.forward_decode_batch(rows);
+        const auto vocab  = decoder.model.limits().vocabulary_size;
         expect(logits.size() == rows.size() * vocab, "Paged decode batch returned the wrong logits shape");
         first_prompt.push_back(rows[0].previous_token);
         second_prompt.push_back(rows[1].previous_token);
@@ -411,12 +432,14 @@ void test_paged_decode_and_retirement(Family family) {
 }
 
 void test_cpu_page_admission_and_cancellation(Family family) {
-    constexpr auto CAPACITY   = CPU_KV_PAGE_TOKENS + 4;
-    const auto     decoder    = make_paging_decoder(family, 3);
-    const auto     standalone = make_paging_decoder(family, 2);
-    bool           oversized  = false;
+    constexpr auto     CAPACITY      = CPU_KV_PAGE_TOKENS + 4;
+    const auto         decoder_model = make_paging_decoder(family);
+    const TestRequests decoder(decoder_model, 3);
+    const auto         standalone_model = make_paging_decoder(family);
+    const TestRequests standalone(standalone_model, 2);
+    bool               oversized = false;
     try {
-        static_cast<void>(decoder.can_start_request((3 * CPU_KV_PAGE_TOKENS) + 1));
+        static_cast<void>(decoder.start_request_with_capacity((3 * CPU_KV_PAGE_TOKENS) + 1));
     } catch (const std::invalid_argument &) {
         oversized = true;
     }
@@ -425,11 +448,12 @@ void test_cpu_page_admission_and_cancellation(Family family) {
     auto       first  = decoder.start_request_with_capacity(CAPACITY);
     const auto prompt = paging_prompt(CPU_KV_PAGE_TOKENS + 1, 0);
     static_cast<void>(first->forward(std::span(prompt).first(CPU_KV_PAGE_TOKENS - 1)));
-    expect(!decoder.can_start_request(CAPACITY) && decoder.can_start_request(CPU_KV_PAGE_TOKENS),
+    expect(std::holds_alternative<duckinfer::KVBlockManager::Wait>(decoder.blocks.reserve(CAPACITY)) &&
+               decoder.blocks.usage().credited_pages == 2,
            "Prefill should leave one unreserved page while the first request waits to cross the boundary");
     expect_logits_and_greedy(first->forward(std::span(prompt).last(2)), standalone.start_request()->forward(prompt));
     first.reset();
-    expect(decoder.can_start_request(CAPACITY), "Cancellation left the waiting two-page request blocked");
+    expect(decoder.blocks.usage().credited_pages == 0, "Cancellation left the waiting two-page request blocked");
     const auto next        = decoder.start_request_with_capacity(CAPACITY);
     const auto next_prompt = paging_prompt(CPU_KV_PAGE_TOKENS + 2, 3);
     expect_logits_and_greedy(next->forward(next_prompt), standalone.start_request()->forward(next_prompt));
@@ -437,12 +461,14 @@ void test_cpu_page_admission_and_cancellation(Family family) {
 
 void test_paged_batch_capacity_rollback() {
     using duckinfer::model::DecodeBatchRow;
-    const auto decoder    = make_paging_decoder(Family::Qwen2, 3);
-    const auto standalone = make_paging_decoder(Family::Qwen2, 2);
-    auto       a          = decoder.start_request();
-    auto       b          = decoder.start_request();
-    auto       prompt_a   = paging_prompt(CPU_KV_PAGE_TOKENS, 0);
-    auto       prompt_b   = paging_prompt(CPU_KV_PAGE_TOKENS, 2);
+    const auto         decoder_model = make_paging_decoder(Family::Qwen2);
+    const TestRequests decoder(decoder_model, 3);
+    const auto         standalone_model = make_paging_decoder(Family::Qwen2);
+    const TestRequests standalone(standalone_model, 2);
+    auto               a        = decoder.start_request();
+    auto               b        = decoder.start_request();
+    auto               prompt_a = paging_prompt(CPU_KV_PAGE_TOKENS, 0);
+    auto               prompt_b = paging_prompt(CPU_KV_PAGE_TOKENS, 2);
     static_cast<void>(a->forward(prompt_a));
     static_cast<void>(b->forward(prompt_b));
 
@@ -458,12 +484,12 @@ void test_paged_batch_capacity_rollback() {
     const std::array rows{ DecodeBatchRow{ *a, 2 }, DecodeBatchRow{ *b, 1 } };
     // The first row can reserve the last page, but the second needs one too.
     expect_exhaustion([&] {
-        static_cast<void>(decoder.forward_decode_batch(rows));
+        static_cast<void>(decoder.model.forward_decode_batch(rows));
     });
 
     // A failed batch must return any pages reserved for earlier rows.
     const auto probe = std::span(prompt_a).first(1);
-    expect(decoder.can_start_request(probe.size()), "Failed batch retained the last free CPU page credit");
+    expect(decoder.blocks.usage().credited_pages == 2, "Failed batch retained the last free CPU page credit");
     expect_logits_and_greedy(decoder.start_request_with_capacity(probe.size())->forward(probe),
                              standalone.start_request()->forward(probe));
 
@@ -481,12 +507,13 @@ void test_paged_batch_capacity_rollback() {
 
 void test_paged_prefix_snapshot(Family family) {
     using duckinfer::model::CacheableDecoderRequest;
-    const auto decoder      = make_paging_decoder(family, 2);
-    const auto prompt       = paging_prompt(CPU_KV_PAGE_TOKENS + 4, 0);
-    const auto prefix_count = prompt.size() - 1;
-    const auto split        = CPU_KV_PAGE_TOKENS - 1;
-    const auto prefix       = std::span(prompt).first(prefix_count);
-    const auto suffix       = std::span(prompt).last(1);
+    const auto         decoder_model = make_paging_decoder(family);
+    const TestRequests decoder(decoder_model, 2);
+    const auto         prompt       = paging_prompt(CPU_KV_PAGE_TOKENS + 4, 0);
+    const auto         prefix_count = prompt.size() - 1;
+    const auto         split        = CPU_KV_PAGE_TOKENS - 1;
+    const auto         prefix       = std::span(prompt).first(prefix_count);
+    const auto         suffix       = std::span(prompt).last(1);
 
     const auto expected = decoder.start_request()->forward(prompt);
     auto       source   = decoder.start_request();
@@ -511,6 +538,16 @@ void test_paged_prefix_snapshot(Family family) {
     auto & whole_target   = dynamic_cast<CacheableDecoderRequest &>(*restored_whole);
     whole_target.restore_kv_block(*whole_prefix, prefix_count);
     expect_logits_and_greedy(restored_whole->forward(suffix), expected);
+    restored_whole.reset();
+
+    // If restoring a later prefix block fails, retry full prefill under the same admission.
+    auto   retry   = decoder.start_request_with_capacity(prompt.size());
+    auto & partial = dynamic_cast<CacheableDecoderRequest &>(*retry);
+    partial.restore_kv_block(*first, split);
+    partial.discard_restored_prefix();
+    const auto usage = decoder.blocks.usage();
+    expect(usage.credited_pages == 2 && usage.leased_pages == 0, "Prefix retry lost credits or retained pages");
+    expect_logits_and_greedy(retry->forward(prompt), expected);
 }
 
 #ifdef DUCKINFER_HAS_CUDA
@@ -527,8 +564,8 @@ void expect_cuda_logits(std::span<const float> cuda, std::span<const float> cpu,
     expect(greedy.select(cuda, cuda.size()) == greedy.select(cpu, cpu.size()), "CUDA greedy token differs from CPU");
 }
 
-void test_cuda_page_boundaries(const duckinfer::model::DecoderModel & cuda,
-                               const duckinfer::model::DecoderModel & cpu) {
+void test_cuda_page_boundaries(const TestRequests<duckinfer::model::cuda::CudaDenseDecoderModel> & cuda,
+                               const TestRequests<duckinfer::model::DecoderModel> &                cpu) {
     constexpr std::array<std::size_t, 6> LENGTHS{ 15, 16, 17, 31, 32, 33 };
     const auto                           prompt     = paging_prompt(LENGTHS.back(), 0);
     const auto                           sequential = cuda.start_request_with_capacity(prompt.size());
@@ -550,14 +587,14 @@ void test_cuda_page_boundaries(const duckinfer::model::DecoderModel & cuda,
     }
 }
 
-void test_cuda_page_admission_and_retirement(const duckinfer::model::DecoderModel & cuda,
-                                             const duckinfer::model::DecoderModel & cpu) {
+void test_cuda_page_admission_and_retirement(const TestRequests<duckinfer::model::cuda::CudaDenseDecoderModel> & cuda,
+                                             const TestRequests<duckinfer::model::DecoderModel> &                cpu) {
     constexpr auto A_CAPACITY = CUDA_KV_PAGE_TOKENS + 1;
     constexpr auto B_CAPACITY = CUDA_KV_PAGE_TOKENS;
     constexpr auto OVERSIZED  = 3 * CUDA_KV_PAGE_TOKENS + 1;
     bool           oversized  = false;
     try {
-        static_cast<void>(cuda.can_start_request(OVERSIZED));
+        static_cast<void>(cuda.start_request_with_capacity(OVERSIZED));
     } catch (const std::invalid_argument &) {
         oversized = true;
     }
@@ -565,7 +602,8 @@ void test_cuda_page_admission_and_retirement(const duckinfer::model::DecoderMode
 
     auto       a = cuda.start_request_with_capacity(A_CAPACITY);
     const auto b = cuda.start_request_with_capacity(B_CAPACITY);
-    expect(!cuda.can_start_request(1), "CUDA admitted a request after reserving all three pages");
+    expect(std::holds_alternative<duckinfer::KVBlockManager::Wait>(cuda.blocks.reserve(1)),
+           "CUDA admitted a request after reserving all three pages");
     bool exhausted = false;
     try {
         static_cast<void>(cuda.start_request_with_capacity(1));
@@ -586,7 +624,7 @@ void test_cuda_page_admission_and_retirement(const duckinfer::model::DecoderMode
                        "CUDA decode differs after crossing into the second page");
 
     a.reset();
-    expect(cuda.can_start_request(A_CAPACITY), "Retiring a CUDA request did not return its page credits");
+    expect(cuda.blocks.usage().credited_pages == 1, "Retiring a CUDA request did not return its page credits");
     const auto c        = cuda.start_request_with_capacity(A_CAPACITY);
     const auto c_prompt = paging_prompt(A_CAPACITY, 5);
     expect_cuda_logits(c->forward(c_prompt), cpu.start_request()->forward(c_prompt),
@@ -595,7 +633,8 @@ void test_cuda_page_admission_and_retirement(const duckinfer::model::DecoderMode
                        "CUDA request B changed after A retired and C reused its pages");
 }
 
-void test_cuda_page_snapshot(const duckinfer::model::DecoderModel & cuda, const duckinfer::model::DecoderModel & cpu) {
+void test_cuda_page_snapshot(const TestRequests<duckinfer::model::cuda::CudaDenseDecoderModel> & cuda,
+                             const TestRequests<duckinfer::model::DecoderModel> &                cpu) {
     using duckinfer::model::CacheableDecoderRequest;
     const auto prompt_count = 2 * CUDA_KV_PAGE_TOKENS + 2;
     const auto prefix_count = prompt_count - 1;
@@ -633,7 +672,8 @@ void test_cuda_paging(Family family, int device) {
     write_checkpoint(
         directory.path(), family,
         { .grouped_query_attention = true, .context_length = 4 * CUDA_KV_PAGE_TOKENS, .layer_count = LAYERS });
-    const auto              cpu = load_decoder(directory.path(), family);
+    const auto              cpu_model = load_decoder(directory.path(), family);
+    const TestRequests      cpu(*cpu_model);
     const model::Checkpoint checkpoint(directory.path());
     const auto              tensors = checkpoint.tensors();
     std::visit(
@@ -642,16 +682,52 @@ void test_cuda_paging(Family family, int device) {
             const auto bound = bind_model_tensors(config, tensors);
             {
                 const model::cuda::CudaDenseDecoderModel cuda(dense, bound, device, BOUNDARY_BUDGET_BYTES);
-                test_cuda_page_boundaries(cuda, *cpu);
+                test_cuda_page_boundaries(TestRequests(cuda), cpu);
             }
             const model::cuda::CudaDenseDecoderModel cuda(dense, bound, device, PRESSURE_BUDGET_BYTES);
-            test_cuda_page_admission_and_retirement(cuda, *cpu);
-            test_cuda_page_snapshot(cuda, *cpu);
+            const TestRequests                       cuda_requests(cuda);
+            test_cuda_page_admission_and_retirement(cuda_requests, cpu);
+            test_cuda_page_snapshot(cuda_requests, cpu);
         },
         checkpoint.family_config());
 }
 
 #endif
+
+void test_generation_lease_lifetime(Family family) {
+    const duckinfer::test::TemporaryDirectory directory;
+    write_checkpoint(directory.path(), family, { .context_length = 64 });
+    const duckinfer::ModelRunner     runner(duckinfer::model::Checkpoint(directory.path()),
+                                            { .kind = duckinfer::model::DeviceKind::Cpu });
+    // Token 1 makes both synthetic decoders emit EOS immediately.
+    const std::vector<std::uint32_t> prompt(17, 1);
+    const auto run = [&](duckinfer::PrefixCache & cache, std::optional<std::size_t> expected_hit) {
+        bool       prefilled    = false;
+        const auto check_prefix = [&](std::size_t tokens, std::optional<std::size_t> reused) {
+            prefilled        = true;
+            const auto usage = runner.cpu_kv_usage();
+            expect(tokens == 17 && reused == expected_hit, "Unexpected prefix reuse");
+            const auto restored_pages = expected_hit.value_or(0) / duckinfer::PrefixCache::BLOCK_TOKENS;
+            expect(usage && usage->credited_pages == 3 && usage->leased_pages == restored_pages,
+                   "Prefill must hold the whole budget and bind only the restored prefix");
+        };
+        auto generation = runner.try_start_generation(prompt, 17, cache, { .temperature = 0.0 }, check_prefix);
+        expect(prefilled && generation && generation->advance().reached_eos, "Expected early EOS");
+        generation.reset();
+        const auto usage = runner.cpu_kv_usage();
+        expect(usage && usage->credited_pages == 0 && usage->leased_pages == 0 && usage->allocated_pages == 2,
+               "Early EOS left working KV occupied or allocated the unused output page");
+    };
+
+    duckinfer::PrefixCache disabled(0);
+    run(disabled, std::nullopt);
+    expect(disabled.memory_usage().resident_blocks == 0, "Disabled cache retained a prefix");
+
+    duckinfer::PrefixCache prefix(4096);
+    run(prefix, 0);
+    run(prefix, 16);
+    expect(prefix.memory_usage().resident_blocks == 1, "Retirement discarded the independent prefix");
+}
 
 void test_decode_batch_sampling_failure() {
     using duckinfer::ModelRunner;
@@ -885,6 +961,8 @@ int main(int argc, char ** argv) {
         test_paged_batch_capacity_rollback();
         test_paged_prefix_snapshot(Family::Qwen2);
         test_paged_prefix_snapshot(Family::Llama);
+        test_generation_lease_lifetime(Family::Qwen2);
+        test_generation_lease_lifetime(Family::Llama);
         test_decode_batch_sampling_failure();
         test_runner_generation(Family::Qwen2);
         test_runner_generation(Family::Llama);

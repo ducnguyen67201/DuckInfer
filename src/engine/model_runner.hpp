@@ -2,10 +2,10 @@
 #define DUCKINFER_ENGINE_MODEL_RUNNER_HPP
 
 #include "backend/execution_backend.hpp"
+#include "engine/kv_cache/kv_block_manager.hpp"
 #include "model/checkpoint.hpp"
 #include "model/cpu/memory_budget.hpp"
 #include "model/cpu/memory_options.hpp"
-#include "model/cpu/paged_kv_cache.hpp"
 #include "model/decoder_model.hpp"
 #include "model/device.hpp"
 #include "sampling/sampling_config.hpp"
@@ -16,6 +16,7 @@
 #include <exception>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -24,7 +25,7 @@
 
 namespace duckinfer {
 
-class KVCacheManager;
+class PrefixCache;
 
 void              require_cpu_support(const model::FamilyConfig & config);
 void              require_decoder_device(model::DeviceSpec device);
@@ -80,15 +81,14 @@ class ModelRunner {
     std::optional<model::cpu::MemoryBudget> configure_cpu_memory(const model::cpu::MemoryOptions & options,
                                                                  std::size_t                       prefix_bytes,
                                                                  bool                              serving);
-    std::optional<model::cpu::KVPageUsage>  cpu_kv_usage() const;
+    std::optional<KVBlockUsage>             cpu_kv_usage() const;
 
     std::unique_ptr<model::DecoderRequest> start_request() const;
-    // Prefills a private decoder request. The runner must outlive the generation.
+    // Standalone generation skips prefix reuse. The runner must outlive the generation.
     Generation                             start_generation(std::span<const std::uint32_t> prompt,
                                                             std::size_t                    max_new_tokens,
                                                             const SamplingConfig &         sampling   = {},
-                                                            const PrefillHandler &         on_prefill = {},
-                                                            KVCacheManager *               kv_cache   = nullptr) const;
+                                                            const PrefillHandler &         on_prefill = {}) const;
     bool                                   supports_decode_batch() const noexcept;
     // Advances unfinished generations that have each sampled their first token.
     // A sampling error ends its row while the other generations continue.
@@ -97,17 +97,29 @@ class ModelRunner {
                                                     std::size_t                    max_new_tokens,
                                                     const SamplingConfig &         sampling   = {},
                                                     const TokenHandler &           on_token   = {},
-                                                    const PrefillHandler &         on_prefill = {},
-                                                    KVCacheManager *               kv_cache   = nullptr) const;
+                                                    const PrefillHandler &         on_prefill = {}) const;
     bool                                   is_eos_token(std::uint32_t token_id) const;
 
-    bool can_start_generation(std::size_t prompt_tokens, std::size_t max_new_tokens) const;
+    // Borrow the engine's cache during prefill only. An empty result leaves a waiting
+    // request untouched. Impossible budgets are invalid arguments.
+    std::optional<Generation> try_start_generation(std::span<const std::uint32_t> prompt,
+                                                   std::size_t                    max_new_tokens,
+                                                   PrefixCache &                  prefix_cache,
+                                                   const SamplingConfig &         sampling   = {},
+                                                   const PrefillHandler &         on_prefill = {}) const;
 
     bool                              has_embedding_weights() const;
     const BackendTensor &             embedding_weights() const;
     static constexpr std::string_view EMBEDDING_WEIGHT_NAME = "model.embed_tokens.weight";
 
   private:
+    // CPU launch sets the page limit after loading weights. Direct callers use the backend default.
+    struct WorkingKV {
+        std::mutex                    mutex;
+        std::optional<KVBlockManager> manager;
+    };
+
+    const KVBlockManager &      working_blocks(std::optional<std::size_t> max_pages = std::nullopt) const;
     const model::DecoderModel & decoder() const;
     model::DecoderLimits        generation_limits(std::size_t prompt_tokens, std::size_t max_new_tokens) const;
 
@@ -115,6 +127,7 @@ class ModelRunner {
     std::unique_ptr<BackendTensor>       embedding_weights_;
     std::unique_ptr<model::DecoderModel> decoder_;
     SamplingConfig                       model_sampling_defaults_;
+    std::unique_ptr<WorkingKV>           working_kv_ = std::make_unique<WorkingKV>();
 };
 
 }  // namespace duckinfer

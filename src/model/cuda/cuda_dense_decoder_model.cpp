@@ -1,5 +1,6 @@
 #include "model/cuda/cuda_dense_decoder_model.hpp"
 
+#include "engine/kv_cache/kv_block_manager.hpp"
 #include "model/cacheable_decoder_request.hpp"
 #include "model/cpu/cpu_ops.hpp"
 #include "model/cuda/cuda_ops.hpp"
@@ -223,7 +224,7 @@ struct LayerWeights {
     Projection          down;
 };
 
-static_assert(CudaKVPagePool::PAGE_TOKENS == ops::KV_PAGE_TOKENS);
+static_assert(CudaPageStore::PAGE_TOKENS == ops::KV_PAGE_TOKENS);
 
 std::size_t kv_row_width(const DenseLayerConfig & config) {
     return (config.hidden_size / config.num_attention_heads) * config.num_key_value_heads;
@@ -250,12 +251,12 @@ std::size_t kv_page_capacity(const DenseDecoderConfig & config, std::optional<st
     check_cuda(cudaMemGetInfo(&free_bytes, &total_bytes), "Query free CUDA memory after loading weights");
     const auto budget_bytes = budget_override ? std::min(*budget_override, free_bytes) :
                                                 std::min(DEFAULT_BUDGET_MIB * BYTES_PER_MIB, free_bytes / 2);
-    const auto page_bytes   = CudaKVPagePool::page_bytes(config.num_hidden_layers, kv_row_width(config.layer));
+    const auto page_bytes   = CudaPageStore::bytes_per_page(config.num_hidden_layers, kv_row_width(config.layer));
     if (budget_bytes < page_bytes) {
         throw std::invalid_argument("CUDA working KV budget cannot fit one page");
     }
     const auto context           = config.layer.max_position_embeddings;
-    const auto pages_per_request = 1 + ((context - 1) / CudaKVPagePool::PAGE_TOKENS);
+    const auto pages_per_request = 1 + ((context - 1) / CudaPageStore::PAGE_TOKENS);
     return std::min(budget_bytes / page_bytes, cpu::matrix_size(protocol::MAX_ACTIVE_GENERATIONS, pages_per_request));
 }
 
@@ -429,15 +430,10 @@ struct CudaDenseDecoderModel::Weights {
 
 class CudaDenseDecoderModel::Request final : public CacheableDecoderRequest {
   public:
-    Request(std::shared_ptr<const Weights> weights, std::shared_ptr<CudaKVPagePool> pool) :
+    Request(std::shared_ptr<const Weights> weights, std::unique_ptr<KVBlockLease> blocks) :
         weights_(std::move(weights)),
-        execution_(weights_->device),
-        cache_(std::move(pool)) {}
-
-    Request(std::shared_ptr<const Weights> weights, CudaKVPageCredit credit) :
-        weights_(std::move(weights)),
-        execution_(weights_->device),
-        cache_(std::move(credit)) {}
+        cache_(std::move(blocks), weights_->device, weights_->layers.size(), kv_row_width(weights_->config.layer)),
+        execution_(weights_->device) {}
 
     std::vector<float> forward(std::span<const std::uint32_t> token_ids) override {
         const auto & config       = weights_->config;
@@ -532,6 +528,11 @@ class CudaDenseDecoderModel::Request final : public CacheableDecoderRequest {
             throw;
         }
         return block;
+    }
+
+    void discard_restored_prefix() noexcept override {
+        cache_.rollback(0);
+        position_ = 0;
     }
 
     void restore_kv_block(const KVCacheBlock & block, std::size_t token_count) override {
@@ -642,8 +643,8 @@ class CudaDenseDecoderModel::Request final : public CacheableDecoderRequest {
     }
 
     std::shared_ptr<const Weights>    weights_;
-    Execution                         execution_;
     mutable CudaPagedKVCache          cache_;
+    Execution                         execution_;
     DeviceBuffer<std::uint32_t>       ids_;
     DeviceBuffer<float>               hidden_;
     DeviceBuffer<float>               normalized_;
@@ -667,9 +668,8 @@ CudaDenseDecoderModel::CudaDenseDecoderModel(const DenseDecoderConfig & config,
         throw std::invalid_argument("CUDA dense decoder layer tensor count must match its configuration");
     }
     const DeviceScope select(device);
-    weights_ = std::make_shared<Weights>(config, tensors, device);
-    kv_pool_ = std::make_shared<CudaKVPagePool>(device, config.num_hidden_layers, kv_row_width(config.layer),
-                                                kv_page_capacity(config, kv_budget_bytes));
+    weights_   = std::make_shared<Weights>(config, tensors, device);
+    max_pages_ = kv_page_capacity(config, kv_budget_bytes);
 }
 
 DecoderLimits CudaDenseDecoderModel::limits() const {
@@ -677,20 +677,19 @@ DecoderLimits CudaDenseDecoderModel::limits() const {
     return { config.vocab_size, config.layer.max_position_embeddings, config.eos_token_ids };
 }
 
-std::unique_ptr<DecoderRequest> CudaDenseDecoderModel::start_request() const {
-    return std::make_unique<Request>(weights_, kv_pool_);
-}
-
-bool CudaDenseDecoderModel::can_start_request(std::size_t token_capacity) const {
-    return kv_pool_->can_reserve_tokens(token_capacity);
-}
-
-std::unique_ptr<DecoderRequest> CudaDenseDecoderModel::start_request_with_capacity(std::size_t token_capacity) const {
-    auto credit = kv_pool_->try_reserve_tokens(token_capacity);
-    if (!credit) {
-        throw std::runtime_error("CUDA working KV credits are occupied by other requests");
+std::unique_ptr<KVPageStore> CudaDenseDecoderModel::make_page_store(std::optional<std::size_t> max_pages) const {
+    if (max_pages) {
+        throw std::invalid_argument("CPU working KV page limits cannot be applied to CUDA");
     }
-    return std::make_unique<Request>(weights_, std::move(*credit));
+    return std::make_unique<CudaPageStore>(weights_->device, weights_->layers.size(),
+                                           kv_row_width(weights_->config.layer), max_pages_);
+}
+
+std::unique_ptr<DecoderRequest> CudaDenseDecoderModel::bind_request(std::unique_ptr<KVBlockLease> blocks) const {
+    if (blocks && blocks->store().max_pages() > max_pages_) {
+        throw std::invalid_argument("Working KV store exceeds the CUDA decoder budget");
+    }
+    return std::make_unique<Request>(weights_, std::move(blocks));
 }
 
 }  // namespace duckinfer::model::cuda

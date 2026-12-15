@@ -1,4 +1,4 @@
-#include "engine/kv_cache/kv_cache_manager.hpp"
+#include "engine/kv_cache/prefix_cache.hpp"
 
 #include "model/cacheable_decoder_request.hpp"
 
@@ -22,17 +22,17 @@ std::size_t combine_hash(std::size_t seed, std::size_t value) {
 
 }  // namespace
 
-KVCacheManager::KVCacheManager(std::size_t max_resident_bytes) : max_resident_bytes_(max_resident_bytes) {}
+PrefixCache::PrefixCache(std::size_t max_resident_bytes) : max_resident_bytes_(max_resident_bytes) {}
 
-std::size_t KVCacheManager::PrefixLease::token_count() const {
+std::size_t PrefixCache::PrefixLease::token_count() const {
     return blocks_.size() * BLOCK_TOKENS;
 }
 
-std::span<const KVCacheManager::PinnedBlock> KVCacheManager::PrefixLease::blocks() const {
+std::span<const PrefixCache::PinnedBlock> PrefixCache::PrefixLease::blocks() const {
     return blocks_;
 }
 
-std::size_t KVCacheManager::PrefixHash::operator()(const PrefixKey & key) const noexcept {
+std::size_t PrefixCache::PrefixHash::operator()(const PrefixKey & key) const noexcept {
     std::size_t seed = 0;
     if (key.parent) {
         seed = combine_hash(key.parent->block_id, std::hash<std::uint64_t>{}(key.parent->generation));
@@ -43,15 +43,14 @@ std::size_t KVCacheManager::PrefixHash::operator()(const PrefixKey & key) const 
     return seed;
 }
 
-KVCacheManager::PrefixKey KVCacheManager::make_key(std::optional<BlockHandle>     parent,
-                                                   std::span<const std::uint32_t> tokens) {
+PrefixCache::PrefixKey PrefixCache::make_key(std::optional<BlockHandle> parent, std::span<const std::uint32_t> tokens) {
     assert(tokens.size() == BLOCK_TOKENS);
     PrefixKey key{ parent, {} };
     std::ranges::copy(tokens, key.tokens.begin());
     return key;
 }
 
-KVCacheManager::Slot * KVCacheManager::resolve(BlockHandle handle) {
+PrefixCache::Slot * PrefixCache::resolve(BlockHandle handle) {
     if (handle.block_id >= slots_.size()) {
         return nullptr;
     }
@@ -59,7 +58,7 @@ KVCacheManager::Slot * KVCacheManager::resolve(BlockHandle handle) {
     return slot.block && slot.generation == handle.generation ? &slot : nullptr;
 }
 
-std::optional<KVCacheManager::PinnedBlock> KVCacheManager::find(const PrefixKey & key) {
+std::optional<PrefixCache::PinnedBlock> PrefixCache::find(const PrefixKey & key) {
     const auto entry = prefix_index_.find(key);
     if (entry == prefix_index_.end()) {
         return std::nullopt;
@@ -72,8 +71,11 @@ std::optional<KVCacheManager::PinnedBlock> KVCacheManager::find(const PrefixKey 
     return PinnedBlock{ entry->second, slot->block };
 }
 
-KVCacheManager::PrefixLease KVCacheManager::acquire_prefix(std::span<const std::uint32_t> prompt,
-                                                           std::size_t                    max_reuse_tokens) {
+PrefixCache::PrefixLease PrefixCache::acquire_prefix(std::span<const std::uint32_t> prompt,
+                                                     std::size_t                    max_reuse_tokens) {
+    if (prefix_index_.empty()) {
+        return {};
+    }
     PrefixLease                lease;
     std::optional<BlockHandle> parent;
     const auto                 block_count = std::min(prompt.size(), max_reuse_tokens) / BLOCK_TOKENS;
@@ -89,8 +91,8 @@ KVCacheManager::PrefixLease KVCacheManager::acquire_prefix(std::span<const std::
     return lease;
 }
 
-void KVCacheManager::publish_prefill(std::span<const std::uint32_t> prompt, const CopyBlock & copy_block) {
-    if (max_resident_bytes_ == 0) {
+void PrefixCache::publish_prefill(std::span<const std::uint32_t> prompt, const CopyBlock & copy_block) {
+    if (!enabled()) {
         return;
     }
 
@@ -113,12 +115,12 @@ void KVCacheManager::publish_prefill(std::span<const std::uint32_t> prompt, cons
     }
 }
 
-KVCacheManager::MemoryUsage KVCacheManager::memory_usage() const {
+PrefixCache::MemoryUsage PrefixCache::memory_usage() const {
     return { prefix_index_.size(), resident_bytes_, max_resident_bytes_ };
 }
 
-std::optional<KVCacheManager::PinnedBlock> KVCacheManager::insert(const PrefixKey &                          key,
-                                                                  std::unique_ptr<const model::KVCacheBlock> block) {
+std::optional<PrefixCache::PinnedBlock> PrefixCache::insert(const PrefixKey &                          key,
+                                                            std::unique_ptr<const model::KVCacheBlock> block) {
     const auto bytes = block ? block->size_bytes() : 0;
     if (bytes == 0 || bytes > max_resident_bytes_) {
         return std::nullopt;
@@ -150,7 +152,7 @@ std::optional<KVCacheManager::PinnedBlock> KVCacheManager::insert(const PrefixKe
     return PinnedBlock{ handle, slot.block };
 }
 
-bool KVCacheManager::evict_leaf() {
+bool PrefixCache::evict_leaf() {
     Slot * oldest = nullptr;
     for (auto & slot : slots_) {
         if (slot.block && slot.children == 0 && slot.block.use_count() == 1 &&
@@ -174,7 +176,7 @@ bool KVCacheManager::evict_leaf() {
     return true;
 }
 
-std::size_t KVCacheManager::vacant_slot() {
+std::size_t PrefixCache::vacant_slot() {
     for (std::size_t index = 0; index < slots_.size(); ++index) {
         const auto & slot = slots_[index];
         if (!slot.block && slot.generation != std::numeric_limits<std::uint64_t>::max()) {

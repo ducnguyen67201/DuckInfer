@@ -57,6 +57,8 @@ The CUDA decoder uses up to the lesser of 2,048 MiB and half the free device mem
 
 ### Verify CUDA KV paging
 
+The [engine-owned block manager](/docs/architecture/cpp-module-design.md#working-kv-admission) still needs NVIDIA verification. The following results cover the earlier decoder-owned pool.
+
 On December 13, 2026, the CUDA kernel and native decoder fixtures passed on Ubuntu 24.04 x86-64 with an NVIDIA Tesla T4, driver 580.82.07 and CUDA 13.0.88. The native fixture compared synthetic Qwen2 and Llama checkpoints against CPU. A separate FP32 comparison used the same pinned Qwen2.5-0.5B-Instruct checkpoint on the paged and contiguous CUDA builds. Greedy IDs and logits matched at every generation step, and both builds streamed identical text for each prompt.
 
 The mixed-length run measured aggregate serving throughput and sampled whole-device VRAM. It did not isolate working KV allocations. Separate checks remain for Compute Sanitizer, HTTP cancellation and HTTP prefix reuse on CUDA.

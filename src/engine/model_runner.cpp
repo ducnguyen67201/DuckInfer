@@ -1,14 +1,14 @@
 #include "model_runner.hpp"
 
 #include "backend/execution_backend.hpp"
-#include "engine/kv_cache/kv_cache_manager.hpp"
+#include "engine/kv_cache/kv_block_manager.hpp"
+#include "engine/kv_cache/prefix_cache.hpp"
 #include "model/cacheable_decoder_request.hpp"
 #include "model/checkpoint.hpp"
 #include "model/cpu/available_memory.hpp"
 #include "model/cpu/dense_decoder_model.hpp"
 #include "model/cpu/memory_budget.hpp"
 #include "model/cpu/memory_options.hpp"
-#include "model/cpu/paged_kv_cache.hpp"
 #include "model/decoder_model.hpp"
 #include "model/device.hpp"
 #include "model/family_config.hpp"
@@ -33,6 +33,7 @@
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <optional>
 #include <span>
@@ -123,11 +124,11 @@ std::unique_ptr<model::DecoderModel> make_decoder(const model::Checkpoint & chec
 std::vector<float> prefill_with_cache(model::CacheableDecoderRequest & request,
                                       std::span<const std::uint32_t>   prompt,
                                       std::size_t                      reused_tokens,
-                                      KVCacheManager &                 kv_cache) {
+                                      PrefixCache &                    prefix_cache) {
     auto logits = request.forward(prompt.subspan(reused_tokens));
     try {
-        kv_cache.publish_prefill(prompt, [&request](std::size_t position) {
-            return request.copy_kv_block(position, KVCacheManager::BLOCK_TOKENS);
+        prefix_cache.publish_prefill(prompt, [&request](std::size_t position) {
+            return request.copy_kv_block(position, PrefixCache::BLOCK_TOKENS);
         });
     } catch (const std::bad_alloc &) {
         // A successful prefill can still be used if retaining a copy fails.
@@ -221,19 +222,31 @@ std::optional<model::cpu::MemoryBudget> ModelRunner::configure_cpu_memory(const 
         }
         return std::nullopt;
     }
-    auto &     decoder  = cpu->decoder();
-    const auto snapshot = model::cpu::available_memory();
-    const auto costs    = model::cpu::estimate_memory_costs(decoder.config(), prefix_bytes, serving);
-    auto       plan     = model::cpu::plan_memory(snapshot, options, costs);
-    decoder.configure_kv_pool(plan.max_pages);
+    const auto & decoder  = cpu->decoder();
+    const auto   snapshot = model::cpu::available_memory();
+    const auto   costs    = model::cpu::estimate_memory_costs(decoder.config(), prefix_bytes, serving);
+    auto         plan     = model::cpu::plan_memory(snapshot, options, costs);
+    working_blocks(plan.max_pages);
     return plan;
 }
 
-std::optional<model::cpu::KVPageUsage> ModelRunner::cpu_kv_usage() const {
-    if (auto * cpu = dynamic_cast<model::cpu::DenseDecoderModel *>(decoder_.get())) {
-        return cpu->decoder().kv_usage();
+const KVBlockManager & ModelRunner::working_blocks(std::optional<std::size_t> max_pages) const {
+    const std::lock_guard lock(working_kv_->mutex);
+    auto &                manager = working_kv_->manager;
+    if (!manager) {
+        manager.emplace(decoder().make_page_store(max_pages));
+    } else if (max_pages) {
+        throw std::logic_error("CPU working KV pool has already been configured");
     }
-    return std::nullopt;
+    return *manager;
+}
+
+std::optional<KVBlockUsage> ModelRunner::cpu_kv_usage() const {
+    if (dynamic_cast<model::cpu::DenseDecoderModel *>(decoder_.get()) == nullptr) {
+        return std::nullopt;
+    }
+    const std::lock_guard lock(working_kv_->mutex);
+    return working_kv_->manager ? working_kv_->manager->usage() : KVBlockUsage{};
 }
 
 const model::DecoderModel & ModelRunner::decoder() const {
@@ -244,7 +257,7 @@ const model::DecoderModel & ModelRunner::decoder() const {
 }
 
 std::unique_ptr<model::DecoderRequest> ModelRunner::start_request() const {
-    return decoder().start_request();
+    return decoder().bind_request(working_blocks().direct());
 }
 
 ModelRunner::Generation::Generation(std::unique_ptr<model::DecoderRequest> request,
@@ -294,39 +307,51 @@ model::DecoderLimits ModelRunner::generation_limits(std::size_t prompt_tokens, s
     return limits;
 }
 
-bool ModelRunner::can_start_generation(std::size_t prompt_tokens, std::size_t max_new_tokens) const {
-    static_cast<void>(generation_limits(prompt_tokens, max_new_tokens));
-    return decoder().can_start_request(prompt_tokens + max_new_tokens);
-}
-
 ModelRunner::Generation ModelRunner::start_generation(std::span<const std::uint32_t> prompt,
                                                       std::size_t                    max_new_tokens,
                                                       const SamplingConfig &         sampling,
-                                                      const PrefillHandler &         on_prefill,
-                                                      KVCacheManager *               kv_cache) const {
-    const auto limits         = generation_limits(prompt.size(), max_new_tokens);
-    const auto token_capacity = prompt.size() + max_new_tokens;
+                                                      const PrefillHandler &         on_prefill) const {
+    PrefixCache disabled(0);
+    auto        generation = try_start_generation(prompt, max_new_tokens, disabled, sampling, on_prefill);
+    if (!generation) {
+        throw KVCapacityBusy("Other requests hold the required working KV pages");
+    }
+    return std::move(*generation);
+}
+
+std::optional<ModelRunner::Generation> ModelRunner::try_start_generation(std::span<const std::uint32_t> prompt,
+                                                                         std::size_t                    max_new_tokens,
+                                                                         PrefixCache &                  prefix_cache,
+                                                                         const SamplingConfig &         sampling,
+                                                                         const PrefillHandler & on_prefill) const {
+    const auto limits    = generation_limits(prompt.size(), max_new_tokens);
+    auto       admission = working_blocks().reserve(prompt.size() + max_new_tokens);
+    if (std::holds_alternative<KVBlockManager::Wait>(admission)) {
+        return std::nullopt;
+    }
+    if (const auto * rejected = std::get_if<KVBlockManager::Reject>(&admission)) {
+        throw std::invalid_argument(rejected->reason);
+    }
+    auto blocks = std::move(std::get<KVBlockManager::Ready>(admission).lease);
 
     TokenSampler sampler(merge_sampling_config(model_sampling_defaults_, sampling), prompt);
-    Generation   generation(decoder().start_request_with_capacity(token_capacity), std::move(sampler), limits,
-                            max_new_tokens);
+    Generation   generation(decoder().bind_request(std::move(blocks)), std::move(sampler), limits, max_new_tokens);
     auto &       request = generation.request_;
 
     auto * cache_request =
-        kv_cache == nullptr ? nullptr : dynamic_cast<model::CacheableDecoderRequest *>(request.get());
+        prefix_cache.enabled() ? dynamic_cast<model::CacheableDecoderRequest *>(request.get()) : nullptr;
     std::optional<std::size_t> reused_tokens;
     if (cache_request != nullptr) {
         reused_tokens = 0;
         try {
-            const auto prefix = kv_cache->acquire_prefix(prompt, prompt.size() - 1);
+            const auto prefix = prefix_cache.acquire_prefix(prompt, prompt.size() - 1);
             for (const auto & pinned : prefix.blocks()) {
-                cache_request->restore_kv_block(*pinned.block, KVCacheManager::BLOCK_TOKENS);
+                cache_request->restore_kv_block(*pinned.block, PrefixCache::BLOCK_TOKENS);
             }
             reused_tokens = prefix.token_count();
         } catch (const std::bad_alloc &) {
-            // A request can fall back to full prefill if restoring its private copy fails.
-            request.reset();
-            request       = decoder().start_request_with_capacity(token_capacity);
+            // Retry full prefill without relinquishing this request's admission credits.
+            cache_request->discard_restored_prefix();
             cache_request = nullptr;
         }
     }
@@ -334,9 +359,9 @@ ModelRunner::Generation ModelRunner::start_generation(std::span<const std::uint3
         on_prefill(prompt.size(), reused_tokens);
     }
 
-    generation.prefill_logits_ = cache_request != nullptr ?
-                                     prefill_with_cache(*cache_request, prompt, reused_tokens.value_or(0), *kv_cache) :
-                                     request->forward(prompt);
+    generation.prefill_logits_ =
+        cache_request != nullptr ? prefill_with_cache(*cache_request, prompt, reused_tokens.value_or(0), prefix_cache) :
+                                   request->forward(prompt);
     return generation;
 }
 
@@ -389,9 +414,8 @@ std::vector<std::uint32_t> ModelRunner::generate(std::span<const std::uint32_t> 
                                                  std::size_t                    max_new_tokens,
                                                  const SamplingConfig &         sampling,
                                                  const TokenHandler &           on_token,
-                                                 const PrefillHandler &         on_prefill,
-                                                 KVCacheManager *               kv_cache) const {
-    auto generation = start_generation(prompt, max_new_tokens, sampling, on_prefill, kv_cache);
+                                                 const PrefillHandler &         on_prefill) const {
+    auto generation = start_generation(prompt, max_new_tokens, sampling, on_prefill);
     for (;;) {
         const auto step = generation.advance();
         if (step.reached_eos || (on_token && !on_token(step.token_id)) || step.finished) {
