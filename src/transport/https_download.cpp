@@ -31,7 +31,10 @@ constexpr long MIN_BYTES_PER_SECOND     = 1;
 constexpr long MAX_REDIRECTS            = 10;
 constexpr long OPTIONAL_TIMEOUT_SECONDS = 3;
 
-enum class MissingResponse : std::uint8_t { Error, Allowed };
+enum class MissingResponse : std::uint8_t {
+    Error,
+    Allowed
+};
 
 void check_curl(CURLcode result, std::string_view action) {
     if (result != CURLE_OK) {

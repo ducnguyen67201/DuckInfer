@@ -49,7 +49,10 @@ struct GatewayArguments {
     std::chrono::milliseconds timeout;
 };
 
-enum class TokenizeOutput : std::uint8_t { Json, DecodedText };
+enum class TokenizeOutput : std::uint8_t {
+    Json,
+    DecodedText
+};
 
 struct TokenizeArguments {
     std::string_view source;

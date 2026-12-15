@@ -72,7 +72,11 @@ constexpr std::size_t          MAX_OUTBOUND_BYTES     = 262'144;
 constexpr std::uint32_t        MAX_HEADER_BYTES       = 8'192;
 constexpr std::chrono::seconds HTTP_REQUEST_TIMEOUT{ 10 };
 
-enum class HttpRoute : std::uint8_t { Generate, ChatCompletions, Unknown };
+enum class HttpRoute : std::uint8_t {
+    Generate,
+    ChatCompletions,
+    Unknown
+};
 
 HttpRoute route_for_target(beast::string_view target) {
     if (target == "/generate") {

@@ -16,7 +16,11 @@ struct DownloadProgress {
 
 using DownloadProgressCallback = std::function<void(const DownloadProgress &)>;
 
-enum class OptionalDownloadStatus : std::uint8_t { Downloaded, NotFound, Unavailable };
+enum class OptionalDownloadStatus : std::uint8_t {
+    Downloaded,
+    NotFound,
+    Unavailable
+};
 
 // Streams a public HTTPS response to a staging file. A failed download can leave partial bytes.
 // Progress is best-effort. The total is absent when libcurl has no positive size.

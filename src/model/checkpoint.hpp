@@ -32,7 +32,10 @@ std::string_view checkpoint_field_name(CheckpointField field);
 
 using CheckpointConfigCheck = std::function<void(const FamilyConfig &)>;
 
-enum class GenerationDefaultsMode : std::uint8_t { Skip, Read };
+enum class GenerationDefaultsMode : std::uint8_t {
+    Skip,
+    Read
+};
 
 // Owns a local checkpoint's config and host weight buffer. Tensor views borrow
 // their bytes from this object.
