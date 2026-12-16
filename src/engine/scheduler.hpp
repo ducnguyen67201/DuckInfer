@@ -12,16 +12,19 @@
 
 namespace duckinfer {
 
-// Single writer. Slots refer to engine request records, never to device resources.
+// Chooses which requests run next. The engine thread alone updates the queues.
+// Each slot indexes a request owned by GenerationManager.
 class Scheduler {
   public:
     using Slot = std::size_t;
 
+    // BatchedDecode advances all running requests together. RoundRobin advances one at a time.
     enum class Mode : std::uint8_t {
         BatchedDecode,
         RoundRobin
     };
 
+    // Waiting and Running share the slot limit. A terminal state frees the slot for reuse.
     enum class RequestState : std::uint8_t {
         Unused,
         Waiting,
@@ -31,7 +34,8 @@ class Scheduler {
         Failed
     };
 
-    // Copy the selected slot IDs so retiring one request cannot shift the others.
+    // One turn selects a prompt for prefill or a set of requests for decode.
+    // The turn owns a copy of the slot IDs so retirement cannot change the selection.
     class Turn {
       public:
         Turn() = default;
@@ -54,15 +58,20 @@ class Scheduler {
 
     bool empty() const { return waiting_.empty() && running_.empty(); }
 
-    // A retired slot is immediately reusable. Its outcome remains visible until the next submission there.
+    // A retired slot keeps its outcome until the next submission there.
     RequestState state(Slot slot) const { return slots_.at(slot).state; }
 
+    // Queue a new request in Waiting. A full scheduler returns nullopt.
     std::optional<Slot> submit();
-    Turn                next();
-    // A blocked prefill stays at the front. Only existing owners can free capacity.
-    Turn                blocked();
-    void                keep_running(Slot slot);
-    [[nodiscard]] bool  retire(Slot slot, RequestState outcome);
+
+    // Select work for this turn. If prefill lacks KV credits, blocked() keeps the prompt
+    // at the front and selects running requests that can eventually release credits.
+    Turn next();
+    Turn blocked();
+
+    // Keep a request in rotation after a token, or retire it on finish, cancellation or failure.
+    void               keep_running(Slot slot);
+    [[nodiscard]] bool retire(Slot slot, RequestState outcome);
 
   private:
     struct SlotInfo {

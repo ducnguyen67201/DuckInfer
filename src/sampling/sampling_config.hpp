@@ -8,6 +8,7 @@
 
 namespace duckinfer {
 
+// Options for choosing the next token. An absent field leaves room for a model default.
 struct SamplingConfig {
     std::optional<double>        temperature        = std::nullopt;
     std::optional<std::uint32_t> top_k              = std::nullopt;
@@ -19,12 +20,14 @@ struct SamplingConfig {
     friend bool operator==(const SamplingConfig &, const SamplingConfig &) = default;
 };
 
+// If temperature is omitted, use 1.0 with an active filter and 0.0 for greedy selection otherwise.
 inline double effective_temperature(const SamplingConfig & config) {
     const bool has_filter = config.top_k.value_or(0) != 0 || config.min_p.value_or(0.0) > 0.0 ||
                             config.top_p.value_or(1.0) < 1.0;
     return config.temperature.value_or(has_filter ? 1.0 : 0.0);
 }
 
+// Reject nonfinite and out-of-range values before the sampler uses them.
 inline void validate_sampling_config(const SamplingConfig & config) {
     if (config.temperature && (!std::isfinite(*config.temperature) || *config.temperature < 0.0)) {
         throw std::invalid_argument("temperature must be a finite nonnegative number");
@@ -43,6 +46,7 @@ inline void validate_sampling_config(const SamplingConfig & config) {
     }
 }
 
+// Apply overrides field by field. An explicit zero still overrides the model's value.
 inline SamplingConfig merge_sampling_config(
     const SamplingConfig & model_defaults,
     const SamplingConfig & request_overrides

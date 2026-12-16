@@ -11,11 +11,13 @@
 
 namespace duckinfer::model::cpu {
 
+// Borrow matching rows of keys and values for one layer within a single CPU page.
 struct KVRows {
     std::span<const float> keys;
     std::span<const float> values;
 };
 
+// Owns FP32 pages in RAM. Each page holds all layers, with keys followed by values per layer.
 class CpuPageStore final : public KVPageStore {
   public:
     CpuPageStore(
@@ -31,6 +33,7 @@ class CpuPageStore final : public KVPageStore {
 
     static constexpr std::size_t metadata_per_page() { return sizeof(Page); }
 
+    // First use allocates the page. Unbinding keeps its storage available for reuse.
     void bind(KVBlockHandle block) override;
     void unbind(KVBlockHandle block) noexcept override;
 
@@ -52,7 +55,8 @@ class CpuPageStore final : public KVPageStore {
     std::size_t       allocated_pages_ = 0;
 };
 
-// The lease can begin with immutable prefix pages. A single worker writes the private tail.
+// One request owns a lease that can begin with immutable prefix pages.
+// A single worker writes the private tail and tracks the written length of each layer.
 class PagedKVCache {
   public:
     explicit PagedKVCache(std::unique_ptr<KVBlockLease> blocks);
@@ -62,17 +66,21 @@ class PagedKVCache {
     PagedKVCache(PagedKVCache &&)                  = delete;
     PagedKVCache & operator=(PagedKVCache &&)      = delete;
 
-    // Reserve the entire new extent before any layer appends. A failed reservation leaves the table unchanged.
+    // Reserve the total length before any layer appends. Failure leaves the table unchanged.
     void reserve(std::size_t total_token_count);
+
+    // Append complete rows at the layer's current length, splitting them at page boundaries.
     void append(
         std::size_t            layer,
         std::size_t            start_position,
         std::span<const float> keys,
         std::span<const float> values
     );
+
+    // Roll all layers back together while preserving shared pages.
     void truncate(std::size_t token_count) noexcept;
 
-    // Return only written rows, clipped to a single physical page. The spans borrow the leased page.
+    // Borrow written rows up to the page boundary. The spans depend on the page lease.
     KVRows      read(std::size_t layer, std::size_t start_position, std::size_t max_tokens) const;
     std::size_t token_count(std::size_t layer) const;
 

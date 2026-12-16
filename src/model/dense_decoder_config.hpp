@@ -10,6 +10,7 @@
 
 namespace duckinfer::model {
 
+// Select the normalization formula and use epsilon for numerical stability.
 enum class NormKind : std::uint8_t {
     RmsNorm,
     LayerNorm
@@ -20,6 +21,7 @@ struct NormConfig {
     double   epsilon;
 };
 
+// Dimensions and position settings shared by every transformer layer in the decoder.
 struct DenseLayerConfig {
     std::size_t hidden_size;
     std::size_t intermediate_size;
@@ -30,6 +32,7 @@ struct DenseLayerConfig {
     double      rope_theta;
 };
 
+// One layer borrows named checkpoint tensors. A null bias means that projection omits it.
 struct DenseLayerTensors {
     const TensorView & input_norm;
     const TensorView & post_attention_norm;
@@ -45,6 +48,7 @@ struct DenseLayerTensors {
     const TensorView * value_bias = nullptr;
 };
 
+// The decoder combines the layer settings with model-wide vocabulary and stopping rules.
 struct DenseDecoderConfig {
     DenseLayerConfig           layer;
     std::size_t                num_hidden_layers;
@@ -53,6 +57,7 @@ struct DenseDecoderConfig {
     std::vector<std::uint32_t> eos_token_ids;
 };
 
+// Convert a family's parsed config into the layout used by both CPU and CUDA decoders.
 template <typename FamilyConfig>
 DenseDecoderConfig dense_decoder_config(const FamilyConfig & config, NormConfig normalization) {
     return {
@@ -80,6 +85,7 @@ struct DenseModelTensors {
     std::vector<DenseLayerTensors> layers;
 };
 
+// Check layer dimensions, attention head grouping and the FP32 range of epsilon and RoPE theta.
 void require_dense_support(const DenseDecoderConfig & config, std::string_view model_and_device);
 
 bool is_positive_float(double value);

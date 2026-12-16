@@ -12,6 +12,8 @@
 
 namespace duckinfer {
 
+// A block table stores these handles. The epoch identifies the pool. The generation changes
+// each time the pool reuses a page ID.
 struct KVBlockHandle {
     std::size_t   id;
     std::uint64_t generation;
@@ -20,6 +22,8 @@ struct KVBlockHandle {
     friend bool operator==(const KVBlockHandle &, const KVBlockHandle &) = default;
 };
 
+// Pool snapshot. Allocated pages have backing memory, leased pages have active readers or
+// writers, and credits reserve room for requests to grow.
 struct KVBlockUsage {
     std::size_t page_bytes;
     std::size_t max_pages;
@@ -32,7 +36,8 @@ struct KVBlockUsage {
     std::size_t prefix_budget_bytes;
 };
 
-// Device addresses stay in the backend. The manager serializes binding, release and accounting.
+// A CPU or CUDA store binds logical handles to memory in RAM or VRAM.
+// The manager serializes binding, release and accounting.
 class KVPageStore {
   public:
     KVPageStore(
@@ -65,6 +70,7 @@ class KVPageStore {
     std::string device_;
 };
 
+// An immediate reservation would fit after other requests return their credits.
 class KVCapacityBusy : public std::runtime_error {
   public:
     using std::runtime_error::runtime_error;
@@ -73,26 +79,34 @@ class KVCapacityBusy : public std::runtime_error {
 struct KVBlockState;
 struct KVBlockTable;
 
-// A lease keeps one manager-owned table alive. Only one worker may grow or truncate it at a time.
+// One request holds this lease for the lifetime of its block table. Unless quarantined,
+// destruction returns its credits and drops its page references. Only one worker may
+// grow or truncate the table at a time.
 class KVBlockLease {
   public:
     ~KVBlockLease();
     KVBlockLease(const KVBlockLease &)             = delete;
     KVBlockLease & operator=(const KVBlockLease &) = delete;
 
-    KVPageStore &                  store() const noexcept;
+    KVPageStore & store() const noexcept;
+
+    // Token p uses table[p / page_tokens] at slot p % page_tokens.
     // Reacquire the view after reserve or truncate.
     std::span<const KVBlockHandle> block_table() const noexcept;
-    // Before binding a decoder, attach full matches and leave one token for logits.
-    std::size_t                    attach_prefix(std::span<const std::uint32_t> prompt);
+
+    // Before binding a decoder, share matching full pages and leave at least one token for logits.
+    std::size_t attach_prefix(std::span<const std::uint32_t> prompt);
     // Publish only after all layers have completed the prompt, including any GPU work.
-    void                           publish_prefix(std::span<const std::uint32_t> prompt);
-    std::size_t                    shared_tokens() const noexcept;
-    bool                           prefix_enabled() const noexcept;
-    void                           reserve(std::size_t total_tokens);
-    void                           truncate(std::size_t committed_tokens) noexcept;
+    void        publish_prefix(std::span<const std::uint32_t> prompt);
+    std::size_t shared_tokens() const noexcept;
+    bool        prefix_enabled() const noexcept;
+
+    // Bind pages as the request grows. Truncation keeps shared pages and all committed tokens.
+    void reserve(std::size_t total_tokens);
+    void truncate(std::size_t committed_tokens) noexcept;
+
     // A failed device drain makes reuse unsafe for the rest of this manager's lifetime.
-    void                           poison() noexcept;
+    void poison() noexcept;
 
   private:
     friend class KVBlockManager;
@@ -102,14 +116,18 @@ class KVBlockLease {
     KVBlockTable &                table_;
 };
 
+// Manages page credits, request block tables and reusable prefixes for one shared KV pool.
 class KVBlockManager {
   public:
+    // The caller takes ownership of a lease covering the full prompt and output budget.
     struct Ready {
         std::unique_ptr<KVBlockLease> lease;
     };
 
+    // Retry after other requests release capacity.
     struct Wait {};
 
+    // The requested capacity is invalid even if every page is free.
     struct Reject {
         std::string reason;
     };
@@ -118,9 +136,10 @@ class KVBlockManager {
 
     explicit KVBlockManager(std::unique_ptr<KVPageStore> store, std::size_t prefix_bytes = 0);
 
-    // Ready holds the entire prompt and output budget. Wait and Reject consume no credits.
-    [[nodiscard]] Admission       reserve(std::size_t token_capacity) const;
-    // Standalone callers either require immediate admission or pay for pages as they grow.
+    // Reserve credits up front. Only Ready consumes credits, and pages are bound on demand.
+    [[nodiscard]] Admission reserve(std::size_t token_capacity) const;
+
+    // require() throws on unsuccessful admission. direct() takes credits as the table grows.
     std::unique_ptr<KVBlockLease> require(std::size_t token_capacity) const;
     std::unique_ptr<KVBlockLease> direct() const;
     KVBlockUsage                  usage() const;

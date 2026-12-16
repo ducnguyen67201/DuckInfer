@@ -8,6 +8,7 @@
 
 namespace duckinfer::cli {
 
+// List cached models or remove a model by ID. Return false for an unrecognized invocation.
 bool manage_models(
     std::span<const char * const>   arguments,
     std::ostream &                  out,

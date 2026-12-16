@@ -10,6 +10,8 @@
 
 namespace duckinfer {
 
+// A prepared tensor keeps a copy of its shape, type and logical byte count.
+// The concrete backend supplies the storage, which may include alignment padding.
 class BackendTensor {
   public:
     virtual ~BackendTensor() = default;
@@ -35,6 +37,7 @@ class BackendTensor {
     std::size_t              byte_size_;
 };
 
+// Transfer checkpoint tensors to backend storage and copy their logical bytes back to the host.
 class ExecutionBackend {
   public:
     virtual ~ExecutionBackend() = default;

@@ -22,7 +22,7 @@ namespace duckinfer {
 
 class EngineClient;
 
-// A dedicated thread relays queued work to the engine and invokes result callbacks.
+// One worker thread owns the engine client, relays queued requests and invokes result callbacks.
 class EngineWorker {
   public:
     using EventHandler      = std::function<void(protocol::Event)>;
@@ -33,16 +33,20 @@ class EngineWorker {
     EngineWorker(std::string endpoint, EventHandler on_event, ErrorHandler on_error);
     ~EngineWorker();
 
+    // Both enqueue calls return false if the queue is full or the worker is stopping.
     bool enqueue_request(protocol::Submit request);
+    // Generation callbacks run on the worker thread. The gateway posts replies to its I/O thread.
     bool enqueue_generation(
         protocol::Generate                      request,
         GenerationHandler                       deliver,
         TokenHandler                            on_token  = {},
         std::shared_ptr<const std::atomic_bool> cancelled = {}
     );
+    // Drop queued WebSocket submissions on disconnect. Chat streams use the shared cancel flag.
     void discard(std::span<const protocol::EngineRequestId> request_ids);
 
   private:
+    // Keep each chat's callbacks and shared cancellation flag with its queued request.
     struct PendingGeneration {
         protocol::Generate                      request;
         GenerationHandler                       deliver;
@@ -50,6 +54,7 @@ class EngineWorker {
         std::shared_ptr<const std::atomic_bool> cancelled;
     };
 
+    // The timeout starts at enqueue and includes time spent waiting for an engine slot.
     struct PendingRequest {
         std::variant<protocol::Submit, PendingGeneration> request;
         std::chrono::steady_clock::time_point             deadline;
@@ -59,6 +64,7 @@ class EngineWorker {
         bool                              cancelled() const;
     };
 
+    // Tracks the unsent message and reply sequence for one request on the worker thread.
     struct InFlightRequest;
 
     bool enqueue(PendingRequest request);

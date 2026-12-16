@@ -6,6 +6,7 @@
 
 namespace duckinfer::cli {
 
+// Write the model configuration and tensor metadata as JSON for checkpoint inspection.
 void inspect_checkpoint(const std::filesystem::path & source, std::ostream & out);
 
 }  // namespace duckinfer::cli

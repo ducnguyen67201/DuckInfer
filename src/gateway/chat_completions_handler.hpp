@@ -18,13 +18,15 @@
 
 namespace duckinfer {
 
-// Prepares JSON and SSE chat replies for GatewayEndpoint.
+// Converts chat messages into prompt tokens and decodes engine results into JSON or SSE replies.
 class ChatCompletionsHandler {
   public:
+    // A generator takes the prompt and callbacks. Returning false signals a full or closed queue.
     using GenerationCallback = std::function<void(protocol::GenerationResult)>;
     using Generate           = std::function<
                   bool(std::vector<std::uint32_t>, std::uint32_t, SamplingConfig, GenerationCallback)>;
 
+    // Deliver tokens in order on the gateway I/O thread. A disconnect sets the cancellation flag.
     struct StreamCallbacks {
         std::function<void(std::uint32_t)>      token;
         GenerationCallback                      finish;
@@ -36,6 +38,7 @@ class ChatCompletionsHandler {
 
     ChatCompletionsHandler(std::string model_id, const std::filesystem::path & tokenizer_snapshot);
 
+    // Parses the borrowed body now. Queued work can complete after reply() returns.
     void reply(
         std::string_view            body,
         const Generate &            generate,

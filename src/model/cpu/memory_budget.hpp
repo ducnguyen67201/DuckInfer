@@ -12,12 +12,12 @@
 
 namespace duckinfer::model::cpu {
 
-// Only future growth belongs here. Live weights are already in the OS measurement.
+// Estimate future CPU memory growth. The OS measurement already accounts for live weights.
 struct MemoryCosts {
     std::size_t page_bytes;
     std::size_t context_pages;
-    std::size_t
-        prefix_cap_bytes;  // Retained pages share the working pool. Only the index needs extra RAM.
+    // Retained pages share the working pool. Only the index needs extra RAM.
+    std::size_t prefix_cap_bytes;
     std::size_t fixed_runtime;
     std::size_t metadata_per_page = 0;
     std::size_t scratch_per_row   = 0;
@@ -25,6 +25,8 @@ struct MemoryCosts {
     std::size_t batch_rows        = 0;
 };
 
+// The startup plan caps the number of KV pages the pool can allocate on demand.
+// The binding field names the limit that set the cap (RAM, manual setting or context length).
 struct MemoryBudget {
     std::size_t                max_pages;
     std::size_t                runtime_bytes;
@@ -36,9 +38,12 @@ struct MemoryBudget {
     bool                       complete;
 };
 
+// Serving also needs space for concurrent requests and the gateway tokenizer.
 MemoryCosts
 estimate_memory_costs(const DenseDecoderConfig & config, std::size_t prefix_bytes, bool serving);
 
+// Find the largest whole page count that leaves room for runtime buffers and metadata.
+// An incomplete snapshot requires a manual KV byte limit.
 MemoryBudget plan_memory(
     const MemorySnapshot & snapshot,
     const MemoryOptions &  options,

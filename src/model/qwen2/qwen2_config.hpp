@@ -9,6 +9,7 @@
 
 namespace duckinfer::model::qwen2 {
 
+// Qwen2 settings from config.json. Each group of query heads shares a key head and a value head.
 struct Qwen2Config {
     static constexpr std::string_view MODEL_TYPE = "qwen2";
 
@@ -24,6 +25,7 @@ struct Qwen2Config {
     double                     rope_theta;
     bool                       tie_word_embeddings;
     std::vector<std::uint32_t> eos_token_ids;
+    // Preserve variant settings so the decoder can reject unsupported configurations.
     std::string                hidden_act             = "silu";
     bool                       uses_sliding_attention = false;
     bool                       uses_rope_scaling      = false;

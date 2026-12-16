@@ -9,6 +9,7 @@
 
 namespace duckinfer::transport {
 
+// A snapshot of one HTTPS transfer. The callback borrows this value only while it runs.
 struct DownloadProgress {
     std::uint64_t                bytes_received;
     std::optional<std::uint64_t> total_bytes;
@@ -16,6 +17,7 @@ struct DownloadProgress {
 
 using DownloadProgressCallback = std::function<void(const DownloadProgress &)>;
 
+// NotFound means HTTP 404. Unavailable covers transfer, size limit and file errors.
 enum class OptionalDownloadStatus : std::uint8_t {
     Downloaded,
     NotFound,

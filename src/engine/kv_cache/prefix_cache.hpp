@@ -13,13 +13,14 @@
 
 namespace duckinfer {
 
-// An exact index within one KVBlockManager. Its caller holds the manager lock.
-// Only the page store owns KV bytes. Each entry retains one complete page.
+// Indexes full prompt pages for exact reuse. The page store owns the KV bytes.
+// Callers hold the KVBlockManager lock while looking up or changing entries.
 class PrefixCache {
   public:
     static constexpr std::size_t BLOCK_TOKENS = 16;
     using Tokens                              = std::span<const std::uint32_t, BLOCK_TOKENS>;
 
+    // A child extends this prefix by one block. Only idle entries without children can be evicted.
     struct Entry {
         KVBlockHandle block;
         std::size_t   children = 0;
@@ -32,13 +33,17 @@ class PrefixCache {
 
     std::size_t size() const noexcept { return index_.size(); }
 
-    Entry *                      find(Entry * parent, Tokens tokens);
-    Entry *                      insert(Entry * parent, Tokens tokens, KVBlockHandle block);
+    // Start with a null parent, then pass the previous entry with the next 16 token IDs.
+    // A lookup returns nullptr on a miss. Insert only after the page is complete.
+    Entry * find(Entry * parent, Tokens tokens);
+    Entry * insert(Entry * parent, Tokens tokens, KVBlockHandle block);
+
+    // Remove the least recently used eligible leaf and return its handle to the manager.
     std::optional<KVBlockHandle> evict_leaf(const std::function<bool(KVBlockHandle)> & idle);
 
   private:
-    // Map entries have stable addresses across rehashes. Only leaves can be
-    // removed, so a parent lives at least as long as every key referring to it.
+    // The parent distinguishes identical token blocks that follow different prompts.
+    // Entry addresses survive rehashing, and leaf eviction keeps every referenced parent alive.
     struct Key {
         Entry *                                 parent;
         std::array<std::uint32_t, BLOCK_TOKENS> tokens;

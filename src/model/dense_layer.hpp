@@ -5,6 +5,7 @@
 
 namespace duckinfer::model {
 
+// Run attention followed by the feed-forward network, adding a residual after each.
 // The selected backend supplies the operations and owns its activation buffers.
 template <typename Hidden, typename Operations>
 auto forward_dense_layer(Hidden input, const Operations & operations) {

@@ -8,7 +8,7 @@
 
 namespace duckinfer::model::cpu {
 
-// The two families bind different tensors, then share one CPU execution path.
+// Qwen2 and Llama bind their own tensors, then expose the same CPU decoder to ModelRunner.
 class DenseDecoderModel : public DecoderModel {
   public:
     DecoderLimits limits() const final { return decoder_.limits(); }
@@ -23,6 +23,7 @@ class DenseDecoderModel : public DecoderModel {
         return decoder_.bind_request(std::move(blocks));
     }
 
+    // Each request contributes one token and receives a row of logits in the same order.
     bool supports_decode_batch() const noexcept final { return true; }
 
     std::optional<std::vector<float>> forward_decode_batch(std::span<const DecodeBatchRow> rows

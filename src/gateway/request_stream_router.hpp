@@ -12,6 +12,7 @@
 
 namespace duckinfer {
 
+// A WebSocket client chooses this ID. It must be unique among live requests on that connection.
 class ClientRequestId {
   public:
     explicit ClientRequestId(std::string value);
@@ -23,17 +24,20 @@ class ClientRequestId {
     std::string value_;
 };
 
+// Restore the original client ID when forwarding an engine reply to its WebSocket.
 struct RequestRoute {
     GatewayEndpoint::ConnectionId connection;
     ClientRequestId               client_request_id;
 };
 
+// Assigns an internal ID to each request so different clients can reuse the same ID.
 class RequestStreamRouter {
   public:
     protocol::EngineRequestId
     register_request(GatewayEndpoint::ConnectionId connection, const ClientRequestId & request_id);
     std::optional<RequestRoute>            find(const protocol::EngineRequestId & request_id) const;
     void                                   finish(const protocol::EngineRequestId & request_id);
+    // Remove the connection's routes and return the IDs the worker can discard from its queue.
     std::vector<protocol::EngineRequestId> disconnect(GatewayEndpoint::ConnectionId connection);
 
   private:

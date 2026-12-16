@@ -12,12 +12,14 @@
 
 namespace duckinfer {
 
+// Controls per-request KV reports. CPU startup memory is reported separately.
 enum class KVCacheLogging : std::uint8_t {
     Off,
     Summary,
     Verbose
 };
 
+// Owns the ZeroMQ socket that receives gateway commands and routes replies back to each client.
 class EngineEndpoint {
   public:
     EngineEndpoint();
@@ -25,6 +27,7 @@ class EngineEndpoint {
 
     std::string bound_address() const;
 
+    // Run the request loop. Submit uses the fixed reply and Generate borrows the model runner.
     void serve(
         std::string_view    response_text,
         const ModelRunner * model_runner,
@@ -39,11 +42,15 @@ class EngineEndpoint {
     zmq::socket_t  socket_{ context_, zmq::socket_type::router };
 };
 
+// Keeps the endpoint and optional model runner alive for the engine process.
 class Engine {
   public:
     explicit Engine(const std::string & endpoint);
 
-    void        run(bool print_submit = false);
+    // Standalone mode listens at the supplied endpoint and serves fixed replies.
+    void run(bool print_submit = false);
+
+    // The gateway starts this mode. Configure KV memory before announcing the bound address.
     static void run_supervised(
         std::optional<ModelRunner> model_runner  = std::nullopt,
         KVCacheLogging             cache_logging = KVCacheLogging::Off,

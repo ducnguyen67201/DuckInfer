@@ -13,10 +13,13 @@
 
 namespace duckinfer {
 
+// Each request has its own random generator and repetition history. When the penalty is
+// enabled, history starts with the prompt and grows with each selected token.
 class TokenSampler {
   public:
     explicit TokenSampler(SamplingConfig config = {}, std::span<const std::uint32_t> prompt = {});
 
+    // Read one score per vocabulary entry and return the selected token ID.
     std::uint32_t select(std::span<const float> logits, std::size_t vocabulary_size);
 
   private:

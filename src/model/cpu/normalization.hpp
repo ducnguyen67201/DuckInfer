@@ -11,6 +11,7 @@ namespace duckinfer::model::cpu {
 using model::NormConfig;
 using model::NormKind;
 
+// Normalize each token independently using the scale and optional bias copied from the model.
 class Normalization {
   public:
     // Input contains one row per token, with the same width as the scale tensor.
@@ -33,6 +34,7 @@ class Normalization {
     std::vector<float> bias_;
 };
 
+// Select the kernel once. RMSNorm rejects a bias and LayerNorm defaults to a zero bias.
 Normalization
 build_norm(NormConfig config, const TensorView & scale, const TensorView * bias = nullptr);
 
