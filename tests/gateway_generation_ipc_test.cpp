@@ -9,6 +9,8 @@
 #include "protocol/messages.hpp"
 #include "server/engine_process.hpp"
 
+#include <zmq.h>
+
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -26,6 +28,7 @@
 #include <utility>
 #include <variant>
 #include <vector>
+#include <zmq.hpp>
 
 namespace {
 
@@ -104,6 +107,60 @@ void test_streaming_results(EngineClient & client) {
         tokens.empty() && failure != nullptr && failure->request_id == invalid_id &&
             failure->invalid_request,
         "Expected a typed stream failure for an out-of-vocabulary prompt"
+    );
+}
+
+void test_cancel_before_first_token(const std::filesystem::path & checkpoint) {
+    const duckinfer::ModelRunner runner{ duckinfer::model::Checkpoint(checkpoint) };
+    zmq::context_t               context;
+    zmq::socket_t                server(context, zmq::socket_type::router);
+    zmq::socket_t                client(context, zmq::socket_type::dealer);
+    server.set(zmq::sockopt::linger, 0);
+    client.set(zmq::sockopt::linger, 0);
+    server.bind("inproc://cancel-prefill");
+    client.connect("inproc://cancel-prefill");
+    client.set(
+        zmq::sockopt::rcvtimeo,
+        static_cast<int>(std::chrono::milliseconds(TIMEOUT).count())
+    );
+
+    // Inproc puts all three commands on the same pipe before the first turn starts.
+    const auto queue = [&](const auto & command) {
+        const auto payload = protocol::encode(command);
+        expect(
+            client.send(zmq::buffer(payload), zmq::send_flags::dontwait).has_value(),
+            "Could not queue the IPC test command"
+        );
+    };
+    const protocol::EngineRequestId cancelled("cancel-prefill");
+    const protocol::EngineRequestId recovery("after-prefill-cancel");
+    queue(protocol::Generate{ cancelled, { 0 }, 2, {}, true });
+    queue(protocol::CancelGeneration{ cancelled });
+    queue(protocol::Generate{ recovery, { 0 }, 1 });
+    const auto events = static_cast<unsigned>(server.get(zmq::sockopt::events));
+    expect((events & ZMQ_POLLIN) != 0, "No queued IPC commands");
+
+    auto           engine = std::async(std::launch::async, [&] {
+        try {
+            duckinfer::EngineEndpoint::serve_socket(server, "", &runner);
+        } catch (const zmq::error_t & error) {
+            if (error.num() != ETERM) {
+                throw;
+            }
+        }
+    });
+    // The nonthrowing receive lets us stop and join the engine even on timeout.
+    zmq::message_t message;
+    const auto     received = zmq_msg_recv(message.handle(), client.handle(), 0);
+    context.shutdown();
+    engine.get();
+    expect(received >= 0, "Timed out waiting for the recovery generation");
+    const auto   reply     = protocol::decode_reply(message.to_string_view());
+    const auto * generated = std::get_if<protocol::Generated>(&reply);
+    expect(
+        generated != nullptr && generated->request_id == recovery &&
+            generated->token_ids == std::vector<std::uint32_t>{ 0 },
+        "A cancelled prefill published a reply or blocked the next request"
     );
 }
 
@@ -300,6 +357,7 @@ int main(int argc, char ** argv) {
             throw std::invalid_argument("Expected a local checkpoint fixture");
         }
         duckinfer::EngineProcess::initialize(argc, argv);
+        test_cancel_before_first_token(args[1]);
         test_gateway_results(args[1]);
         return EXIT_SUCCESS;
     } catch (const std::exception & error) {

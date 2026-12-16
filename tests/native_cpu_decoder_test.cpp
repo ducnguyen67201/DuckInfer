@@ -3,6 +3,7 @@
 #include "engine/kv_cache/kv_block_manager.hpp"
 #include "engine/kv_cache/prefix_cache.hpp"
 #include "engine/model_runner.hpp"
+#include "engine/step.hpp"
 #include "model/checkpoint.hpp"
 #include "model/cpu/dense_decoder.hpp"
 #include "model/decoder_model.hpp"
@@ -19,12 +20,13 @@
 
 #ifdef DUCKINFER_HAS_CUDA
 #    include "model/cuda/cuda_dense_decoder_model.hpp"
+
+#    include <charconv>
 #endif
 
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <charconv>
 #include <cmath>
 #include <concepts>
 #include <cstddef>
@@ -941,6 +943,108 @@ void test_generation_lease_lifetime(Family family) {
     );
 }
 
+void test_local_steps(Family family, duckinfer::model::DeviceSpec device = {}) {
+    using duckinfer::ModelRunner;
+    using duckinfer::StepOperation;
+    using duckinfer::StepPlan;
+    const duckinfer::test::TemporaryDirectory directory;
+    write_checkpoint(directory.path(), family, { .context_length = 64 });
+    ModelRunner runner(duckinfer::model::Checkpoint(directory.path()), device);
+    runner.configure_kv_memory({}, 4096, true);
+    const std::vector<std::uint32_t> prompt(16, 0);
+    const duckinfer::RequestKey      key{ 2, 1 };
+    const auto                       rejects = [](auto call) {
+        try {
+            call();
+        } catch (const std::logic_error &) {
+            return true;
+        }
+        return false;
+    };
+    auto input      = prompt;
+    auto generation = runner.try_prepare_generation(input, 3, { .temperature = 0.0 });
+    expect(input.empty(), "Admitted prompt was not transferred to the generation");
+    if (!generation) {
+        throw std::runtime_error("A fresh pool failed to admit the first step");
+    }
+    expect(runner.kv_usage().leased_pages == 0, "Admission allocated a page early");
+    {
+        StepPlan                   invalid{ { 1, 1 }, {} };
+        ModelRunner::LocalExecutor worker(runner, invalid.id);
+        invalid.rows.push_back(worker.prepare(key, *generation));
+        ++invalid.rows[0].position;
+        expect(
+            rejects([&] {
+                worker.execute(invalid);
+            }),
+            "Worker accepted a shifted position"
+        );
+    }
+    expect(runner.kv_usage().leased_pages == 0, "Rejected plan leaked a binding");
+
+    for (std::size_t i = 0; i < 3; ++i) {
+        StepPlan                   plan{ { 1, i + 2 }, {} };
+        ModelRunner::LocalExecutor worker(runner, plan.id);
+        plan.rows.push_back(worker.prepare(key, *generation));
+        const auto & row = plan.rows.front();
+        expect(
+            row.position == (i == 0 ? 0 : 15 + i) && row.input.size() == (i == 0 ? 16 : 1) &&
+                row.operation == (i == 0 ? StepOperation::Prefill : StepOperation::Decode) &&
+                row.new_blocks.size() == (i < 2 ? 1 : 0),
+            "Step did not describe exactly the new tokens and pages"
+        );
+        const auto result = worker.execute(plan);
+        expect(
+            rejects([&] {
+                worker.execute(plan);
+            }),
+            "Worker executed the same step twice"
+        );
+        if (i == 0) {
+            expect(runner.kv_usage().prefix_pages == 0, "Published a prefix before commit");
+        }
+        const auto & completed = result.rows.front();
+        const auto   step      = generation->commit(completed);
+        expect(step.finished == (i == 2), "Unexpected planned generation length");
+        expect(
+            rejects([&] {
+                generation->commit(completed);
+            }),
+            "Duplicate commit"
+        );
+    }
+    const auto planned = std::move(*generation).take_tokens();
+    generation.reset();
+    expect(
+        planned == runner.generate(prompt, 3, { .temperature = 0.0 }),
+        "Planned tokens differ from standalone inference"
+    );
+
+    auto extended = prompt;
+    extended.push_back(0);
+    {
+        auto cancelled = runner.try_prepare_generation(extended, 2, { .temperature = 0.0 });
+        if (!cancelled) {
+            throw std::runtime_error("A retired request held the next step's credits");
+        }
+        StepPlan                   plan{ { 1, 5 }, {} };
+        ModelRunner::LocalExecutor worker(runner, plan.id);
+        plan.rows.push_back(worker.prepare({ 2, 2 }, *cancelled));
+        const auto & row = plan.rows.front();
+        expect(
+            row.position == 16 && row.input.size() == 1 && row.new_blocks.size() == 1,
+            "Shared prefix was prepared twice"
+        );
+        static_cast<void>(worker.execute(plan));
+        // Cancellation after completion discards the result and its private tail.
+    }
+    const auto usage = runner.kv_usage();
+    expect(
+        usage.credited_pages == 0 && usage.leased_pages == 0 && usage.cached_only_pages == 1,
+        "Cancelled completion leaked credits or released the shared prefix"
+    );
+}
+
 void test_decode_batch_sampling_failure() {
     using duckinfer::ModelRunner;
     const duckinfer::test::TemporaryDirectory directory;
@@ -955,10 +1059,13 @@ void test_decode_batch_sampling_failure() {
     expect(failing.advance().token_id == 2, "The first row did not sample the nonfinite embedding");
     expect(healthy.advance().token_id == 0, "The second row did not sample the healthy embedding");
 
-    const std::array rows{ &failing, &healthy };
-    const auto       results = runner.advance_decode_batch(rows);
-    expect(results.size() == rows.size(), "Decode batch dropped a sampling result");
-    const auto & failure = std::get<std::exception_ptr>(results[0]);
+    duckinfer::StepPlan        plan{ { 1, 2 }, {} };
+    ModelRunner::LocalExecutor worker(runner, plan.id);
+    plan.rows.push_back(worker.prepare({ 0, 1 }, failing));
+    plan.rows.push_back(worker.prepare({ 1, 1 }, healthy));
+    const auto results = worker.execute(plan);
+    expect(results.rows.size() == 2, "Decode batch dropped a sampling result");
+    const auto & failure = std::get<std::exception_ptr>(results.rows[0].outcome);
     expect(static_cast<bool>(failure), "Decode batch lost the sampling failure");
     try {
         std::rethrow_exception(failure);
@@ -969,7 +1076,7 @@ void test_decode_batch_sampling_failure() {
         );
     }
 
-    const auto & step = std::get<ModelRunner::GenerationStep>(results[1]);
+    const auto step = healthy.commit(results.rows[1]);
     expect(step.token_id == 0 && !step.finished, "A sampling failure interrupted another row");
     expect(healthy.advance().finished, "The healthy row did not complete after the batch");
     expect(
@@ -1193,8 +1300,10 @@ int main(int argc, char ** argv) {
             }
             const auto device =
                 model::cuda::require_device({ .kind = model::DeviceKind::Cuda, .index = index });
-            test_cuda_paging(Family::Qwen2, device);
-            test_cuda_paging(Family::Llama, device);
+            for (const auto family : { Family::Qwen2, Family::Llama }) {
+                test_cuda_paging(family, device);
+                test_local_steps(family, { .kind = model::DeviceKind::Cuda, .index = index });
+            }
             return EXIT_SUCCESS;
 #else
             throw std::runtime_error(
@@ -1227,6 +1336,8 @@ int main(int argc, char ** argv) {
         test_cpu_shared_prefix(Family::Llama);
         test_generation_lease_lifetime(Family::Qwen2);
         test_generation_lease_lifetime(Family::Llama);
+        test_local_steps(Family::Qwen2);
+        test_local_steps(Family::Llama);
         test_decode_batch_sampling_failure();
         test_runner_generation(Family::Qwen2);
         test_runner_generation(Family::Llama);

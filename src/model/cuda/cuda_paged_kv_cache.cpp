@@ -59,14 +59,9 @@ class CudaKVAllocationError final : public std::bad_alloc {
 };
 
 DeviceAllocation allocate(int device, std::size_t bytes) {
-    int current = 0;
-    check_cuda(cudaGetDevice(&current), "Query CUDA KV allocation device");
-    if (current != device) {
-        throw std::logic_error("CUDA working KV allocation requires the store's current device");
-    }
-
-    void *     memory = nullptr;
-    const auto status = cudaMalloc(&memory, bytes);
+    const DeviceScope select(device);
+    void *            memory = nullptr;
+    const auto        status = cudaMalloc(&memory, bytes);
     if (status == cudaErrorMemoryAllocation) {
         const auto last_error = cudaGetLastError();
         if (last_error != cudaErrorMemoryAllocation) {
@@ -87,6 +82,20 @@ CudaPageStore & cuda_store(const std::unique_ptr<KVBlockLease> & blocks) {
 }
 
 }  // namespace
+
+DeviceScope::DeviceScope(int device) {
+    check_cuda(cudaGetDevice(&previous_), "Query current CUDA device");
+    changed_ = previous_ != device;
+    if (changed_) {
+        check_cuda(cudaSetDevice(device), "Select CUDA device");
+    }
+}
+
+DeviceScope::~DeviceScope() {
+    if (changed_) {
+        static_cast<void>(cudaSetDevice(previous_));
+    }
+}
 
 struct CudaPageStore::Impl {
     struct Slab {

@@ -3,6 +3,7 @@
 
 #include "backend/execution_backend.hpp"
 #include "engine/kv_cache/kv_block_manager.hpp"
+#include "engine/step.hpp"
 #include "model/checkpoint.hpp"
 #include "model/cpu/memory_budget.hpp"
 #include "model/cpu/memory_options.hpp"
@@ -13,14 +14,12 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <exception>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
 #include <string_view>
-#include <variant>
 #include <vector>
 
 namespace duckinfer {
@@ -35,48 +34,78 @@ resolve_decoder_device(const model::FamilyConfig & config, model::DeviceSpec req
 class ModelRunner {
   public:
     // Called for each selected non-EOS token. Return false to end generation.
-    using TokenHandler   = std::function<bool(std::uint32_t)>;
+    using TokenHandler = std::function<bool(std::uint32_t)>;
+
     // Called before prefill with the prompt length and reused token count.
     // Zero reused tokens means a miss, nullopt means caching is disabled.
     using PrefillHandler = std::function<void(std::size_t, std::optional<std::size_t>)>;
 
-    // One sampled token. Either an end-of-sequence token or the output limit finishes generation.
-    struct GenerationStep {
-        std::uint32_t token_id;
-        bool          reached_eos;
-        bool          finished;
-    };
-
-    // Sampling can fail for one request while the other rows still produce tokens.
-    using DecodeBatchResult = std::variant<GenerationStep, std::exception_ptr>;
+    class LocalExecutor;
 
     // Tracks one request from prefill to its last token. The runner must outlive it.
     class Generation {
       public:
-        // Selects one token. The first step uses prefill logits.
+        // Standalone generation samples from prefill logits, then decodes one token per call.
         GenerationStep advance();
+
+        // In the serving loop, record a row only after the scheduler accepts its result.
+        GenerationStep commit(const StepRowResult & row);
 
         // Move the generated token IDs out when the caller is done with this generation.
         std::vector<std::uint32_t> take_tokens() &&;
 
       private:
         friend class ModelRunner;
+        friend class LocalExecutor;
 
         Generation(
             std::unique_ptr<model::DecoderRequest> request,
+            KVBlockLease &                         lease,
             TokenSampler                           sampler,
             model::DecoderLimits                   limits,
             std::size_t                            max_new_tokens
         );
-        GenerationStep sample_step(std::span<const float> logits);
+        GenerationStep select(std::span<const float> logits);
+        GenerationStep record(GenerationStep step);
 
         std::unique_ptr<model::DecoderRequest> request_;
+        // request_ owns this lease. The address survives moves of the generation.
+        KVBlockLease *                         lease_;
+        std::size_t                            position_;
+        std::optional<RequestKey>              pending_;
         TokenSampler                           sampler_;
         model::DecoderLimits                   limits_;
         std::size_t                            max_new_tokens_;
+        std::vector<std::uint32_t>             prompt_;
         std::vector<float>                     prefill_logits_;
         std::vector<std::uint32_t>             tokens_;
         bool                                   finished_ = false;
+    };
+
+    // Executes one synchronous turn for the engine. The executor holds tentative KV pages
+    // while the plan borrows their handles. Abandoning preparation rolls back new bindings.
+    class LocalExecutor {
+      public:
+        LocalExecutor(const ModelRunner & runner, StepId id) : runner_(runner), id_(id) {}
+
+        // Each call borrows the generation's input tokens and prepares space for their KV rows.
+        StepRow prepare(RequestKey request, Generation & generation);
+
+        // Run the assembled plan once and return one sampled token or error per request.
+        StepResult execute(const StepPlan & plan);
+
+      private:
+        // Keep the append guard alive while the row borrows newly bound page handles.
+        struct Binding {
+            StepRow      row;
+            Generation & generation;
+            KVAppend     append;
+        };
+
+        const ModelRunner &  runner_;
+        StepId               id_;
+        std::vector<Binding> bindings_;
+        bool                 executed_ = false;
     };
 
     // The backend overload prepares the embedding tensor. The device overload loads a decoder.
@@ -110,11 +139,7 @@ class ModelRunner {
         const PrefillHandler &         on_prefill = {}
     ) const;
 
-    bool                           supports_decode_batch() const noexcept;
-    // Advances unfinished generations that have each sampled their first token.
-    // A sampling error ends its row while the other generations continue.
-    std::vector<DecodeBatchResult> advance_decode_batch(std::span<Generation * const> generations
-    ) const;
+    bool supports_decode_batch() const noexcept;
 
     // Run the sampling loop and report each non-EOS token to the optional callback.
     std::vector<std::uint32_t> generate(
@@ -126,7 +151,16 @@ class ModelRunner {
     ) const;
     bool is_eos_token(std::uint32_t token_id) const;
 
-    // Run prefill on admission. A busy pool returns nullopt so the engine can retry.
+    // The engine defers prefill to the next plan. On admission the generation takes the prompt.
+    // If credits are busy, nullopt leaves the prompt with the caller for retry.
+    std::optional<Generation> try_prepare_generation(
+        std::vector<std::uint32_t> & prompt,
+        std::size_t                  max_new_tokens,
+        const SamplingConfig &       sampling   = {},
+        const PrefillHandler &       on_prefill = {}
+    ) const;
+
+    // Run prefill on admission. A busy pool returns nullopt so the caller can retry.
     // A request that exceeds the entire pool throws std::invalid_argument.
     std::optional<Generation> try_start_generation(
         std::span<const std::uint32_t> prompt,
@@ -146,6 +180,13 @@ class ModelRunner {
         std::mutex                    mutex;
         std::optional<KVBlockManager> manager;
     };
+
+    std::optional<Generation> try_bind_generation(
+        std::span<const std::uint32_t> prompt,
+        std::size_t                    max_new_tokens,
+        const SamplingConfig &         sampling,
+        const PrefillHandler &         on_prefill
+    ) const;
 
     const KVBlockManager & working_blocks(
         std::optional<std::size_t> max_pages    = std::nullopt,

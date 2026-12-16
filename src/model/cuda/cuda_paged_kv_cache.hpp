@@ -10,6 +10,19 @@
 
 namespace duckinfer::model::cuda {
 
+// Select the CUDA device while preparing or using pages, then restore the caller's device.
+class DeviceScope {
+  public:
+    explicit DeviceScope(int device);
+    ~DeviceScope();
+    DeviceScope(const DeviceScope &)             = delete;
+    DeviceScope & operator=(const DeviceScope &) = delete;
+
+  private:
+    int  previous_ = 0;
+    bool changed_  = false;
+};
+
 // One request's page addresses in logical token order, with host and device copies.
 struct CudaKVDeviceTable;
 
@@ -65,7 +78,11 @@ class CudaPagedKVCache {
     CudaPagedKVCache(CudaPagedKVCache &&)                  = delete;
     CudaPagedKVCache & operator=(CudaPagedKVCache &&)      = delete;
 
-    // Reserve before submitting stream work. The decoder has selected the store's device.
+    bool permits_append(std::size_t position, std::size_t count) const noexcept {
+        return blocks_->permits_append(position, count);
+    }
+
+    // Reserve before submitting stream work.
     void reserve(std::size_t total_tokens);
 
     // The first upload includes prefix pages. Keep the host table alive until the stream drains.

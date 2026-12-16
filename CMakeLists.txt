@@ -191,6 +191,7 @@ add_executable(duckinfer
     src/cli/checkpoint_source.cpp
     src/cli/generate_tokens.cpp
     src/cli/inspect_checkpoint.cpp
+    src/cli/kv_cache_log.cpp
     src/cli/models.cpp
     src/cli/progress_bar.cpp
     src/cli/tokenize.cpp
@@ -364,6 +365,7 @@ if(BUILD_TESTING)
     add_executable(duckinfer_gateway_generation_ipc_test
         tests/gateway_generation_ipc_test.cpp
         src/cli/arguments.cpp
+        src/cli/kv_cache_log.cpp
         src/cli/progress_bar.cpp
         src/engine/engine.cpp
         src/engine/model_runner.cpp

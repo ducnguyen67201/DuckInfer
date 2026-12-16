@@ -1,23 +1,16 @@
 #ifndef DUCKINFER_ENGINE_ENGINE_HPP
 #define DUCKINFER_ENGINE_ENGINE_HPP
 
+#include "cli/kv_cache_log.hpp"
 #include "model/cpu/memory_options.hpp"
 #include "model_runner.hpp"
 
-#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <zmq.hpp>
 
 namespace duckinfer {
-
-// Controls per-request KV reports. CPU startup memory is reported separately.
-enum class KVCacheLogging : std::uint8_t {
-    Off,
-    Summary,
-    Verbose
-};
 
 // Owns the ZeroMQ socket that receives gateway commands and routes replies back to each client.
 class EngineEndpoint {
@@ -29,6 +22,15 @@ class EngineEndpoint {
 
     // Run the request loop. Submit uses the fixed reply and Generate borrows the model runner.
     void serve(
+        std::string_view    response_text,
+        const ModelRunner * model_runner,
+        bool                print_submit  = false,
+        KVCacheLogging      cache_logging = KVCacheLogging::Off
+    );
+
+    // Run the same loop on a caller-owned ROUTER socket, including in-process test sockets.
+    static void serve_socket(
+        zmq::socket_t &     socket,
         std::string_view    response_text,
         const ModelRunner * model_runner,
         bool                print_submit  = false,

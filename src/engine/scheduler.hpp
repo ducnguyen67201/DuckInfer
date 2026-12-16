@@ -1,6 +1,7 @@
 #ifndef DUCKINFER_ENGINE_SCHEDULER_HPP
 #define DUCKINFER_ENGINE_SCHEDULER_HPP
 
+#include "engine/step.hpp"
 #include "protocol/messages.hpp"
 
 #include <array>
@@ -55,6 +56,8 @@ class Scheduler {
     };
 
     explicit Scheduler(Mode mode);
+    Scheduler(const Scheduler &)             = delete;
+    Scheduler & operator=(const Scheduler &) = delete;
 
     bool empty() const { return waiting_.empty() && running_.empty(); }
 
@@ -73,10 +76,20 @@ class Scheduler {
     void               keep_running(Slot slot);
     [[nodiscard]] bool retire(Slot slot, RequestState outcome);
 
+    // One step may be outstanding. Starting another invalidates any earlier completion.
+    StepId     begin_step();
+    RequestKey request_key(Slot slot) const;
+
+    // Validate the batch once. Check each row again before publishing in case its slot changed.
+    [[nodiscard]] bool accept(const StepPlan & plan, const StepResult & result);
+    bool               is_current(RequestKey key) const;
+
   private:
+    // Rotation changes queue order. Only a new request changes the slot's generation.
     struct SlotInfo {
-        RequestState  state = RequestState::Unused;
-        std::uint64_t order = 0;
+        RequestState  state      = RequestState::Unused;
+        std::uint64_t order      = 0;
+        std::uint64_t generation = 0;
 
         bool active() const {
             return state == RequestState::Waiting || state == RequestState::Running;
@@ -92,6 +105,8 @@ class Scheduler {
 
     std::array<SlotInfo, protocol::MAX_ACTIVE_GENERATIONS> slots_{};
     std::uint64_t                                          next_order_ = 1;
+    StepId                                                 step_;
+    bool                                                   step_pending_ = false;
 };
 
 }  // namespace duckinfer

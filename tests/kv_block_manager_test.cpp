@@ -8,6 +8,7 @@
 #include <exception>
 #include <future>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <new>
 #include <optional>
@@ -24,6 +25,8 @@ using duckinfer::KVBlockManager;
 using duckinfer::KVPageStore;
 
 static_assert(!std::is_copy_constructible_v<KVBlockManager::Ready>);
+static_assert(!std::is_copy_constructible_v<duckinfer::KVAppend>);
+static_assert(std::is_nothrow_move_constructible_v<duckinfer::KVAppend>);
 
 void expect(bool condition, const char * message) {
     if (!condition) {
@@ -208,16 +211,116 @@ void test_bind_failure(bool admitted) {
     );
 }
 
+void test_planned_extent_and_handles() {
+    const KVBlockManager manager(std::make_unique<FakePageStore>(), 1024);
+    const auto           lease   = manager.require(33);
+    auto                 prefill = lease->prepare_append(0, 15);
+    expect(
+        prefill.new_blocks().size() == 1 &&
+            prefill.new_blocks().data() == lease->block_table().data(),
+        "The plan copied or omitted its first handle"
+    );
+    expect_error<std::logic_error>(
+        [&] {
+            static_cast<void>(lease->prepare_append(15, 1));
+        },
+        "Overlapping steps on one request were allowed"
+    );
+    expect_error<std::logic_error>(
+        [&] {
+            lease->publish_prefix(std::array<std::uint32_t, 15>{});
+        },
+        "An unfinished step published a prefix"
+    );
+    prefill.commit();
+    expect_error<std::logic_error>(
+        [&] {
+            static_cast<void>(lease->prepare_append(14, 1));
+        },
+        "A stale position within the same page was accepted"
+    );
+    expect_error<std::length_error>(
+        [&] {
+            static_cast<void>(lease->prepare_append(15, std::numeric_limits<std::size_t>::max()));
+        },
+        "An overflowing append was accepted"
+    );
+    {
+        auto step = lease->prepare_append(15, 1);
+        expect(step.new_blocks().empty(), "A step inside a page sent an existing handle");
+        lease->reserve(16);
+        expect_error<std::length_error>(
+            [&] {
+                lease->reserve(17);
+            },
+            "Decoder exceeded its prepared extent"
+        );
+        const auto moved = std::move(step);
+        expect(
+            moved.new_blocks().empty() && lease->permits_append(15, 1) &&
+                !lease->permits_append(14, 2),
+            "Moving a step lost its writable bounds"
+        );
+    }
+    auto retry = lease->prepare_append(15, 18);
+    expect(
+        retry.new_blocks().size() == 2 &&
+            retry.new_blocks().data() == lease->block_table().subspan(1).data(),
+        "The retry should expose exactly the two newly bound pages"
+    );
+    retry.commit();
+    expect(manager.usage().leased_pages == 3, "A committed append lost its new pages");
+}
+
+void test_partial_batch_preparation_failure() {
+    auto                 pages = std::make_unique<FakePageStore>();
+    auto *               store = pages.get();
+    const KVBlockManager manager(std::move(pages));
+    auto                 first  = manager.require(17);
+    auto                 second = manager.require(1);
+    first->prepare_append(0, 16).commit();
+    const auto history  = first->block_table().front();
+    store->fail_on_call = 3;
+    KVBlockHandle tentative{};
+    expect_error<std::bad_alloc>(
+        [&] {
+            const auto row = first->prepare_append(16, 1);
+            tentative      = row.new_blocks().front();
+            static_cast<void>(second->prepare_append(0, 1));
+        },
+        "A second-row allocation error was swallowed"
+    );
+    const auto usage = manager.usage();
+    expect(
+        first->block_table().size() == 1 && first->block_table().front() == history &&
+            second->block_table().empty() && usage.leased_pages == 1 && usage.credited_pages == 3 &&
+            !store->invalid_release,
+        "A partial batch rollback lost committed history or admission credits"
+    );
+    auto       retry   = second->prepare_append(0, 1);
+    const auto rebound = retry.new_blocks().front();
+    expect(
+        rebound.id == tentative.id && rebound.generation != tentative.generation,
+        "A rolled-back handle remained valid after reuse"
+    );
+    retry.commit();
+    first->prepare_append(16, 1).commit();
+    expect(manager.usage().leased_pages == 3, "The batch could not retry after rollback");
+}
+
 void test_failed_drain_quarantines_pages() {
     auto                 pages = std::make_unique<FakePageStore>();
     auto *               store = pages.get();
     const KVBlockManager manager(std::move(pages));
     auto                 lease           = manager.require(17);
     const auto           pending_request = manager.direct();
-    lease->reserve(16);
-    const auto pending = lease->block_table().front();
-    lease->poison();
-    lease->truncate(0);
+    KVBlockHandle        pending{};
+    {
+        const auto step = lease->prepare_append(0, 16);
+        pending         = step.new_blocks().front();
+        lease->poison();
+        lease->truncate(0);
+    }
     lease.reset();
     expect(
         store->bindings.at(pending.id) == pending && manager.usage().leased_pages == 1,
@@ -252,6 +355,8 @@ int main() {
         test_boundaries_and_handle_identity();
         test_bind_failure(true);
         test_bind_failure(false);
+        test_planned_extent_and_handles();
+        test_partial_batch_preparation_failure();
         test_failed_drain_quarantines_pages();
         return EXIT_SUCCESS;
     } catch (const std::exception & error) {
