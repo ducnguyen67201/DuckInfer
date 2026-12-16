@@ -12,12 +12,14 @@ namespace duckinfer::model::cpu {
 
 class PagedKVCache;
 
+// One request's rows in the input matrix. Its start position equals the layer's cached length.
 struct DenseLayerSequence {
     std::size_t    start_position;
     std::size_t    token_count;
     PagedKVCache & cache;
 };
 
+// One transformer layer owns its weights and applies attention and the feed-forward network.
 class DenseLayer {
   public:
     DenseLayer(
@@ -26,7 +28,8 @@ class DenseLayer {
         const DenseLayerTensors & tensors
     );
 
-    // Rows are grouped by sequence for position and attention. Projections use all rows together.
+    // Sequences cover every input row in order. Projections use all rows together.
+    // Attention appends keys and values to each sequence's own cache before reading it.
     std::vector<float>
     forward(std::span<const float> input, std::span<const DenseLayerSequence> sequences) const;
 

@@ -17,12 +17,14 @@
 
 namespace duckinfer::test {
 
+// Shared JSON type and tensor names for tests that build a tiny local Qwen2 checkpoint.
 using Json = nlohmann::json;
 
 inline constexpr std::string_view EMBEDDING_NAME  = "model.embed_tokens.weight";
 inline constexpr std::string_view FINAL_NORM_NAME = "model.norm.weight";
 inline constexpr std::string_view INPUT_NORM_NAME = "model.layers.0.input_layernorm.weight";
 
+// Create an isolated directory and clean up its contents when the owner leaves scope.
 class TemporaryDirectory {
   public:
     TemporaryDirectory() {
@@ -64,6 +66,7 @@ inline void write_file(const std::filesystem::path & path, std::string_view cont
     expect(static_cast<bool>(file), "Could not write checkpoint fixture file");
 }
 
+// Pair a single-layer config with known BF16, FP16 and FP32 values for loader tests.
 inline Json qwen2_config() {
     return Json{
         { "model_type", "qwen2" },

@@ -11,9 +11,12 @@
 
 namespace duckinfer::model::qwen2 {
 
+// Check Qwen2 execution requirements before loading weights. Both backends use the
+// same dense configuration for models with standard rotary embeddings and full attention.
 void               require_cpu_support(const Qwen2Config & config);
 DenseDecoderConfig require_dense_config(const Qwen2Config & config, std::string_view device);
 
+// Build the CPU decoder with its own FP32 weights from the Qwen2 checkpoint.
 class Qwen2Model final : public cpu::DenseDecoderModel {
   public:
     Qwen2Model(const Qwen2Config & config, std::span<const TensorView> tensors);

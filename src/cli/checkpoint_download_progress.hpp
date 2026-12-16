@@ -8,6 +8,8 @@
 
 namespace duckinfer::cli {
 
+// Downloads checkpoint files and reports progress for recognized filenames on stderr.
+// The CLI checks downloaded_files() to decide whether to print the cache location.
 class CheckpointDownloadProgress {
   public:
     void download(

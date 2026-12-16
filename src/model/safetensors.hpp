@@ -11,12 +11,14 @@
 
 namespace duckinfer::model {
 
+// Floating-point formats the SafeTensors reader can decode from checkpoint bytes.
 enum class TensorDType : std::uint8_t {
     BF16,
     FP16,
     FP32,
 };
 
+// Each view owns its name and shape and borrows a slice of the file's weight buffer.
 struct TensorView {
     std::string                name;
     std::vector<std::size_t>   shape;
@@ -24,10 +26,14 @@ struct TensorView {
     std::span<const std::byte> bytes;
 };
 
+// Map a data type to its byte width and its spelling in the file header.
 std::size_t      tensor_element_size(TensorDType dtype);
 std::string_view safetensors_dtype_name(TensorDType dtype);
-float            tensor_value(const TensorView & tensor, std::size_t index);
 
+// Read one element by flat index and convert it to FP32.
+float tensor_value(const TensorView & tensor, std::size_t index);
+
+// Validate tensor ranges and load the weight data into one host buffer.
 class SafetensorsFile {
   public:
     explicit SafetensorsFile(const std::filesystem::path & path);

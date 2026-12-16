@@ -10,8 +10,11 @@
 
 namespace duckinfer::model::llama {
 
+// Parse Llama settings and check tensor names and shapes, including any declared biases.
 LlamaConfig read_config(const nlohmann::json & json);
 void        validate_weights(const LlamaConfig & config, std::span<const TensorView> weights);
+
+// Group the checkpoint's tensor views by layer. The caller keeps the views and bytes alive.
 DenseModelTensors
 bind_model_tensors(const LlamaConfig & config, std::span<const TensorView> weights);
 

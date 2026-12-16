@@ -10,8 +10,11 @@
 
 namespace duckinfer {
 
+// Starts the engine as a child process and waits for its loopback address.
+// Destruction stops the child and joins the thread that monitors it.
 class EngineProcess {
   public:
+    // Pass the original program arguments to libuv before launching a child.
     static void initialize(int argc, char ** argv);
 
     explicit EngineProcess(
@@ -23,6 +26,7 @@ class EngineProcess {
     );
     ~EngineProcess();
 
+    // Copy the address if it must outlive this EngineProcess.
     const std::string & endpoint() const;
 
   private:

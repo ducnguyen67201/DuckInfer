@@ -13,6 +13,7 @@
 
 namespace duckinfer::model {
 
+// Shared field names let checkpoint readers and inspectors refer to the same JSON keys.
 enum class CheckpointField : std::uint8_t {
     ModelType,
     TorchDType,
@@ -30,8 +31,10 @@ enum class CheckpointField : std::uint8_t {
 
 std::string_view checkpoint_field_name(CheckpointField field);
 
+// A caller can reject an unsupported model after parsing config.json, before loading weights.
 using CheckpointConfigCheck = std::function<void(const FamilyConfig &)>;
 
+// The Read mode loads sampling defaults from generation_config.json when the file exists.
 enum class GenerationDefaultsMode : std::uint8_t {
     Skip,
     Read
@@ -47,6 +50,7 @@ class Checkpoint {
         GenerationDefaultsMode        defaults = GenerationDefaultsMode::Skip
     );
 
+    // Check individual JSON files before downloading or opening the weight file.
     static void
     validate_config(const std::filesystem::path & path, const CheckpointConfigCheck & check = {});
     static void validate_generation_defaults(const std::filesystem::path & path);

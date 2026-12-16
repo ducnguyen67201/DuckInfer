@@ -9,6 +9,7 @@
 
 namespace duckinfer::model::llama {
 
+// Llama settings from config.json. The head width determines the attention projection shapes.
 struct LlamaConfig {
     static constexpr std::string_view MODEL_TYPE = "llama";
 
@@ -25,6 +26,7 @@ struct LlamaConfig {
     double                     rope_theta;
     bool                       tie_word_embeddings;
     std::vector<std::uint32_t> eos_token_ids;
+    // Preserve variant settings so the decoder can reject unsupported configurations.
     std::string                hidden_act             = "silu";
     std::size_t                pretraining_tp         = 1;
     bool                       attention_bias         = false;

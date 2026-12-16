@@ -25,30 +25,38 @@
 
 namespace duckinfer {
 
+// Check decoder support before loading weights. Auto tries CUDA device 0, then CPU.
 void require_cpu_support(const model::FamilyConfig & config);
 void require_decoder_device(model::DeviceSpec device);
 model::DeviceSpec
 resolve_decoder_device(const model::FamilyConfig & config, model::DeviceSpec requested);
 
+// Shares one loaded model and KV pool across requests. Each generation owns its sampling state.
 class ModelRunner {
   public:
     // Called for each selected non-EOS token. Return false to end generation.
     using TokenHandler   = std::function<bool(std::uint32_t)>;
-    // Called before prefill. The reused count is absent when caching is disabled.
+    // Called before prefill with the prompt length and reused token count.
+    // Zero reused tokens means a miss, nullopt means caching is disabled.
     using PrefillHandler = std::function<void(std::size_t, std::optional<std::size_t>)>;
 
+    // One sampled token. Either an end-of-sequence token or the output limit finishes generation.
     struct GenerationStep {
         std::uint32_t token_id;
         bool          reached_eos;
         bool          finished;
     };
 
+    // Sampling can fail for one request while the other rows still produce tokens.
     using DecodeBatchResult = std::variant<GenerationStep, std::exception_ptr>;
 
+    // Tracks one request from prefill to its last token. The runner must outlive it.
     class Generation {
       public:
         // Selects one token. The first step uses prefill logits.
-        GenerationStep             advance();
+        GenerationStep advance();
+
+        // Move the generated token IDs out when the caller is done with this generation.
         std::vector<std::uint32_t> take_tokens() &&;
 
       private:
@@ -71,16 +79,18 @@ class ModelRunner {
         bool                                   finished_ = false;
     };
 
+    // The backend overload prepares the embedding tensor. The device overload loads a decoder.
     ModelRunner(std::unique_ptr<ExecutionBackend> backend, const model::Checkpoint & checkpoint);
     explicit ModelRunner(const model::Checkpoint & checkpoint, model::DeviceSpec device = {});
 
+    // Prepare both the embedding tensor and a decoder for generation.
     static ModelRunner for_generation(
         std::unique_ptr<ExecutionBackend> embedding_backend,
         const model::Checkpoint &         checkpoint,
         model::DeviceSpec                 device = {}
     );
 
-    // Called once by launch paths after the temporary checkpoint has been released.
+    // Size the pool once after releasing the temporary checkpoint. Only CPU returns a RAM budget.
     std::optional<model::cpu::MemoryBudget> configure_kv_memory(
         const model::cpu::MemoryOptions & options,
         std::size_t                       prefix_bytes,
@@ -89,29 +99,35 @@ class ModelRunner {
     KVBlockUsage kv_usage() const;
     bool         uses_cpu_decoder() const noexcept;
 
+    // Direct decoder access charges KV pages as the request grows.
     std::unique_ptr<model::DecoderRequest> start_request() const;
-    // The runner must outlive the generation.
-    Generation                             start_generation(
-                                    std::span<const std::uint32_t> prompt,
-                                    std::size_t                    max_new_tokens,
-                                    const SamplingConfig &         sampling   = {},
-                                    const PrefillHandler &         on_prefill = {}
-                                ) const;
+
+    // Reserve capacity and run prefill. A busy pool raises KVCapacityBusy.
+    Generation start_generation(
+        std::span<const std::uint32_t> prompt,
+        std::size_t                    max_new_tokens,
+        const SamplingConfig &         sampling   = {},
+        const PrefillHandler &         on_prefill = {}
+    ) const;
+
     bool                           supports_decode_batch() const noexcept;
     // Advances unfinished generations that have each sampled their first token.
     // A sampling error ends its row while the other generations continue.
     std::vector<DecodeBatchResult> advance_decode_batch(std::span<Generation * const> generations
     ) const;
-    std::vector<std::uint32_t>     generate(
-            std::span<const std::uint32_t> prompt,
-            std::size_t                    max_new_tokens,
-            const SamplingConfig &         sampling   = {},
-            const TokenHandler &           on_token   = {},
-            const PrefillHandler &         on_prefill = {}
-        ) const;
+
+    // Run the sampling loop and report each non-EOS token to the optional callback.
+    std::vector<std::uint32_t> generate(
+        std::span<const std::uint32_t> prompt,
+        std::size_t                    max_new_tokens,
+        const SamplingConfig &         sampling   = {},
+        const TokenHandler &           on_token   = {},
+        const PrefillHandler &         on_prefill = {}
+    ) const;
     bool is_eos_token(std::uint32_t token_id) const;
 
-    // A busy pool leaves the request waiting. Impossible budgets are invalid arguments.
+    // Run prefill on admission. A busy pool returns nullopt so the engine can retry.
+    // A request that exceeds the entire pool throws std::invalid_argument.
     std::optional<Generation> try_start_generation(
         std::span<const std::uint32_t> prompt,
         std::size_t                    max_new_tokens,
@@ -119,6 +135,7 @@ class ModelRunner {
         const PrefillHandler &         on_prefill = {}
     ) const;
 
+    // A prepared embedding tensor belongs to this runner. Check availability before borrowing it.
     bool                              has_embedding_weights() const;
     const BackendTensor &             embedding_weights() const;
     static constexpr std::string_view EMBEDDING_WEIGHT_NAME = "model.embed_tokens.weight";

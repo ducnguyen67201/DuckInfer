@@ -10,6 +10,7 @@
 
 namespace duckinfer::cli {
 
+// Display byte counts in binary units from B through TiB for progress and memory reports.
 inline constexpr unsigned BYTES_PER_KIB = 1024;
 
 inline std::string format_bytes(double bytes) {

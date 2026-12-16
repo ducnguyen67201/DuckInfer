@@ -11,11 +11,14 @@
 
 namespace duckinfer::cli {
 
+// One status update. Omit the fraction when the total amount of work is unknown.
 struct ProgressUpdate {
     std::string           detail;
     std::optional<double> fraction;
 };
 
+// Tracks one operation on stderr. A terminal redraws one line, while redirected output
+// keeps each update on a separate line.
 class ProgressBar {
   public:
     ProgressBar(std::string label, std::string_view start_suffix);
@@ -23,6 +26,7 @@ class ProgressBar {
     ProgressBar & operator=(const ProgressBar &) = delete;
     ~ProgressBar();
 
+    // Check update_due() before formatting an intermediate update. Always finish on success.
     bool   update_due() const;
     double elapsed_seconds() const;
     void   update(const ProgressUpdate & progress);

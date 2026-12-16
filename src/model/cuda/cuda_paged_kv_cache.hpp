@@ -10,9 +10,11 @@
 
 namespace duckinfer::model::cuda {
 
+// One request's page addresses in logical token order, with host and device copies.
 struct CudaKVDeviceTable;
 
-// The manager owns block IDs and credits. Each ID selects a stable offset in a lazily allocated device slab.
+// The manager owns block IDs and credits. The store allocates groups of pages in VRAM on demand.
+// Each block ID selects a stable offset within one such group, called a slab.
 class CudaPageStore final : public KVPageStore {
   public:
     static constexpr std::size_t PAGE_TOKENS = 16;
@@ -28,6 +30,7 @@ class CudaPageStore final : public KVPageStore {
 
     static std::size_t bytes_per_page(std::size_t layer_count, std::size_t row_width);
 
+    // Unbinding clears the handle from its slot while the slab stays allocated.
     void        bind(KVBlockHandle block) override;
     void        unbind(KVBlockHandle block) noexcept override;
     std::size_t allocated_pages() const noexcept override;
@@ -45,7 +48,8 @@ class CudaPageStore final : public KVPageStore {
     std::unique_ptr<Impl> impl_;
 };
 
-// A CUDA request uses one cache and one stream at a time. A successful drain must precede rollback and destruction.
+// One request owns the lease and address table. Use one stream at a time and wait for
+// its work to finish before rolling back or releasing pages.
 class CudaPagedKVCache {
   public:
     CudaPagedKVCache(
@@ -63,9 +67,11 @@ class CudaPagedKVCache {
 
     // Reserve before submitting stream work. The decoder has selected the store's device.
     void reserve(std::size_t total_tokens);
-    // The first upload includes attached prefix pages. Keep the host table alive until the stream drains.
+
+    // The first upload includes prefix pages. Keep the host table alive until the stream drains.
     void upload(cudaStream_t stream);
 
+    // Kernels borrow the device table. A later upload can replace it as the request grows.
     float * const * device_page_bases() const noexcept;
 
     bool healthy() const noexcept { return store_.healthy(); }
@@ -73,7 +79,8 @@ class CudaPagedKVCache {
     std::size_t shared_tokens() const noexcept { return blocks_->shared_tokens(); }
 
     void rollback(std::size_t committed_tokens) noexcept;
-    // If stream completion is uncertain, none of its storage is safe to lease to a new request.
+
+    // If the stream cannot drain, quarantine the table and stop the pool from reusing pages.
     void poison() noexcept;
 
   private:

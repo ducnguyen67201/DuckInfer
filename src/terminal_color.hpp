@@ -8,6 +8,7 @@
 
 namespace duckinfer::terminal_color {
 
+// Callers choose a message's role. The stream's palette decides whether to emit color codes.
 enum class Style : std::uint8_t {
     Plain,
     Heading,
@@ -20,11 +21,13 @@ enum class Style : std::uint8_t {
 
 bool is_terminal(std::FILE * stream);
 
+// Borrow the text and color sequence until the caller writes them to the stream.
 struct StyledText {
     std::string_view text;
     std::string_view sequence;
 };
 
+// Choose color support once for this stream, respecting redirection, TERM and NO_COLOR.
 class Palette {
   public:
     explicit Palette(std::FILE * stream);

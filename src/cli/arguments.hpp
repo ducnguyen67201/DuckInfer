@@ -17,6 +17,7 @@
 
 namespace duckinfer::cli {
 
+// Shared flags and value checks for commands that load a model.
 inline constexpr std::string_view DEVICE_OPTION = "--device";
 inline constexpr std::string_view MODEL_OPTION  = "--model";
 
@@ -24,6 +25,7 @@ constexpr bool is_option_value(std::string_view value) {
     return !value.empty() && !value.starts_with("--");
 }
 
+// The serve command starts a gateway on this port and passes model settings to its engine.
 struct ServeArguments {
     std::uint16_t              port;
     std::optional<std::string> model;
@@ -33,6 +35,7 @@ struct ServeArguments {
     model::cpu::MemoryOptions  memory{};
 };
 
+// An explicit endpoint selects standalone mode. A supervised engine announces its own endpoint.
 struct EngineArguments {
     std::optional<std::string> endpoint;
     bool                       print_submit;
@@ -43,23 +46,27 @@ struct EngineArguments {
     model::cpu::MemoryOptions  memory{};
 };
 
+// One gateway submission and the time allowed for the engine to reply.
 struct GatewayArguments {
     std::string               engine_endpoint;
     protocol::Submit          request;
     std::chrono::milliseconds timeout;
 };
 
+// Tokenization can print the decoded text alone or include token IDs in a JSON response.
 enum class TokenizeOutput : std::uint8_t {
     Json,
     DecodedText
 };
 
+// Both views borrow the original command-line strings.
 struct TokenizeArguments {
     std::string_view source;
     std::string_view text;
     TokenizeOutput   output;
 };
 
+// General help and the detailed syntax for generating from raw token IDs.
 void print_usage(std::ostream & out, const terminal_color::Palette & palette);
 void print_generate_tokens_usage(std::ostream & out, const terminal_color::Palette & palette);
 
@@ -68,8 +75,10 @@ bool consume_memory_option(
     std::span<const char * const> & arguments,
     model::cpu::MemoryOptions &     memory
 );
+// Forward the selected memory limits when launching the engine process.
 std::vector<std::string> format_memory_options(const model::cpu::MemoryOptions & memory);
 
+// Convert command-line values into typed options before starting the requested command.
 model::DeviceSpec                parse_device(std::string_view value);
 std::optional<TokenizeArguments> parse_tokenize_arguments(std::span<const char * const> arguments);
 

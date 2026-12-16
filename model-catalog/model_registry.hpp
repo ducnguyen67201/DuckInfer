@@ -10,11 +10,13 @@
 
 namespace duckinfer::model {
 
+// Each model family supplies a config parser and a matching weight validator.
 struct CheckpointHandler {
     FamilyConfig (*read_config)(const nlohmann::json & config);
     void (*validate_weights)(const FamilyConfig & config, std::span<const TensorView> weights);
 };
 
+// Look up config.json's model_type in the built-in registry. Unknown types throw.
 const CheckpointHandler & resolve_checkpoint_handler(std::string_view requested_model_type);
 
 }  // namespace duckinfer::model

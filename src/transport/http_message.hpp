@@ -6,6 +6,7 @@
 
 namespace duckinfer {
 
+// HTTP status codes used by both the gateway and the checkpoint downloader.
 // https://www.iana.org/assignments/http-status-codes/
 enum class HttpStatus : unsigned int {
     // 1xx Informational
@@ -80,11 +81,13 @@ enum class HttpStatus : unsigned int {
     NetworkAuthenticationRequired = 511,
 };
 
+// A complete gateway reply owns its serialized JSON body until the session takes it.
 struct HttpResponse {
     HttpStatus  status;
     std::string body;
 };
 
+// Wrap the message in the chat API's error object and classify 5xx responses as server errors.
 HttpResponse http_error_response(HttpStatus status, std::string_view message);
 
 }  // namespace duckinfer

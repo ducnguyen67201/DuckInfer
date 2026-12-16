@@ -7,7 +7,8 @@
 
 namespace duckinfer::model::cpu {
 
-// Fixed-point parts per million preserve decimal CLI values through the engine launch.
+// CPU startup overrides for the share of available RAM and the working KV byte limit.
+// Parts per million preserve decimal CLI values through engine launch (0.60 becomes 600000).
 struct MemoryOptions {
     std::optional<std::uint32_t> utilization_ppm;
     std::optional<std::size_t>   kv_bytes;

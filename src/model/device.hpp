@@ -7,6 +7,7 @@
 
 namespace duckinfer::model {
 
+// Device choices the CLI accepts. The model runner checks backend support before inference.
 enum class DeviceKind : std::uint8_t {
     Cpu,
     Cuda,
@@ -14,11 +15,13 @@ enum class DeviceKind : std::uint8_t {
     Auto
 };
 
+// An optional zero-based index identifies a particular accelerator.
 struct DeviceSpec {
     DeviceKind                   kind  = DeviceKind::Cpu;
     std::optional<std::uint32_t> index = std::nullopt;
 };
 
+// Preserve an explicit index when rendering a device name such as cuda:0.
 inline std::string format_device(DeviceSpec device) {
     std::string name = "unknown";
     switch (device.kind) {
