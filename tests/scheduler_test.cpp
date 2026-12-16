@@ -1,21 +1,31 @@
 #include "engine/scheduler.hpp"
 
+#include "engine/step.hpp"
 #include "protocol/messages.hpp"
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <exception>
+#include <functional>
 #include <initializer_list>
 #include <iostream>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace {
 
+using duckinfer::GenerationStep;
 using duckinfer::Scheduler;
+using duckinfer::StepOperation;
+using duckinfer::StepPlan;
+using duckinfer::StepResult;
 using duckinfer::protocol::MAX_ACTIVE_GENERATIONS;
 using Slot         = Scheduler::Slot;
 using RequestState = Scheduler::RequestState;
@@ -293,6 +303,112 @@ void test_shared_slot_limit() {
     }
 }
 
+StepResult fake_execute(const StepPlan & plan, const std::function<void()> & before_return = {}) {
+    StepResult result{ plan.id, {} };
+    for (const auto & row : plan.rows) {
+        result.rows.push_back({
+            row.request,
+            row.position,
+            row.input.size(),
+            GenerationStep{ row.input.back(), false, false },
+        });
+    }
+    if (before_return) {
+        before_return();
+    }
+    return result;
+}
+
+void test_stale_and_duplicate_results() {
+    Scheduler                              scheduler(Scheduler::Mode::RoundRobin);
+    const auto                             slot = submit_request(scheduler);
+    const auto                             key  = scheduler.request_key(slot);
+    constexpr std::array<std::uint32_t, 3> PROMPT{ 7, 9, 11 };
+
+    const StepPlan plan{
+        scheduler.begin_step(),
+        { { key, StepOperation::Prefill, 16, PROMPT, {} } },
+    };
+    const auto result = fake_execute(plan);
+
+    Scheduler      other(Scheduler::Mode::RoundRobin);
+    const auto     other_key = other.request_key(submit_request(other));
+    const StepPlan other_plan{
+        other.begin_step(),
+        { { other_key, StepOperation::Prefill, 16, PROMPT, {} } },
+    };
+    expect(!other.accept(other_plan, result), "Accepted a completion from another engine");
+
+    auto wrong = result;
+    ++wrong.rows.front().request.generation;
+    expect(!scheduler.accept(plan, wrong), "Accepted another request in the same slot");
+    wrong = result;
+    ++wrong.rows.front().position;
+    expect(!scheduler.accept(plan, wrong), "A mismatched position could advance the request");
+    wrong = result;
+    --wrong.rows.front().computed;
+    expect(!scheduler.accept(plan, wrong), "Partial prefill counted as a full prompt");
+    wrong.rows.front().outcome = std::make_exception_ptr(std::runtime_error("sampling failed"));
+    expect(!scheduler.accept(plan, wrong), "A sampling failure hid incomplete input rows");
+    expect(scheduler.accept(plan, result), "Rejected the valid completion");
+    expect(!scheduler.accept(plan, result), "Accepted a completion twice");
+    scheduler.keep_running(slot);
+    scheduler.keep_running(slot);
+    expect(scheduler.request_key(slot) == key, "Rotation changed request identity");
+
+    const StepPlan next{
+        scheduler.begin_step(),
+        { { key, StepOperation::Decode, 19, std::span(PROMPT).last(1), {} } },
+    };
+    expect(!scheduler.accept(plan, result), "An old plan displaced the current step");
+    wrong    = fake_execute(next);
+    wrong.id = plan.id;
+    expect(!scheduler.accept(next, wrong), "An old worker result completed the next step");
+    expect(scheduler.accept(next, fake_execute(next)), "A stale completion lost a newer step");
+}
+
+void test_cancel_during_batch() {
+    Scheduler  scheduler(Scheduler::Mode::BatchedDecode);
+    const auto a = submit_request(scheduler);
+    const auto b = submit_request(scheduler);
+    scheduler.keep_running(a);
+    scheduler.keep_running(b);
+    const auto                             old = scheduler.request_key(a);
+    std::vector<std::uint32_t>             first{ 7 };
+    constexpr std::array<std::uint32_t, 1> SECOND{ 11 };
+
+    const StepPlan plan{
+        scheduler.begin_step(),
+        {
+            { old, StepOperation::Decode, 32, first, {} },
+            { scheduler.request_key(b), StepOperation::Decode, 17, SECOND, {} },
+        },
+    };
+    const auto result = fake_execute(plan, [&] {
+        expect(scheduler.retire(a, RequestState::Cancelled), "Cancellation failed during decode");
+        std::vector<std::uint32_t>().swap(first);
+        expect(!scheduler.is_current(old), "Retired row can still publish");
+        expect(submit_request(scheduler) == a, "Could not reuse the cancelled slot");
+        expect(!scheduler.is_current(old), "Replacement inherited a stale completion");
+    });
+
+    auto wrong = result;
+    std::swap(wrong.rows[0], wrong.rows[1]);
+    expect(!scheduler.accept(plan, wrong), "Accepted reordered rows");
+    wrong.rows.pop_back();
+    expect(!scheduler.accept(plan, wrong), "Accepted a missing row");
+    expect(scheduler.accept(plan, result), "A cancelled row suppressed a healthy peer");
+    std::vector<Slot> published;
+    for (const auto & row : result.rows) {
+        if (scheduler.is_current(row.request)) {
+            published.push_back(row.request.slot);
+            scheduler.keep_running(row.request.slot);
+        }
+    }
+    expect(published == std::vector<Slot>{ b }, "The replacement received another request's token");
+    expect(scheduler.state(a) == RequestState::Waiting, "A stale result advanced a new request");
+}
+
 }  // namespace
 
 int main() {
@@ -306,6 +422,8 @@ int main() {
         test_request_transitions(Scheduler::Mode::BatchedDecode);
         test_request_transitions(Scheduler::Mode::RoundRobin);
         test_shared_slot_limit();
+        test_stale_and_duplicate_results();
+        test_cancel_during_batch();
         return EXIT_SUCCESS;
     } catch (const std::exception & error) {
         std::cerr << error.what() << '\n';

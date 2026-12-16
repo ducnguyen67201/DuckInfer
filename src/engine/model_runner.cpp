@@ -2,6 +2,7 @@
 
 #include "backend/execution_backend.hpp"
 #include "engine/kv_cache/kv_block_manager.hpp"
+#include "engine/step.hpp"
 #include "model/checkpoint.hpp"
 #include "model/cpu/available_memory.hpp"
 #include "model/cpu/dense_decoder_model.hpp"
@@ -270,34 +271,60 @@ std::unique_ptr<model::DecoderRequest> ModelRunner::start_request() const {
 
 ModelRunner::Generation::Generation(
     std::unique_ptr<model::DecoderRequest> request,
+    KVBlockLease &                         lease,
     TokenSampler                           sampler,
     model::DecoderLimits                   limits,
     std::size_t                            max_new_tokens
 ) :
     request_(std::move(request)),
+    lease_(&lease),
+    position_(lease.shared_tokens()),
     sampler_(std::move(sampler)),
     limits_(limits),
     max_new_tokens_(max_new_tokens) {
     tokens_.reserve(max_new_tokens_);
 }
 
-ModelRunner::GenerationStep ModelRunner::Generation::advance() {
-    if (finished_) {
-        throw std::logic_error("Generation has already finished");
+GenerationStep ModelRunner::Generation::advance() {
+    if (finished_ || pending_ || (tokens_.empty() && prefill_logits_.empty())) {
+        throw std::logic_error("Generation is not ready for standalone sampling");
     }
-    const auto logits = tokens_.empty() ? std::move(prefill_logits_) :
-                                          request_->forward(std::span{ &tokens_.back(), 1 });
-    return sample_step(logits);
+    if (tokens_.empty()) {
+        auto logits = std::move(prefill_logits_);
+        return record(select(logits));
+    }
+    auto logits = request_->forward(std::span{ &tokens_.back(), 1 });
+    ++position_;
+    return record(select(logits));
 }
 
-ModelRunner::GenerationStep ModelRunner::Generation::sample_step(std::span<const float> logits) {
+GenerationStep ModelRunner::Generation::select(std::span<const float> logits) {
     const auto token_id = sampler_.select(logits, limits_.vocabulary_size);
-    tokens_.push_back(token_id);
-
     const bool reached_eos =
         std::ranges::find(limits_.eos_token_ids, token_id) != limits_.eos_token_ids.end();
-    finished_ = reached_eos || tokens_.size() == max_new_tokens_;
-    return { token_id, reached_eos, finished_ };
+    return { token_id, reached_eos, reached_eos || tokens_.size() + 1 == max_new_tokens_ };
+}
+
+GenerationStep ModelRunner::Generation::record(GenerationStep step) {
+    tokens_.push_back(step.token_id);
+    finished_ = step.finished;
+    return step;
+}
+
+GenerationStep ModelRunner::Generation::commit(const StepRowResult & row) {
+    if (pending_ != row.request || row.position != position_ || row.computed == 0 ||
+        (tokens_.empty() ? row.computed != prompt_.size() - position_ : row.computed != 1)) {
+        throw std::logic_error("Generation received an unexpected step result");
+    }
+    const auto step = std::get<GenerationStep>(row.outcome);
+    if (tokens_.empty()) {
+        // Forward, including any device work, completed before this row was accepted.
+        lease_->publish_prefix(prompt_);
+        std::vector<std::uint32_t>().swap(prompt_);
+    }
+    position_ += row.computed;
+    pending_.reset();
+    return record(step);
 }
 
 std::vector<std::uint32_t> ModelRunner::Generation::take_tokens() && {
@@ -341,6 +368,35 @@ std::optional<ModelRunner::Generation> ModelRunner::try_start_generation(
     const SamplingConfig &         sampling,
     const PrefillHandler &         on_prefill
 ) const {
+    auto generation = try_bind_generation(prompt, max_new_tokens, sampling, on_prefill);
+    if (generation) {
+        generation->prefill_logits_ =
+            generation->request_->forward(prompt.subspan(generation->position_));
+        generation->position_ = prompt.size();
+        generation->lease_->publish_prefix(prompt);
+    }
+    return generation;
+}
+
+std::optional<ModelRunner::Generation> ModelRunner::try_prepare_generation(
+    std::vector<std::uint32_t> & prompt,
+    std::size_t                  max_new_tokens,
+    const SamplingConfig &       sampling,
+    const PrefillHandler &       on_prefill
+) const {
+    auto generation = try_bind_generation(prompt, max_new_tokens, sampling, on_prefill);
+    if (generation) {
+        generation->prompt_.swap(prompt);
+    }
+    return generation;
+}
+
+std::optional<ModelRunner::Generation> ModelRunner::try_bind_generation(
+    std::span<const std::uint32_t> prompt,
+    std::size_t                    max_new_tokens,
+    const SamplingConfig &         sampling,
+    const PrefillHandler &         on_prefill
+) const {
     const auto limits    = generation_limits(prompt.size(), max_new_tokens);
     auto       admission = working_blocks().reserve(prompt.size() + max_new_tokens);
     if (std::holds_alternative<KVBlockManager::Wait>(admission)) {
@@ -351,7 +407,7 @@ std::optional<ModelRunner::Generation> ModelRunner::try_start_generation(
     }
     auto blocks = std::move(std::get<KVBlockManager::Ready>(admission).lease);
 
-    // The decoder request owns the lease for its lifetime. Borrow it through prefill.
+    // The decoder request keeps the lease alive through every turn.
     auto &                     lease = *blocks;
     std::optional<std::size_t> reused_tokens;
     if (lease.prefix_enabled()) {
@@ -360,6 +416,7 @@ std::optional<ModelRunner::Generation> ModelRunner::try_start_generation(
     TokenSampler sampler(merge_sampling_config(model_sampling_defaults_, sampling), prompt);
     Generation   generation(
         decoder().bind_request(std::move(blocks)),
+        lease,
         std::move(sampler),
         limits,
         max_new_tokens
@@ -368,12 +425,6 @@ std::optional<ModelRunner::Generation> ModelRunner::try_start_generation(
         on_prefill(prompt.size(), reused_tokens);
     }
 
-    generation.prefill_logits_ =
-        generation.request_->forward(prompt.subspan(reused_tokens.value_or(0)));
-    if (reused_tokens.has_value()) {
-        // CUDA forward returns only after the stream has completed.
-        lease.publish_prefix(prompt);
-    }
     return generation;
 }
 
@@ -381,47 +432,94 @@ bool ModelRunner::supports_decode_batch() const noexcept {
     return decoder_ && decoder_->supports_decode_batch();
 }
 
-std::vector<ModelRunner::DecodeBatchResult> ModelRunner::advance_decode_batch(
-    std::span<Generation * const> generations
-) const {
-    if (generations.empty()) {
-        return {};
+StepRow ModelRunner::LocalExecutor::prepare(RequestKey request, Generation & generation) {
+    const std::span<const std::uint32_t> prompt = generation.prompt_;
+    if (executed_ || !generation.request_ || generation.finished_ || generation.pending_ ||
+        !generation.prefill_logits_.empty()) {
+        throw std::logic_error("Generation is not ready for a step");
     }
-
-    std::vector<model::DecodeBatchRow> rows;
-    rows.reserve(generations.size());
-    for (const auto * generation : generations) {
-        if (generation == nullptr || !generation->request_ || generation->finished_ ||
-            generation->tokens_.empty()) {
-            throw std::logic_error("A generation in the batch is not ready for decode");
+    const bool prefill = generation.tokens_.empty();
+    if (prefill && generation.position_ >= prompt.size()) {
+        throw std::logic_error("Prefill needs at least one uncached token");
+    }
+    if (!bindings_.empty() &&
+        (prefill || bindings_.front().row.operation == StepOperation::Prefill ||
+         !runner_.supports_decode_batch())) {
+        throw std::logic_error("Only CPU decode rows can share a step");
+    }
+    for (const auto & binding : bindings_) {
+        if (binding.row.request.slot == request.slot || &binding.generation == &generation) {
+            throw std::logic_error("Duplicate request in step");
         }
-        rows.push_back({ *generation->request_, generation->tokens_.back() });
+    }
+    const auto input  = prefill ? prompt.subspan(generation.position_) :
+                                  std::span<const std::uint32_t>{ &generation.tokens_.back(), 1 };
+    auto       append = generation.lease_->prepare_append(generation.position_, input.size());
+    StepRow    row{ request,
+                 prefill ? StepOperation::Prefill : StepOperation::Decode,
+                 generation.position_,
+                 input,
+                 append.new_blocks() };
+    bindings_.push_back({ row, generation, std::move(append) });
+    return row;
+}
+
+StepResult ModelRunner::LocalExecutor::execute(const StepPlan & plan) {
+    if (executed_ || plan.id != id_ || plan.rows.empty() || plan.rows.size() != bindings_.size()) {
+        throw std::logic_error("Unexpected or repeated step plan");
+    }
+    executed_ = true;
+    std::vector<model::DecodeBatchRow> batch;
+    if (plan.rows.size() > 1) {
+        batch.reserve(plan.rows.size());
+    }
+    for (std::size_t i = 0; i < bindings_.size(); ++i) {
+        const auto & row      = plan.rows[i];
+        const auto & expected = bindings_[i].row;
+        if (row.request != expected.request || row.operation != expected.operation ||
+            row.position != expected.position || row.input.data() != expected.input.data() ||
+            row.input.size() != expected.input.size() ||
+            row.new_blocks.data() != expected.new_blocks.data() ||
+            row.new_blocks.size() != expected.new_blocks.size()) {
+            throw std::logic_error("Step row differs from its prepared KV view");
+        }
+        if (plan.rows.size() > 1) {
+            batch.push_back({ *bindings_[i].generation.request_, row.input.front() });
+        }
     }
 
-    const auto                     vocabulary_size = decoder().limits().vocabulary_size;
-    std::vector<DecodeBatchResult> results;
-    results.reserve(generations.size());
-    const auto logits = decoder().forward_decode_batch(rows);
-    if (!logits) {
-        throw std::logic_error("The decoder does not support batched decode");
+    StepResult result{ plan.id, {} };
+    result.rows.reserve(plan.rows.size());
+    const auto                        vocabulary = runner_.decoder().limits().vocabulary_size;
+    std::optional<std::vector<float>> logits;
+    if (batch.empty()) {
+        logits = bindings_.front().generation.request_->forward(plan.rows.front().input);
+    } else {
+        logits = runner_.decoder().forward_decode_batch(batch);
     }
-    if (vocabulary_size == 0 || logits->size() / vocabulary_size != rows.size() ||
-        logits->size() % vocabulary_size != 0) {
-        throw std::runtime_error("Decoder produced invalid batched logits");
+    if (!logits || vocabulary == 0 || logits->size() / vocabulary != bindings_.size() ||
+        logits->size() % vocabulary != 0) {
+        throw std::runtime_error("Decoder produced invalid step logits");
     }
 
-    const auto logits_rows = std::span<const float>(*logits);
-    for (std::size_t row = 0; row < generations.size(); ++row) {
-        auto &     generation = *generations[row];
-        const auto row_logits = logits_rows.subspan(row * vocabulary_size, vocabulary_size);
+    // The entire forward succeeded. Each sampler can now succeed or fail independently.
+    for (std::size_t i = 0; i < bindings_.size(); ++i) {
+        auto & binding = bindings_[i];
+        binding.append.commit();
+        const auto & row        = plan.rows[i];
+        auto &       generation = binding.generation;
+        generation.pending_     = row.request;
+        StepRowResult completed{ row.request, row.position, row.input.size(), {} };
         try {
-            results.emplace_back(generation.sample_step(row_logits));
+            completed.outcome =
+                generation.select(std::span(*logits).subspan(i * vocabulary, vocabulary));
         } catch (const std::exception &) {
             generation.finished_ = true;
-            results.emplace_back(std::current_exception());
+            completed.outcome    = std::current_exception();
         }
+        result.rows.push_back(std::move(completed));
     }
-    return results;
+    return result;
 }
 
 std::vector<std::uint32_t> ModelRunner::generate(

@@ -44,7 +44,7 @@ The two-stream overlap and disconnect checks passed on macOS arm64 with the CPU 
 
 Duc approved the original batching design in the Codex discussion on December 7, 2026, for [issue #9](https://github.com/ducnguyen67201/DuckInfer/issues/9). The approval covers one gateway and one engine process on the same machine, an engine-side scheduler, and a shared CPU model forward for ready decode requests. Each prompt is prefilled as a separate action. CUDA retains the round-robin single-request path. [Issue #82](https://github.com/ducnguyen67201/DuckInfer/issues/82) tracks routing and autoscaling across GPU replicas on Kubernetes.
 
-The first two diagrams preserve the original #9 proposal. The class diagram shows phase 2 of [issue #95](https://github.com/ducnguyen67201/DuckInfer/issues/95) against the [merged scheduler](https://github.com/ducnguyen67201/DuckInfer/pull/100).
+The first two diagrams preserve the original #9 proposal. The class diagram shows [local step execution](#local-step-execution) for Phase 3 of [#95](https://github.com/ducnguyen67201/DuckInfer/issues/95). Its source references point to the [Phase 2 baseline](https://github.com/ducnguyen67201/DuckInfer/pull/101).
 
 1. [Process boundaries](/docs/architecture/cpu-decode-batching-architecture.svg) shows the gateway, the single engine process, and request-local KV state. [Editable architecture source](/docs/architecture/cpu-decode-batching-architecture.json)
 2. [One batch across the processes](/docs/architecture/cpu-decode-process-flow.svg) follows chats A and B from HTTP requests to a shared CPU forward and back to separate SSE streams. [Editable process flow source](/docs/architecture/cpu-decode-process-flow.json)
@@ -62,9 +62,19 @@ The previous round-robin design gave each chat regular turns at the cost of a se
 
 Local verification on macOS arm64 with Accelerate covered native CPU fixtures for both Qwen2 and Llama and real HTTP streams with Qwen2.5-0.5B-Instruct. The HTTP trace showed two request IDs in one forward. In the two-slot build, it showed B finishing, C entering, and A finishing in that order. CUDA, Linux, and Windows were outside this verification run. [Reproduce the CPU batching checks](/CONTRIBUTING.md#verify-cpu-decode-batching)
 
+### Local step execution
+
+**Phase 3 · December 15, 2026 · Local implementation for review.** [The engine loop](/src/engine/engine.cpp) uses one synchronous worker per replica. The [step types](/src/engine/step.hpp) separate work selection from execution so a late result cannot write to a chat that inherited a slot.
+
+1. **Prepare.** The scheduler identifies the turn by engine epoch and step number. Each `StepPlan` row carries a slot and request generation, operation, input tokens, starting position and newly bound block handles. The [local executor](/src/engine/model_runner.cpp) prepares every row before launching a forward. A [KVAppend guard](/src/engine/kv_cache/kv_block_manager.hpp) limits writes to that range and rolls back tentative pages if preparation fails.
+2. **Execute.** CPU can decode multiple rows together. CUDA runs one row and waits for its stream. The worker retains device addresses and sampler state. The plan borrows input and handle spans only for the call. `StepResult` carries the computed input count and sampled token or sampling error for each row.
+3. **Commit.** The [scheduler](/src/engine/scheduler.cpp) accepts a matching result once. The loop reads one queued command before publication. If that command cancels a row, the engine drops its output and still publishes healthy peers in order. A new request in the same slot has a different generation. A successful prefill publishes complete prefix pages, frees prompt IDs and emits the first sample. Its KV is written on the next decode turn.
+
+[Scheduler tests](/tests/scheduler_test.cpp) cover stale completions. [Decoder tests](/tests/native_cpu_decoder_test.cpp) compare local steps with standalone generation. The standalone CLI keeps its direct path. CPU execution was tested on macOS arm64. [NVIDIA runtime checks](/docs/build.md#verify-cuda-kv-paging) remain pending. Distributed execution would need owned plan data and per-worker completion tracking.
+
 ### Working KV admission
 
-**Phase 2 · December 14, 2026 · Local implementation for review.** Each engine’s [`ModelRunner`](/src/engine/model_runner.cpp) owns one [`KVBlockManager`](/src/engine/kv_cache/kv_block_manager.hpp) for its model replica. It uses the [CPU startup limit](#cpu-memory-budget) or the [CUDA backend’s page limit](#cuda-working-kv-pages). Separate capacity checks could race with other requests. A single [reservation](/src/engine/kv_cache/kv_block_manager.cpp) now covers the prompt and maximum output.
+**Phase 2 · Merged in [#101](https://github.com/ducnguyen67201/DuckInfer/pull/101).** Each engine’s [`ModelRunner`](/src/engine/model_runner.cpp) owns one [`KVBlockManager`](/src/engine/kv_cache/kv_block_manager.hpp) for its model replica. It uses the [CPU startup limit](#cpu-memory-budget) or the [CUDA backend’s page limit](#cuda-working-kv-pages). Separate capacity checks could race with other requests. A single [reservation](/src/engine/kv_cache/kv_block_manager.cpp) now covers the prompt and maximum output.
 
 | Outcome | What happens to the chat |
 | --- | --- |
@@ -74,11 +84,11 @@ Local verification on macOS arm64 with Accelerate covered native CPU fixtures fo
 
 A 30-token prompt with a 10-token output allowance reserves three 16-token pages. Prefill uses two. Position 32 binds the third, and position 34 uses slot 2 in that page. Each handle contains an ID, a generation that changes on reuse, and a manager epoch. The CPU and CUDA stores resolve handles to local addresses.
 
-If a new page allocation fails, the manager can retry once with an idle cached page. A failed reservation rolls back new bindings. Retirement, cancellation and errors release the lease once execution is safe. The [manager tests](/tests/kv_block_manager_test.cpp) exercise contention, rollback and reuse. Phase 3 will introduce `StepPlan` and `StepResult`.
+If a new page allocation fails, the manager can retry once with an idle cached page. A failed reservation rolls back new bindings. Retirement, cancellation and errors release the lease once execution is safe. The [manager tests](/tests/kv_block_manager_test.cpp) exercise contention, rollback and reuse.
 
 ### KV prefix cache
 
-**December 15, 2026 · Local change for [#88](https://github.com/ducnguyen67201/DuckInfer/issues/88).** Duc approved sharing complete prompt pages on CPU and CUDA in the Codex review. The earlier design copied each retained block into a snapshot and copied it back on a hit. Each engine now has one pool on its selected device. Its `KVBlockManager` owns the [exact prefix index](/src/engine/kv_cache/prefix_cache.hpp) and serializes page retention, attachment and eviction.
+**December 15, 2026 · Shared pages for [#88](https://github.com/ducnguyen67201/DuckInfer/issues/88).** Duc approved sharing complete prompt pages on CPU and CUDA in the Codex review. The earlier design copied each retained block into a snapshot and copied it back on a hit. Each engine now has one pool on its selected device. Its `KVBlockManager` owns the [exact prefix index](/src/engine/kv_cache/prefix_cache.hpp) and serializes page retention, attachment and eviction.
 
 ![Two requests in one engine share read-only page 7 and write to private pages 2 and 9. The manager recycles a page after the last reference is released.](/docs/architecture/shared-kv-pages-architecture.svg)
 
@@ -122,7 +132,7 @@ Sizing by context length alone can exceed available RAM. To avoid querying the O
 
 The [planner](/src/model/cpu/memory_budget.cpp) takes 80% of the smallest available memory estimate. Override the fraction with `--memory-utilization` (0 < value ≤ 1, up to six decimal places). After allowing for runtime buffers and [prefix index](#kv-prefix-cache) metadata, the planner rounds down to whole pages. The model context across all [request slots](/src/protocol/messages.hpp) sets an upper bound. Use `--cpu-kv-cache-mib` (positive integer) to lower it further.
 
-The startup log reports `max_pages` and the limiting factor (`binding=memory`, `manual` or `context`). Incomplete readings require a manual cap. Known limits still apply. Startup fails if the budget cannot fit one page.
+The [engine](/src/engine/engine.cpp) signals request events and releases each completed request’s pages before reporting memory. The [KV cache log](/src/cli/kv_cache_log.cpp) samples usage, limits decode updates to once every two seconds across chats and formats the [terminal display and redirected records](/README.md#memory-logs). The startup record reports `max_pages` and the limiting factor (`binding=memory`, `manual` or `context`). Incomplete readings require a manual cap. Known limits still apply. Startup fails if the budget cannot fit one page.
 
 [Verification](/CONTRIBUTING.md#verify-the-cpu-memory-budget) covered macOS arm64 and simulated Linux limits. Native Linux and Windows checks remain pending.
 

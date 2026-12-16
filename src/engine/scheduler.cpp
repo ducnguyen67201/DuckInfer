@@ -1,12 +1,27 @@
 #include "scheduler.hpp"
 
+#include "engine/step.hpp"
+#include "protocol/messages.hpp"
+
 #include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <exception>
+#include <limits>
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <variant>
 #include <vector>
 
 namespace duckinfer {
+namespace {
+
+std::atomic<std::uint64_t> next_scheduler_epoch{ 1 };
+
+}  // namespace
 
 Scheduler::Turn::Turn(Slot prompt_slot) : slots_{ prompt_slot }, count_(1), prefill_(true) {}
 
@@ -17,20 +32,78 @@ Scheduler::Turn::Turn(std::span<const Slot> decode_slots) : count_(decode_slots.
     std::ranges::copy(decode_slots, slots_.begin());
 }
 
-Scheduler::Scheduler(Mode mode) : mode_(mode) {
+Scheduler::Scheduler(Mode mode) :
+    mode_(mode),
+    step_{ next_scheduler_epoch.fetch_add(1, std::memory_order_relaxed), 0 } {
     waiting_.reserve(slots_.size());
     running_.reserve(slots_.size());
 }
 
 std::optional<Scheduler::Slot> Scheduler::submit() {
     for (Slot slot = 0; slot < slots_.size(); ++slot) {
-        if (!slots_[slot].active()) {
+        auto & request = slots_[slot];
+        if (!request.active()) {
+            if (request.generation == std::numeric_limits<std::uint64_t>::max()) {
+                throw std::overflow_error("Request generation exhausted");
+            }
             waiting_.push_back(slot);
-            slots_[slot] = { RequestState::Waiting, next_order_++ };
+            request.state = RequestState::Waiting;
+            request.order = next_order_++;
+            ++request.generation;
             return slot;
         }
     }
     return std::nullopt;
+}
+
+RequestKey Scheduler::request_key(Slot slot) const {
+    const auto & request = slots_.at(slot);
+    if (!request.active()) {
+        throw std::logic_error("Cannot plan an inactive request");
+    }
+    return { slot, request.generation };
+}
+
+bool Scheduler::is_current(RequestKey key) const {
+    return key.slot < slots_.size() && slots_[key.slot].active() &&
+           slots_[key.slot].generation == key.generation;
+}
+
+StepId Scheduler::begin_step() {
+    if (step_.sequence == std::numeric_limits<std::uint64_t>::max()) {
+        throw std::overflow_error("Step sequence exhausted");
+    }
+    ++step_.sequence;
+    step_pending_ = true;
+    return step_;
+}
+
+bool Scheduler::accept(const StepPlan & plan, const StepResult & result) {
+    if (!step_pending_ || plan.id != step_ || result.id != step_ || plan.rows.empty() ||
+        plan.rows.size() > slots_.size() || result.rows.size() != plan.rows.size()) {
+        return false;
+    }
+    // A slot can retire while its peers complete. Match the original plan here and let
+    // the caller discard cancelled rows independently before delivering their tokens.
+    std::array<bool, protocol::MAX_ACTIVE_GENERATIONS> seen{};
+    for (std::size_t i = 0; i < plan.rows.size(); ++i) {
+        const auto & row       = plan.rows[i];
+        const auto & completed = result.rows[i];
+        const auto   slot      = row.request.slot;
+        if (slot >= slots_.size() || seen[slot] || completed.request != row.request ||
+            completed.position != row.position || row.input.empty() ||
+            completed.computed != row.input.size()) {
+            return false;
+        }
+        seen[slot] = true;
+        if (const auto * error = std::get_if<std::exception_ptr>(&completed.outcome)) {
+            if (!*error) {
+                return false;
+            }
+        }
+    }
+    step_pending_ = false;
+    return true;
 }
 
 Scheduler::Turn Scheduler::next() {

@@ -5,11 +5,11 @@
     "title": "DuckInfer | System Overview",
     "locale": "en",
     "quality_profile": "showcase",
-    "output": ".archify/system-overview/system-overview.html",
-    "subtitle": "WebSocket and Metal target design. The local CPU and CUDA paths share full KV pages. NVIDIA verification is pending. Links show the #100 baseline.",
+    "output": "system-overview.html",
+    "subtitle": "WebSocket and Metal target design. Phase 3 of #95 runs local model steps. Links show #101. NVIDIA checks are pending.",
     "repository": {
       "url": "https://github.com/ducnguyen67201/DuckInfer.git",
-      "revision": "466ef8183952fcf8870b8eb71646033b6b180b08"
+      "revision": "fc23764889d7c6c62ebfd7b774bcd8b550e77253"
     }
   },
   "components": [
@@ -51,8 +51,8 @@
       "sources": [
         {
           "path": "src/main.cpp",
-          "line": 130,
-          "end_line": 139,
+          "line": 138,
+          "end_line": 150,
           "label": "Engine launch and gateway startup"
         }
       ]
@@ -139,9 +139,9 @@
       "sources": [
         {
           "path": "src/engine/engine.cpp",
-          "line": 651,
-          "end_line": 674,
-          "label": "ZMQ ROUTER and request dispatch"
+          "line": 753,
+          "end_line": 791,
+          "label": "ROUTER socket and model turns"
         },
         {
           "path": "docs/architecture/cpp-module-design.md",
@@ -154,8 +154,8 @@
     {
       "id": "scheduler",
       "type": "backend",
-      "label": "Scheduler",
-      "sublabel": "Admission, queue and batch plans",
+      "label": "Engine loop",
+      "sublabel": "GenerationManager + Scheduler",
       "pos": [
         1100,
         369
@@ -168,16 +168,23 @@
         {
           "path": "src/engine/scheduler.cpp",
           "line": 36,
-          "end_line": 56,
+          "end_line": 62,
           "label": "Waiting and running slots"
         },
         {
+          "path": "src/engine/engine.cpp",
+          "line": 625,
+          "end_line": 691,
+          "label": "Engine loop and turn selection in #101"
+        },
+        {
           "path": "docs/architecture/cpp-module-design.md",
-          "line": 57,
-          "end_line": 59,
-          "label": "StepPlan is a later execution interface"
+          "line": 75,
+          "end_line": 77,
+          "label": "Phase 3 execution contract planned in #101"
         }
-      ]
+      ],
+      "explanation": "In local HTTP chat, Scheduler selects one prompt or a set of ready decode rows. GenerationManager prepares the step and dispatches it to the local worker. Before emitting tokens, the engine checks the step identity and the current request in each slot."
     },
     {
       "id": "kv",
@@ -194,31 +201,31 @@
       ],
       "sources": [
         {
-          "path": "docs/architecture/cpp-module-design.md",
-          "line": 59,
-          "end_line": 59,
-          "label": "Baseline plan for engine-owned KV"
+          "path": "src/engine/kv_cache/kv_block_manager.cpp",
+          "line": 156,
+          "end_line": 192,
+          "label": "Shared page index and admission"
         },
         {
           "path": "docs/architecture/cpp-module-design.md",
-          "line": 79,
-          "end_line": 81,
-          "label": "CPU admission and lazy pages before sharing"
+          "line": 75,
+          "end_line": 77,
+          "label": "Block identity and rollback"
         },
         {
           "path": "docs/architecture/cpp-module-design.md",
-          "line": 119,
-          "end_line": 121,
-          "label": "Baseline CUDA paging and sharing plan"
+          "line": 81,
+          "end_line": 89,
+          "label": "Sharing complete prefix pages"
         }
       ],
-      "explanation": "Local #95 Phase 2 and #88. KVBlockManager owns one PrefixCache index per pool. A request holds credits for the full prompt and output allowance. Its lease attaches exact matches before decoder binding, then publishes complete pages only after successful prefill. Partial pages remain private."
+      "explanation": "KVBlockManager owns the exact prefix index for one pool. A request reserves credits for its prompt and output allowance. Its lease attaches complete matching pages and bounds new writes to the private tail. A completed prefill can publish additional full pages."
     },
     {
       "id": "runner",
       "type": "backend",
       "label": "ModelRunner",
-      "sublabel": "Qwen forward and sampling",
+      "sublabel": "Local model and sampling",
       "pos": [
         1463,
         369
@@ -230,23 +237,30 @@
       "sources": [
         {
           "path": "src/engine/model_runner.cpp",
-          "line": 297,
-          "end_line": 313,
-          "label": "Baseline prompt and output reservation"
+          "line": 338,
+          "end_line": 378,
+          "label": "Reservation and page attachment in #101"
         },
         {
           "path": "docs/architecture/cpp-module-design.md",
           "line": 41,
           "end_line": 41,
           "label": "CPU and CUDA device selection"
+        },
+        {
+          "path": "docs/architecture/system-overview.json",
+          "line": 661,
+          "end_line": 664,
+          "label": "StepPlan and StepResult proposed in #101"
         }
-      ]
+      ],
+      "explanation": "ModelRunner prepares generation and its LocalExecutor runs a synchronous StepPlan. CPU batches ready decode rows. CUDA runs one request per turn and waits for stream completion. The separate Metal path is planned."
     },
     {
       "id": "checkpoint",
       "type": "database",
       "label": "Model checkpoint",
-      "sublabel": "Qwen SafeTensors on disk",
+      "sublabel": "SafeTensors on disk",
       "pos": [
         1463,
         39
@@ -257,10 +271,10 @@
       ],
       "sources": [
         {
-          "path": "docs/architecture/system-overview.json",
-          "line": 429,
-          "end_line": 430,
-          "label": "Checkpoint and shared weights in target design"
+          "path": "docs/architecture/model-architecture-support.md",
+          "line": 7,
+          "end_line": 15,
+          "label": "Shared model weights from a pinned checkpoint"
         }
       ]
     },
@@ -280,14 +294,14 @@
       "sources": [
         {
           "path": "docs/architecture/cpp-module-design.md",
-          "line": 79,
-          "end_line": 81,
-          "label": "CPU page storage before sharing"
+          "line": 95,
+          "end_line": 95,
+          "label": "CPU pages and layer storage"
         },
         {
           "path": "docs/architecture/cpp-module-design.md",
-          "line": 119,
-          "end_line": 121,
+          "line": 135,
+          "end_line": 137,
           "label": "CUDA device pages and stream ordering"
         }
       ]
@@ -308,9 +322,15 @@
       "sources": [
         {
           "path": "docs/architecture/system-overview.json",
-          "line": 390,
-          "end_line": 393,
+          "line": 588,
+          "end_line": 590,
           "label": "Local or pinned model revision"
+        },
+        {
+          "path": "docs/architecture/model-architecture-support.md",
+          "line": 7,
+          "end_line": 11,
+          "label": "Native checkpoint selection"
         }
       ]
     },
@@ -352,8 +372,8 @@
       "sources": [
         {
           "path": "docs/architecture/system-overview.json",
-          "line": 418,
-          "end_line": 422,
+          "line": 614,
+          "end_line": 619,
           "label": "Proposed engine preprocessing"
         },
         {
@@ -380,8 +400,8 @@
       "sources": [
         {
           "path": "docs/architecture/system-overview.json",
-          "line": 418,
-          "end_line": 422,
+          "line": 614,
+          "end_line": 619,
           "label": "Proposed engine detokenization"
         },
         {
@@ -408,8 +428,8 @@
       "sources": [
         {
           "path": "docs/architecture/system-overview.json",
-          "line": 492,
-          "end_line": 496,
+          "line": 689,
+          "end_line": 693,
           "label": "Planned benchmark replay"
         }
       ]
@@ -430,8 +450,8 @@
       "sources": [
         {
           "path": "docs/architecture/system-overview.json",
-          "line": 492,
-          "end_line": 496,
+          "line": 689,
+          "end_line": 693,
           "label": "Planned reference comparisons"
         }
       ]
@@ -504,7 +524,13 @@
     {
       "from": "scheduler",
       "to": "runner",
-      "label": "StepPlan (planned)",
+      "label": "StepPlan",
+      "variant": "emphasis"
+    },
+    {
+      "from": "runner",
+      "to": "scheduler",
+      "label": "StepResult",
       "variant": "emphasis"
     },
     {
@@ -627,7 +653,7 @@
         "Before decoder binding, KVBlockLease attaches exact 16-token pages and leaves at least one prompt token for logits. The decoder writes the request’s private tail.",
         "After successful prefill, the lease publishes complete pages to the manager’s PrefixCache. The index retains handles within the pool’s byte cap. Only idle leaves may be evicted.",
         "CUDA waits for stream completion before publication or reuse. A failed drain prevents reuse. NVIDIA runtime verification of sharing is pending.",
-        "Source links show the #100 baseline. The local request path is in src/engine/model_runner.cpp and src/engine/kv_cache/kv_block_manager.cpp."
+        "Source links show the merged #101 baseline. Local changes to the step contract are in src/engine/step.hpp, src/engine/scheduler.cpp and src/engine/model_runner.cpp."
       ]
     },
     {
@@ -658,10 +684,11 @@
     },
     {
       "dot": "cyan",
-      "title": "Planned GPU step contract",
+      "title": "Local steps · #95 Phase 3",
       "items": [
-        "StepPlan specifies step ID, request ID, prefill or decode work, token range and positions, and KV cache handles. Scheduler checks total tokens and the per-step prefill cap.",
-        "After GPU completion, StepResult reports step ID, request IDs, completed token counts and sampled IDs. The scheduler commits valid results and releases KV for cancelled or completed requests."
+        "GenerationManager asks Scheduler to select a turn. The plan identifies the engine epoch, step, slot generation, operation, starting position, input tokens and newly bound handles.",
+        "LocalExecutor prepares the rows before execution. A preparation failure rolls back tentative bindings. CPU batches decode rows. CUDA rotates one request per turn.",
+        "StepResult reports computed input counts and samples or row errors. Scheduler accepts a matching result once. GenerationManager skips cancelled or reused slots and publishes the other samples in order."
       ]
     },
     {
@@ -677,7 +704,7 @@
     },
     {
       "dot": "cyan",
-      "title": "GPU support by phase",
+      "title": "Original GPU roadmap · separate from #95",
       "items": [
         "Phase 1 targets one Apple GPU with our Metal backend. Verify batch execution, KV limits, and both delivery modes with A and B.",
         "Phase 2 adds our CUDA C++ backend on one Linux NVIDIA GPU. Reuse the request and step contracts and verify the same model against the reference.",

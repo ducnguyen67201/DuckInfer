@@ -46,30 +46,6 @@ void check_blas(cublasStatus_t status, const char * action) {
     }
 }
 
-class DeviceScope {
-  public:
-    explicit DeviceScope(int device) {
-        check_cuda(cudaGetDevice(&previous_), "Query current CUDA device");
-        changed_ = previous_ != device;
-        if (changed_) {
-            check_cuda(cudaSetDevice(device), "Select CUDA device");
-        }
-    }
-
-    ~DeviceScope() {
-        if (changed_) {
-            static_cast<void>(cudaSetDevice(previous_));
-        }
-    }
-
-    DeviceScope(const DeviceScope &)             = delete;
-    DeviceScope & operator=(const DeviceScope &) = delete;
-
-  private:
-    int  previous_ = 0;
-    bool changed_  = false;
-};
-
 template <typename Resource, auto Destroy> struct DeviceDeleter {
     int device = 0;
 
@@ -495,8 +471,8 @@ class CudaDenseDecoderModel::Request final : public DecoderRequest {
         if (!cache_.healthy()) {
             throw std::runtime_error("CUDA working KV pool is unavailable after a stream failure");
         }
-        if (position_ < cache_.shared_tokens()) {
-            throw std::logic_error("CUDA scatter cannot overwrite a shared KV page");
+        if (!cache_.permits_append(position_, rows)) {
+            throw std::logic_error("CUDA scatter must write only the planned private KV tail");
         }
         const DeviceScope select(weights_->device);
         const auto        stream          = execution_.stream();

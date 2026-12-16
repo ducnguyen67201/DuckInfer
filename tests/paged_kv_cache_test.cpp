@@ -152,11 +152,15 @@ void test_shared_prefix_is_read_only() {
 
     auto hit = manager.require(prompt.size());
     expect(hit->attach_prefix(prompt) == PAGE_TOKENS, "The full page was not shared");
+    auto &       reader = *hit;
     PagedKVCache second(std::move(hit));
+    auto         suffix = reader.prepare_append(PAGE_TOKENS, 1);
     second.reserve(prompt.size());
     expect(
         first.block_table().front() == second.block_table().front() &&
-            first.block_table().back() != second.block_table().back(),
+            first.block_table().back() != second.block_table().back() &&
+            suffix.new_blocks().size() == 1 &&
+            suffix.new_blocks().front() == second.block_table().back(),
         "Only the prefix may share a block handle"
     );
     for (std::size_t layer = 0; layer < LAYERS; ++layer) {
@@ -170,6 +174,8 @@ void test_shared_prefix_is_read_only() {
     constexpr std::array TAIL_KEYS{ 3.0F };
     constexpr std::array TAIL_VALUES{ 4.0F };
     second.append(0, PAGE_TOKENS, TAIL_KEYS, TAIL_VALUES);
+    second.append(1, PAGE_TOKENS, TAIL_VALUES, TAIL_KEYS);
+    suffix.commit();
     expect_rows(
         first.read(0, PAGE_TOKENS, 1),
         std::span(keys).last(1),
@@ -484,6 +490,45 @@ void test_truncation_rolls_back_layers_and_releases_pages() {
     );
 }
 
+void test_planned_writes_and_rollback() {
+    const KVBlockManager manager(std::make_unique<CpuPageStore>(1, 1, 4, 2));
+    auto                 lease  = manager.require(8);
+    auto &               blocks = *lease;
+    PagedKVCache         cache(std::move(lease));
+    constexpr std::array ROWS{ 1.0F, 2.0F, 3.0F, 4.0F };
+    const auto           first = std::span(ROWS).first(1);
+    {
+        auto step = blocks.prepare_append(0, 1);
+        cache.reserve(1);
+        expect_error<std::invalid_argument>(
+            [&] {
+                cache.append(0, 0, ROWS, ROWS);
+            },
+            "A one-token step wrote into the unused capacity of its page"
+        );
+        cache.append(0, 0, first, first);
+        step.commit();
+    }
+    {
+        const auto step = blocks.prepare_append(1, 4);
+        cache.reserve(5);
+        cache.append(0, 1, ROWS, ROWS);
+        cache.truncate(0);
+        expect(
+            cache.token_count(0) == 1 && step.new_blocks().empty(),
+            "Worker rollback discarded previously committed rows"
+        );
+    }
+    expect_rows(cache.read(0, 0, 4), first, first, "Failed step left tentative rows readable");
+    auto retry = blocks.prepare_append(1, 1);
+    cache.append(0, 1, first, first);
+    retry.commit();
+    expect(
+        cache.token_count(0) == 2 && manager.usage().leased_pages == 1,
+        "Retry after rollback leaked a tentative page"
+    );
+}
+
 void test_invalid_geometry_and_appends() {
     expect_error<std::invalid_argument>(
         [] {
@@ -646,6 +691,7 @@ int main() {
         test_admission_credits();
         test_direct_requests_share_admission_limit();
         test_truncation_rolls_back_layers_and_releases_pages();
+        test_planned_writes_and_rollback();
         test_invalid_geometry_and_appends();
         test_mixed_length_payload_usage();
         return EXIT_SUCCESS;

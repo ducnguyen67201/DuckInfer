@@ -4,22 +4,17 @@
 #include "../terminal_color.hpp"
 #include "../transport/ipc_address.hpp"
 #include "backend/execution_backend.hpp"
-#include "cli/format_bytes.hpp"
-#include "cli/progress_bar.hpp"
-#include "engine/kv_cache/kv_block_manager.hpp"
-#include "engine/kv_cache/prefix_cache.hpp"
+#include "cli/kv_cache_log.hpp"
+#include "engine/step.hpp"
 #include "model/cpu/memory_budget.hpp"
 #include "model/cpu/memory_options.hpp"
 #include "model/safetensors.hpp"
 #include "model_runner.hpp"
 #include "scheduler.hpp"
 
-#include <uv.h>
-
 #include <array>
 #include <cerrno>
 #include <charconv>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -29,8 +24,6 @@
 #include <iostream>
 #include <limits>
 #include <optional>
-#include <span>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -95,15 +88,6 @@ bool send_message(
     return zmq::send_multipart(socket, frames, flags).has_value();
 }
 
-bool is_chat_request_id(std::string_view request_id) {
-    if (!request_id.starts_with(protocol::CHAT_REQUEST_ID_PREFIX)) {
-        return false;
-    }
-    request_id.remove_prefix(protocol::CHAT_REQUEST_ID_PREFIX.size());
-    return !request_id.empty() &&
-           request_id.find_first_not_of("0123456789") == std::string_view::npos;
-}
-
 std::size_t kv_prefix_cache_bytes() {
     const auto * setting = std::getenv("DUCKINFER_KV_PREFIX_CACHE_MIB");
     if (setting == nullptr) {
@@ -121,142 +105,6 @@ std::size_t kv_prefix_cache_bytes() {
     return size_mib * BYTES_PER_MIB;
 }
 
-void log_chat_event(const char * event, const std::string & request_id) {
-    if (is_chat_request_id(request_id)) {
-        std::fprintf(
-            stderr,
-            "(Engine pid=%d) INFO: Chat %s request_id=%s\n",
-            static_cast<int>(uv_os_getpid()),
-            event,
-            request_id.c_str()
-        );
-    }
-}
-
-std::string memory_size(std::optional<std::size_t> bytes) {
-    return bytes ? cli::format_bytes(static_cast<double>(*bytes)) : "n/a";
-}
-
-std::string engine_rss() {
-    std::size_t bytes = 0;
-    return uv_resident_set_memory(&bytes) == 0 ? memory_size(bytes) : "n/a";
-}
-
-struct MemoryLog {
-    const model::cpu::MemoryBudget * startup = nullptr;
-    std::string_view                 request_id;
-    std::string_view                 phase;
-    std::string_view                 hit_pct;
-};
-
-void log_cpu_memory(const KVBlockUsage & pool, MemoryLog event) {
-    const auto rss          = engine_rss();
-    const auto active       = memory_size(pool.leased_pages * pool.page_bytes);
-    const auto allocated    = memory_size(pool.allocated_pages * pool.page_bytes);
-    const auto capacity     = memory_size(pool.max_pages * pool.page_bytes);
-    const auto prefix_bytes = pool.prefix_pages * pool.page_bytes;
-    const auto idle_prefix  = memory_size(pool.cached_only_pages * pool.page_bytes);
-    const auto prefix_size =
-        pool.prefix_budget_bytes != 0 ?
-            memory_size(prefix_bytes) + "/" + memory_size(pool.prefix_budget_bytes) :
-            "disabled";
-    const auto * plan        = event.startup;
-    const auto   working_bar = cli::ProgressBar::format_usage(pool.leased_pages, pool.max_pages);
-
-    std::ostringstream line;
-    line << "(Engine pid=" << uv_os_getpid() << ") INFO: ";
-    if (terminal_color::is_terminal(stderr)) {
-        const Palette palette(stderr);
-        line << palette.apply(Style::Accent, "Engine RAM " + rss);
-        if (plan != nullptr) {
-            line << "  startup  " << memory_size(plan->available_bytes) << " available  "
-                 << memory_size(plan->inference_bytes) << " budget";
-        } else {
-            line << "  " << event.request_id << ' '
-                 << (event.phase.empty() ? "completed" : event.phase);
-        }
-        line << "\n  " << palette.apply(Style::Success, "Working KV   " + working_bar) << "  "
-             << active << '/' << capacity << "  " << pool.leased_pages << '/' << pool.max_pages
-             << " pages";
-        if (plan != nullptr) {
-            line << "  " << plan->binding << " limit";
-        } else if (event.phase.empty()) {
-            line << "  " << allocated << " allocated";
-        } else {
-            line << "  " << pool.credited_pages << " reserved";
-        }
-        line << "\n  ";
-        if (pool.prefix_budget_bytes != 0) {
-            const auto prefix_bar =
-                cli::ProgressBar::format_usage(prefix_bytes, pool.prefix_budget_bytes);
-            line << palette.apply(Style::Secondary, "Prefix cache " + prefix_bar) << "  "
-                 << prefix_size << " in pool  " << idle_prefix << " idle";
-            if (!event.hit_pct.empty() && event.hit_pct != "n/a") {
-                line << "  " << event.hit_pct << "% prompt reused";
-            }
-        } else {
-            line << palette.apply(Style::Secondary, "Prefix cache") << "  disabled";
-        }
-    } else {
-        // Keep redirected records on one line with stable field names.
-        if (plan != nullptr) {
-            line << "CPU RAM startup engine_rss=" << rss
-                 << " available=" << memory_size(plan->available_bytes)
-                 << " inference_budget=" << memory_size(plan->inference_bytes)
-                 << " working_kv=" << allocated << '/' << capacity
-                 << " max_pages=" << pool.max_pages << " binding=" << plan->binding;
-        } else if (event.phase.empty()) {
-            line << "CPU RAM request_id=" << event.request_id << " engine_rss=" << rss
-                 << " working_kv=" << allocated << '/' << capacity << " working_in_use=" << active;
-        } else {
-            line << "CPU KV request_id=" << event.request_id << " phase=" << event.phase
-                 << " engine_rss=" << rss << " working_in_use=" << active
-                 << " pages=" << pool.leased_pages << '/' << pool.max_pages << ' ' << working_bar
-                 << " reserved_pages=" << pool.credited_pages;
-        }
-        if (pool.prefix_budget_bytes != 0) {
-            line << " prefix_idle=" << idle_prefix;
-        }
-        line << " prefix_kv=" << prefix_size;
-        if (!event.hit_pct.empty()) {
-            line << " hit_pct=" << event.hit_pct;
-        }
-    }
-    line << '\n';
-    std::cerr << line.str();
-}
-
-void log_prefix_cache(
-    const std::string &   request_id,
-    std::size_t           prompt_token_count,
-    std::size_t           reused_tokens,
-    std::optional<double> hit_pct
-) {
-    const auto pid = static_cast<int>(uv_os_getpid());
-    if (!hit_pct) {
-        std::fprintf(
-            stderr,
-            "(Engine pid=%d) INFO: KV prefix cache request_id=%s status=disabled prompt_tokens=%zu "
-            "cached_prompt_tokens=0 hit_pct=n/a\n",
-            pid,
-            request_id.c_str(),
-            prompt_token_count
-        );
-        return;
-    }
-    std::fprintf(
-        stderr,
-        "(Engine pid=%d) INFO: KV prefix cache request_id=%s status=%s prompt_tokens=%zu "
-        "cached_prompt_tokens=%zu hit_pct=%.1f\n",
-        pid,
-        request_id.c_str(),
-        reused_tokens > 0 ? "hit" : "miss",
-        prompt_token_count,
-        reused_tokens,
-        *hit_pct
-    );
-}
-
 class GenerationManager {
   public:
     GenerationManager(
@@ -267,7 +115,8 @@ class GenerationManager {
 
     void admit(std::string routing_identity, protocol::Generate request);
     void cancel(std::string_view routing_identity, const protocol::EngineRequestId & request_id);
-    void advance();
+    std::optional<StepResult> advance();
+    void                      publish(const StepResult & result);
 
     bool has_active_requests() const { return !scheduler_.empty(); }
 
@@ -282,32 +131,24 @@ class GenerationManager {
 
     using Slot         = Scheduler::Slot;
     using RequestState = Scheduler::RequestState;
-    using Clock        = std::chrono::steady_clock;
 
     std::optional<Slot>
     find(std::string_view routing_identity, const protocol::EngineRequestId & request_id) const;
-    bool send_event(std::string_view routing_identity, const auto & event);
-    std::optional<ModelRunner::Generation> prefill(ActiveGeneration & active) const;
-    void               log_kv_progress(const std::string & request_id, std::string_view phase);
-    void               log_cache_memory(const ActiveGeneration & active) const;
-    void               fail_generation(Slot slot, bool invalid_request, std::string message);
-    ActiveGeneration & request_at(Slot slot);
+    bool                      send_event(std::string_view routing_identity, const auto & event);
+    bool                      try_prepare_prefill(ActiveGeneration & active) const;
+    StepResult                execute_turn(const Scheduler::Turn & turn);
+    void                      fail_generation(Slot slot, bool invalid_request, std::string message);
+    ActiveGeneration &        request_at(Slot slot);
     ModelRunner::Generation & running_at(Slot slot);
     void                      retire(Slot slot, RequestState outcome);
-    void                      publish_step(Slot slot, ModelRunner::GenerationStep step);
-    bool                      advance_one(Slot slot);
-    void                      advance_batch(std::span<const Slot> batch);
-    void                      log_decode_batch(std::span<const Slot> batch);
+    void                      publish_step(Slot slot, GenerationStep step);
 
     zmq::socket_t &     socket_;
     const ModelRunner * model_runner_;
-    KVCacheLogging      cache_logging_;
+    cli::KVCacheLog     cache_log_;
     Scheduler           scheduler_;
 
     std::array<std::optional<ActiveGeneration>, protocol::MAX_ACTIVE_GENERATIONS> requests_;
-
-    std::optional<Clock::time_point> next_kv_update_;
-    std::size_t                      last_leased_pages_ = 0;
 };
 
 GenerationManager::GenerationManager(
@@ -317,7 +158,7 @@ GenerationManager::GenerationManager(
 ) :
     socket_(socket),
     model_runner_(model_runner),
-    cache_logging_(cache_logging),
+    cache_log_(model_runner, cache_logging),
     scheduler_(
         model_runner != nullptr && model_runner->supports_decode_batch() ?
             Scheduler::Mode::BatchedDecode :
@@ -351,93 +192,16 @@ bool GenerationManager::send_event(std::string_view routing_identity, const auto
     return false;
 }
 
-void GenerationManager::log_kv_progress(const std::string & request_id, std::string_view phase) {
-    if (cache_logging_ == KVCacheLogging::Off || !is_chat_request_id(request_id)) {
-        return;
-    }
-    if (!model_runner_->uses_cpu_decoder()) {
-        return;
-    }
-    const auto pool = model_runner_->kv_usage();
-    // All chats share the pool and stderr. Throttle decode across the batch and write complete lines.
-    next_kv_update_ = Clock::now() + std::chrono::seconds(2);
-    if (phase == "decode" && pool.leased_pages == last_leased_pages_) {
-        return;
-    }
-    last_leased_pages_ = pool.leased_pages;
-    log_cpu_memory(pool, { .request_id = request_id, .phase = phase });
-}
-
-void GenerationManager::log_cache_memory(const ActiveGeneration & active) const {
-    const auto & request_id = active.request.request_id.value();
-    if (cache_logging_ == KVCacheLogging::Off || !is_chat_request_id(request_id)) {
-        return;
-    }
-    std::array<char, 16> hit_pct_buffer{};
-    const char *         hit_pct = "n/a";
-    if (active.prefix_hit_pct) {
-        std::snprintf(hit_pct_buffer.data(), hit_pct_buffer.size(), "%.1f", *active.prefix_hit_pct);
-        hit_pct = hit_pct_buffer.data();
-    }
-    const auto pool = model_runner_->kv_usage();
-    if (model_runner_->uses_cpu_decoder()) {
-        log_cpu_memory(pool, { .request_id = request_id, .hit_pct = hit_pct });
-        if (cache_logging_ != KVCacheLogging::Verbose) {
-            return;
-        }
-    }
-    if (pool.prefix_budget_bytes == 0) {
-        return;
-    }
-    std::fprintf(
-        stderr,
-        "(Engine pid=%d) INFO: KV cache memory request_id=%s resident_blocks=%zu "
-        "resident_bytes=%zu "
-        "budget_bytes=%zu block_tokens=%zu hit_pct=%s\n",
-        static_cast<int>(uv_os_getpid()),
-        request_id.c_str(),
-        pool.prefix_pages,
-        pool.prefix_pages * pool.page_bytes,
-        pool.prefix_budget_bytes,
-        PrefixCache::BLOCK_TOKENS,
-        hit_pct
-    );
-}
-
-std::optional<ModelRunner::Generation> GenerationManager::prefill(ActiveGeneration & active) const {
-    auto &                      request    = active.request;
-    const auto &                request_id = request.request_id.value();
-    ModelRunner::PrefillHandler on_prefill;
-    if (cache_logging_ != KVCacheLogging::Off && is_chat_request_id(request_id)) {
-        on_prefill = [this, &active, &request_id](
-                         std::size_t                prompt_token_count,
-                         std::optional<std::size_t> reused_tokens
-                     ) {
-            if (reused_tokens) {
-                active.prefix_hit_pct = 100.0 * static_cast<double>(*reused_tokens) /
-                                        static_cast<double>(prompt_token_count);
-            }
-            if (cache_logging_ == KVCacheLogging::Verbose) {
-                log_prefix_cache(
-                    request_id,
-                    prompt_token_count,
-                    reused_tokens.value_or(0),
-                    active.prefix_hit_pct
-                );
-            }
-        };
-    }
+bool GenerationManager::try_prepare_prefill(ActiveGeneration & active) const {
+    auto & request    = active.request;
     // The scheduler retries a blocked prompt after a running request makes progress.
-    auto state = model_runner_->try_start_generation(
+    active.generation = model_runner_->try_prepare_generation(
         request.token_ids,
         request.max_new_tokens,
         request.sampling,
-        on_prefill
+        cache_log_.prefill_handler(request.request_id.value(), active.prefix_hit_pct)
     );
-    if (state) {
-        std::vector<std::uint32_t>().swap(request.token_ids);
-    }
-    return state;
+    return active.generation.has_value();
 }
 
 void GenerationManager::fail_generation(Slot slot, bool invalid_request, std::string message) {
@@ -473,24 +237,19 @@ void GenerationManager::retire(Slot slot, RequestState outcome) {
     }
     const auto & id = active.request.request_id.value();
     if (outcome == RequestState::Finished) {
-        log_chat_event("completed", id);
+        cli::log_chat_event("completed", id);
         // Release this request's KV before sampling the memory still in use.
         active.generation.reset();
-        try {
-            log_cache_memory(active);
-        } catch (const std::exception & error) {
-            // The final reply is already queued. A logging failure must not produce a second reply.
-            std::fprintf(stderr, "WARNING: Failed to log KV memory: %s\n", error.what());
-        }
+        cache_log_.completed(id, active.prefix_hit_pct);
     } else if (outcome == RequestState::Cancelled) {
-        log_chat_event("cancelled", id);
+        cli::log_chat_event("cancelled", id);
     } else {
-        log_chat_event("failed", id);
+        cli::log_chat_event("failed", id);
     }
     requests_[slot].reset();
 }
 
-void GenerationManager::publish_step(Slot slot, ModelRunner::GenerationStep step) {
+void GenerationManager::publish_step(Slot slot, GenerationStep step) {
     auto &       active  = request_at(slot);
     const auto & request = active.request;
     if (request.stream && !step.reached_eos) {
@@ -503,9 +262,7 @@ void GenerationManager::publish_step(Slot slot, ModelRunner::GenerationStep step
         }
     }
     if (!step.finished) {
-        if (next_kv_update_ && Clock::now() >= *next_kv_update_) {
-            log_kv_progress(request.request_id.value(), "decode");
-        }
+        cache_log_.progress(request.request_id.value(), "decode");
         scheduler_.keep_running(slot);
         return;
     }
@@ -519,84 +276,22 @@ void GenerationManager::publish_step(Slot slot, ModelRunner::GenerationStep step
     retire(slot, sent ? RequestState::Finished : RequestState::Failed);
 }
 
-bool GenerationManager::advance_one(Slot slot) {
-    auto & active = request_at(slot);
-    try {
-        if (scheduler_.state(slot) == RequestState::Waiting) {
-            auto generation = prefill(active);
-            if (!generation) {
-                return false;
-            }
-            active.generation.emplace(std::move(*generation));
-            log_kv_progress(active.request.request_id.value(), "prefilled");
+void GenerationManager::publish(const StepResult & result) {
+    for (const auto & row : result.rows) {
+        // A cancellation can arrive while the worker is running. Never publish to a reused slot.
+        if (!scheduler_.is_current(row.request)) {
+            continue;
         }
-        publish_step(slot, running_at(slot).advance());
-        return true;
-    } catch (const std::invalid_argument & error) {
-        fail_generation(slot, true, error.what());
-    } catch (const std::out_of_range & error) {
-        fail_generation(slot, true, error.what());
-    } catch (const zmq::error_t &) {
-        throw;
-    } catch (const std::exception & error) {
-        const Palette diagnostics(stderr);
-        std::cerr << diagnostics.apply(Style::Error, "Model generation failed:") << ' '
-                  << error.what() << '\n';
-        fail_generation(slot, false, "Model generation failed");
-    }
-    return true;
-}
-
-void GenerationManager::log_decode_batch(std::span<const Slot> batch) {
-    if (cache_logging_ != KVCacheLogging::Verbose) {
-        return;
-    }
-    std::string request_ids;
-    for (const auto slot : batch) {
-        const auto & request_id = request_at(slot).request.request_id.value();
-        if (is_chat_request_id(request_id)) {
-            if (!request_ids.empty()) {
-                request_ids += ',';
-            }
-            request_ids += request_id;
-        }
-    }
-    if (!request_ids.empty()) {
-        std::fprintf(
-            stderr,
-            "(Engine pid=%d) INFO: CPU decode batch size=%zu request_ids=%s\n",
-            static_cast<int>(uv_os_getpid()),
-            batch.size(),
-            request_ids.c_str()
-        );
-    }
-}
-
-void GenerationManager::advance_batch(std::span<const Slot> batch) {
-    std::array<ModelRunner::Generation *, protocol::MAX_ACTIVE_GENERATIONS> rows{};
-    for (std::size_t i = 0; i < batch.size(); ++i) {
-        rows[i] = &running_at(batch[i]);
-    }
-    std::vector<ModelRunner::DecodeBatchResult> results;
-    try {
-        results = model_runner_->advance_decode_batch(std::span(rows).first(batch.size()));
-    } catch (const std::exception & error) {
-        const Palette diagnostics(stderr);
-        std::cerr << diagnostics.apply(Style::Error, "CPU decode batch failed:") << ' '
-                  << error.what() << '\n';
-        for (const auto slot : batch) {
-            fail_generation(slot, false, "Model generation failed");
-        }
-        return;
-    }
-    log_decode_batch(batch);
-    for (std::size_t row = 0; row < batch.size(); ++row) {
-        const auto slot = batch[row];
+        const auto slot = row.request.slot;
         try {
-            if (const auto * error = std::get_if<std::exception_ptr>(&results[row])) {
+            if (const auto * error = std::get_if<std::exception_ptr>(&row.outcome)) {
                 std::rethrow_exception(*error);
             }
-            publish_step(slot, std::get<ModelRunner::GenerationStep>(results[row]));
+            const auto step = running_at(slot).commit(row);
+            if (scheduler_.state(slot) == RequestState::Waiting) {
+                cache_log_.progress(request_at(slot).request.request_id.value(), "prefilled");
+            }
+            publish_step(slot, step);
         } catch (const zmq::error_t &) {
             throw;
         } catch (const std::exception & error) {
@@ -650,8 +345,8 @@ void GenerationManager::admit(std::string routing_identity, protocol::Generate r
         requests_[*slot]
             .emplace(std::move(routing_identity), std::move(request), std::nullopt, std::nullopt);
     const auto & request_id = active.request.request_id.value();
-    log_chat_event("admitted", request_id);
-    log_kv_progress(request_id, "admitted");
+    cli::log_chat_event("admitted", request_id);
+    cache_log_.progress(request_id, "admitted");
 }
 
 void GenerationManager::cancel(
@@ -663,31 +358,62 @@ void GenerationManager::cancel(
     }
 }
 
-void GenerationManager::advance() {
+StepResult GenerationManager::execute_turn(const Scheduler::Turn & turn) {
+    StepPlan                   plan{ scheduler_.begin_step(), {} };
+    ModelRunner::LocalExecutor worker(*model_runner_, plan.id);
+    plan.rows.reserve(turn.slot_ids().size());
+    for (const auto slot : turn.slot_ids()) {
+        plan.rows.push_back(worker.prepare(scheduler_.request_key(slot), running_at(slot)));
+    }
+    auto result = worker.execute(plan);
+    if (!scheduler_.accept(plan, result)) {
+        // This synchronous worker cannot deliver a replacement completion.
+        throw std::logic_error("Worker returned a mismatched step");
+    }
+    if (plan.rows.size() > 1 && cache_log_.verbose()) {
+        cli::log_decode_batch(turn.slot_ids(), [this](Slot slot) -> std::string_view {
+            return request_at(slot).request.request_id.value();
+        });
+    }
+    return result;
+}
+
+std::optional<StepResult> GenerationManager::advance() {
     auto turn = scheduler_.next();
     if (turn.slot_ids().empty()) {
-        return;
+        return std::nullopt;
     }
-    if (turn.prefill()) {
-        const auto slot = turn.slot_ids().front();
-        if (advance_one(slot)) {
-            return;
-        }
-        turn = scheduler_.blocked();
-        if (turn.slot_ids().empty()) {
-            // The CPU pool has no other owner that could release capacity.
-            // A single-row backend can still become ready on a later poll.
-            if (model_runner_->supports_decode_batch()) {
-                fail_generation(slot, false, "No CPU working KV capacity available");
+
+    try {
+        const auto first = turn.slot_ids().front();
+        if (turn.prefill() && !try_prepare_prefill(request_at(first))) {
+            turn = scheduler_.blocked();
+            if (turn.slot_ids().empty()) {
+                // No other CPU request can return credits. CUDA can retry on a later poll.
+                if (model_runner_->supports_decode_batch()) {
+                    fail_generation(first, false, "No CPU working KV capacity available");
+                }
+                return std::nullopt;
             }
-            return;
+        }
+        return execute_turn(turn);
+    } catch (const zmq::error_t &) {
+        throw;
+    } catch (const std::exception & error) {
+        // Worker destruction rolls back tentative pages before any lease is retired.
+        const bool invalid =
+            turn.prefill() && (dynamic_cast<const std::invalid_argument *>(&error) != nullptr ||
+                               dynamic_cast<const std::out_of_range *>(&error) != nullptr);
+        if (!invalid) {
+            const Palette diagnostics(stderr);
+            std::cerr << diagnostics.apply(Style::Error, "Model generation failed:") << ' '
+                      << error.what() << '\n';
+        }
+        for (const auto slot : turn.slot_ids()) {
+            fail_generation(slot, invalid, invalid ? error.what() : "Model generation failed");
         }
     }
-    if (turn.slot_ids().size() == 1) {
-        advance_one(turn.slot_ids().front());
-    } else {
-        advance_batch(turn.slot_ids());
-    }
+    return std::nullopt;
 }
 
 void reply_to_submit(
@@ -764,18 +490,41 @@ void EngineEndpoint::serve(
     bool                print_submit,
     KVCacheLogging      cache_logging
 ) {
-    const Palette     diagnostics(stderr);
-    GenerationManager generations(socket_, model_runner, cache_logging);
+    serve_socket(socket_, response_text, model_runner, print_submit, cache_logging);
+}
+
+void EngineEndpoint::serve_socket(
+    zmq::socket_t &     socket,
+    std::string_view    response_text,
+    const ModelRunner * model_runner,
+    bool                print_submit,
+    KVCacheLogging      cache_logging
+) {
+    const Palette             diagnostics(stderr);
+    GenerationManager         generations(socket, model_runner, cache_logging);
+    std::optional<StepResult> completed;
     for (;;) {
         try {
-            // Read at most one command per model turn. Only block when no generation can advance.
+            // Read once per turn. Process a queued cancellation before publishing its result.
             const auto flags = generations.has_active_requests() ? zmq::recv_flags::dontwait :
                                                                    zmq::recv_flags::none;
-            if (auto incoming = receive_request(socket_, flags)) {
-                dispatch_request(socket_, generations, *incoming, response_text, print_submit);
+            std::optional<ReceivedRequest> incoming;
+            try {
+                incoming = receive_request(socket, flags);
+            } catch (const std::invalid_argument & error) {
+                // A malformed command cannot drop an already completed step.
+                std::cerr << diagnostics.apply(Style::Error, error.what()) << '\n';
             }
-        } catch (const std::invalid_argument & error) {
-            std::cerr << diagnostics.apply(Style::Error, error.what()) << '\n';
+            if (incoming && std::holds_alternative<protocol::CancelGeneration>(incoming->request)) {
+                dispatch_request(socket, generations, *incoming, response_text, print_submit);
+                incoming.reset();
+            }
+            if (completed) {
+                generations.publish(*completed);
+            }
+            if (incoming) {
+                dispatch_request(socket, generations, *incoming, response_text, print_submit);
+            }
         } catch (const zmq::error_t & error) {
             if (error.num() != EHOSTUNREACH) {
                 throw;
@@ -786,8 +535,7 @@ void EngineEndpoint::serve(
                          )
                       << '\n';
         }
-
-        generations.advance();
+        completed = generations.advance();
     }
 }
 
@@ -811,10 +559,7 @@ void Engine::run_supervised(
     if (runner != nullptr) {
         const auto plan = runner->configure_kv_memory(memory, kv_prefix_cache_bytes(), true);
         if (plan) {
-            log_cpu_memory(runner->kv_usage(), { .startup = &*plan });
-            if (cache_logging == KVCacheLogging::Verbose || !plan->complete) {
-                std::cerr << plan->diagnostics << '\n';
-            }
+            cli::KVCacheLog::startup(*runner, *plan, cache_logging);
         }
     }
     if (runner != nullptr && runner->has_embedding_weights()) {

@@ -98,8 +98,8 @@ void PagedKVCache::append(
     const auto token_count = keys.size() / row_width;
     const auto page_tokens = store_.page_tokens();
     const auto table       = block_table();
-    if (start_position < shared_tokens() || start_position != written || keys.empty() ||
-        keys.size() != values.size() || keys.size() % row_width != 0 ||
+    if (!blocks_->permits_append(start_position, token_count) || start_position != written ||
+        keys.empty() || keys.size() != values.size() || keys.size() % row_width != 0 ||
         token_count > std::numeric_limits<std::size_t>::max() - written ||
         (written + token_count - 1) / page_tokens >= table.size()) {
         throw std::invalid_argument("CPU KV append must write complete rows into the reserved tail"
@@ -148,11 +148,10 @@ std::size_t PagedKVCache::token_count(std::size_t layer) const {
 }
 
 void PagedKVCache::truncate(std::size_t token_count) noexcept {
-    token_count = std::max(token_count, shared_tokens());
+    token_count = blocks_->truncate(token_count);
     for (auto & written : layer_token_counts_) {
         written = std::min(written, token_count);
     }
-    blocks_->truncate(token_count);
 }
 
 }  // namespace duckinfer::model::cpu

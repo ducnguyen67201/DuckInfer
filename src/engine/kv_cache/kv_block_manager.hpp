@@ -78,6 +78,30 @@ class KVCapacityBusy : public std::runtime_error {
 
 struct KVBlockState;
 struct KVBlockTable;
+class KVBlockLease;
+
+// One step borrows its request's lease. Roll back new bindings unless the worker commits.
+class KVAppend {
+  public:
+    ~KVAppend();
+    KVAppend(KVAppend && other) noexcept;
+    KVAppend & operator=(KVAppend && other) noexcept;
+    KVAppend(const KVAppend &)             = delete;
+    KVAppend & operator=(const KVAppend &) = delete;
+
+    // Borrows only the newly bound handles until commit or rollback.
+    std::span<const KVBlockHandle> new_blocks() const noexcept;
+    void                           commit() noexcept;
+
+  private:
+    friend class KVBlockLease;
+
+    explicit KVAppend(KVBlockLease & lease) noexcept : lease_(&lease) {}
+
+    void rollback() noexcept;
+
+    KVBlockLease * lease_;
+};
 
 // One request holds this lease for the lifetime of its block table. Unless quarantined,
 // destruction returns its credits and drops its page references. Only one worker may
@@ -101,15 +125,18 @@ class KVBlockLease {
     std::size_t shared_tokens() const noexcept;
     bool        prefix_enabled() const noexcept;
 
-    // Bind pages as the request grows. Truncation keeps shared pages and all committed tokens.
-    void reserve(std::size_t total_tokens);
-    void truncate(std::size_t committed_tokens) noexcept;
-
+    // Limit writes to [position, position + count) and bind more pages only as needed.
+    [[nodiscard]] KVAppend prepare_append(std::size_t position, std::size_t count);
+    bool                   permits_append(std::size_t position, std::size_t count) const noexcept;
+    void                   reserve(std::size_t total_tokens);
+    // Return the retained token count. Rollback preserves earlier steps and shared pages.
+    std::size_t            truncate(std::size_t committed_tokens) noexcept;
     // A failed device drain makes reuse unsafe for the rest of this manager's lifetime.
-    void poison() noexcept;
+    void                   poison() noexcept;
 
   private:
     friend class KVBlockManager;
+    friend class KVAppend;
     KVBlockLease(std::shared_ptr<KVBlockState> state, std::size_t credits);
 
     std::shared_ptr<KVBlockState> state_;

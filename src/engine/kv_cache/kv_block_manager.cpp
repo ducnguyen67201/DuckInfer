@@ -12,6 +12,7 @@
 #include <mutex>
 #include <new>
 #include <numeric>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -45,8 +46,10 @@ KVPageStore::KVPageStore(
 
 struct KVBlockTable {
     // Zero means a standalone request that pays on growth.
-    std::size_t                credits      = 0;
-    std::size_t                shared_pages = 0;
+    std::size_t                credits         = 0;
+    std::size_t                shared_pages    = 0;
+    std::size_t                reserved_tokens = 0;
+    std::optional<std::size_t> append_start;
     std::vector<KVBlockHandle> blocks;
     bool                       quarantined = false;
 };
@@ -232,6 +235,7 @@ KVBlockLease::KVBlockLease(std::shared_ptr<KVBlockState> state, std::size_t cred
 }
 
 KVBlockLease::~KVBlockLease() {
+    assert(!table_.append_start && "A prepared append must finish before releasing its lease");
     const std::lock_guard lock(state_->mutex);
     if (!table_.quarantined) {
         state_->release_tail(table_, 0);
@@ -291,7 +295,8 @@ std::size_t KVBlockLease::attach_prefix(std::span<const std::uint32_t> prompt) {
             ++state_->leased_pages;
         }
     }
-    table_.shared_pages = table_.blocks.size();
+    table_.shared_pages    = table_.blocks.size();
+    table_.reserved_tokens = shared_tokens();
     return shared_tokens();
 }
 
@@ -301,7 +306,10 @@ void KVBlockLease::publish_prefix(std::span<const std::uint32_t> prompt) {
     }
     const std::lock_guard lock(state_->mutex);
     state_->require_healthy();
-    if (table_.credits == 0 || state_->pages_for(prompt.size()) > table_.blocks.size()) {
+    if (table_.append_start) {
+        throw std::logic_error("Cannot publish KV before completing the current step");
+    }
+    if (table_.credits == 0 || prompt.size() > table_.reserved_tokens) {
         throw std::logic_error("Prefix exceeds the request's bound KV pages");
     }
     constexpr auto       BLOCK_TOKENS = PrefixCache::BLOCK_TOKENS;
@@ -338,13 +346,72 @@ void KVBlockLease::publish_prefix(std::span<const std::uint32_t> prompt) {
     }
 }
 
+KVAppend::KVAppend(KVAppend && other) noexcept : lease_(std::exchange(other.lease_, nullptr)) {}
+
+KVAppend & KVAppend::operator=(KVAppend && other) noexcept {
+    if (this != &other) {
+        rollback();
+        lease_ = std::exchange(other.lease_, nullptr);
+    }
+    return *this;
+}
+
+KVAppend::~KVAppend() {
+    rollback();
+}
+
+std::span<const KVBlockHandle> KVAppend::new_blocks() const noexcept {
+    if (lease_ == nullptr || !lease_->table_.append_start) {
+        return {};
+    }
+    const auto before = lease_->state_->pages_for(*lease_->table_.append_start);
+    return lease_->block_table().subspan(before);
+}
+
+void KVAppend::commit() noexcept {
+    if (lease_ != nullptr) {
+        lease_->table_.append_start.reset();
+        lease_ = nullptr;
+    }
+}
+
+void KVAppend::rollback() noexcept {
+    if (lease_ != nullptr && lease_->table_.append_start) {
+        lease_->truncate(*lease_->table_.append_start);
+        commit();
+    }
+}
+
+KVAppend KVBlockLease::prepare_append(std::size_t position, std::size_t count) {
+    if (table_.append_start || position != table_.reserved_tokens) {
+        throw std::logic_error("KV step must start at the current request position");
+    }
+    if (count == 0 || count > std::numeric_limits<std::size_t>::max() - position) {
+        throw std::length_error("Invalid KV step token count");
+    }
+    reserve(position + count);
+    table_.append_start = position;
+    return KVAppend(*this);
+}
+
+bool KVBlockLease::permits_append(std::size_t position, std::size_t count) const noexcept {
+    if (!table_.append_start) {
+        return position >= shared_tokens();
+    }
+    return position == *table_.append_start && count == table_.reserved_tokens - position;
+}
+
 void KVBlockLease::reserve(std::size_t total_tokens) {
     const auto            needed = state_->pages_for(total_tokens);
     auto &                blocks = table_.blocks;
     const auto            before = blocks.size();
     const std::lock_guard lock(state_->mutex);
     state_->require_healthy();
+    if (table_.append_start && total_tokens != table_.reserved_tokens) {
+        throw std::length_error("Decoder reservation does not match the prepared KV extent");
+    }
     if (needed <= before) {
+        table_.reserved_tokens = std::max(total_tokens, table_.reserved_tokens);
         return;
     }
     if (table_.credits != 0) {
@@ -371,16 +438,17 @@ void KVBlockLease::reserve(std::size_t total_tokens) {
         state_->release_tail(table_, before);
         throw;
     }
+    table_.reserved_tokens = total_tokens;
 }
 
-void KVBlockLease::truncate(std::size_t committed_tokens) noexcept {
+std::size_t KVBlockLease::truncate(std::size_t committed_tokens) noexcept {
     const std::lock_guard lock(state_->mutex);
     if (!table_.quarantined) {
-        state_->release_tail(
-            table_,
-            std::max(table_.shared_pages, state_->pages_for(committed_tokens))
-        );
+        const auto floor       = table_.append_start.value_or(shared_tokens());
+        table_.reserved_tokens = std::clamp(committed_tokens, floor, table_.reserved_tokens);
+        state_->release_tail(table_, state_->pages_for(table_.reserved_tokens));
     }
+    return table_.reserved_tokens;
 }
 
 void KVBlockLease::poison() noexcept {
