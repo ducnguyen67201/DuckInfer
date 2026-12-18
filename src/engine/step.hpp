@@ -28,8 +28,10 @@ struct RequestKey {
     friend bool operator==(const RequestKey &, const RequestKey &) = default;
 };
 
-// Prefill processes the uncached prompt suffix. Decode feeds back the last generated token.
+// PrefillChunk leaves prompt input for a later turn. Prefill consumes the last slice,
+// including a short prompt. Decode feeds back one generated token.
 enum class StepOperation : std::uint8_t {
+    PrefillChunk,
     Prefill,
     Decode,
 };
@@ -57,16 +59,18 @@ struct GenerationStep {
     bool          finished;
 };
 
-// Sampling can fail for one request while the other rows still produce tokens.
-using DecodeBatchResult = std::variant<GenerationStep, std::exception_ptr>;
+// An intermediate slice writes KV without sampling. Its input count lives in computed.
+struct PrefillProgress {};
+
+using StepOutcome = std::variant<PrefillProgress, GenerationStep, std::exception_ptr>;
 
 // On success, advance the request by the number of input tokens processed, even when a
 // whole prompt produces just one sampled token.
 struct StepRowResult {
-    RequestKey        request;
-    std::size_t       position;
-    std::size_t       computed;
-    DecodeBatchResult outcome;
+    RequestKey  request;
+    std::size_t position;
+    std::size_t computed;
+    StepOutcome outcome;
 };
 
 // The worker returns the plan ID and one result per row for the scheduler to validate.

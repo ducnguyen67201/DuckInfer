@@ -57,7 +57,8 @@ std::string format_hit_pct(std::optional<double> hit_pct) {
 }
 
 struct CpuMemoryEvent {
-    const model::cpu::MemoryBudget * startup = nullptr;
+    const model::cpu::MemoryBudget * startup              = nullptr;
+    std::size_t                      prefill_chunk_tokens = 0;
     std::string_view                 request_id;
     std::string_view                 phase;
     std::optional<double>            hit_pct;
@@ -94,6 +95,11 @@ void log_cpu_memory(const KVBlockUsage & pool, CpuMemoryEvent event) {
              << " pages";
         if (plan != nullptr) {
             line << "  " << plan->binding << " limit";
+            if (event.prefill_chunk_tokens == 0) {
+                line << "  full prefill";
+            } else {
+                line << "  prefill up to " << event.prefill_chunk_tokens << " tokens per turn";
+            }
         } else if (event.phase.empty()) {
             line << "  " << allocated << " allocated";
         } else {
@@ -118,7 +124,8 @@ void log_cpu_memory(const KVBlockUsage & pool, CpuMemoryEvent event) {
                  << " available=" << memory_size(plan->available_bytes)
                  << " inference_budget=" << memory_size(plan->inference_bytes)
                  << " working_kv=" << allocated << '/' << capacity
-                 << " max_pages=" << pool.max_pages << " binding=" << plan->binding;
+                 << " max_pages=" << pool.max_pages << " binding=" << plan->binding
+                 << " prefill_chunk_tokens=" << event.prefill_chunk_tokens;
         } else if (event.phase.empty()) {
             line << "CPU RAM request_id=" << event.request_id << " engine_rss=" << rss
                  << " working_kv=" << allocated << '/' << capacity << " working_in_use=" << active;
@@ -234,9 +241,13 @@ void log_decode_batch(
 void KVCacheLog::startup(
     const ModelRunner &              runner,
     const model::cpu::MemoryBudget & budget,
-    KVCacheLogging                   level
+    KVCacheLogging                   level,
+    std::size_t                      prefill_chunk_tokens
 ) {
-    log_cpu_memory(runner.kv_usage(), { .startup = &budget });
+    log_cpu_memory(
+        runner.kv_usage(),
+        { .startup = &budget, .prefill_chunk_tokens = prefill_chunk_tokens }
+    );
     if (level == KVCacheLogging::Verbose || !budget.complete) {
         std::cerr << budget.diagnostics << '\n';
     }

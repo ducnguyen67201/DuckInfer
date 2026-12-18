@@ -1,5 +1,6 @@
 #include "checkpoint_fixture.hpp"
 #include "cli/arguments.hpp"
+#include "cli/kv_cache_log.hpp"
 #include "engine/engine.hpp"
 #include "engine/model_runner.hpp"
 #include "gateway/engine_client.hpp"
@@ -110,7 +111,7 @@ void test_streaming_results(EngineClient & client) {
     );
 }
 
-void test_cancel_before_first_token(const std::filesystem::path & checkpoint) {
+void test_interleaved_prefill(const std::filesystem::path & checkpoint) {
     const duckinfer::ModelRunner runner{ duckinfer::model::Checkpoint(checkpoint) };
     zmq::context_t               context;
     zmq::socket_t                server(context, zmq::socket_type::router);
@@ -124,7 +125,7 @@ void test_cancel_before_first_token(const std::filesystem::path & checkpoint) {
         static_cast<int>(std::chrono::milliseconds(TIMEOUT).count())
     );
 
-    // Inproc puts all three commands on the same pipe before the first turn starts.
+    // Queue one command per engine turn on one pipe, without timing a race against inference.
     const auto queue = [&](const auto & command) {
         const auto payload = protocol::encode(command);
         expect(
@@ -132,17 +133,42 @@ void test_cancel_before_first_token(const std::filesystem::path & checkpoint) {
             "Could not queue the IPC test command"
         );
     };
-    const protocol::EngineRequestId cancelled("cancel-prefill");
-    const protocol::EngineRequestId recovery("after-prefill-cancel");
-    queue(protocol::Generate{ cancelled, { 0 }, 2, {}, true });
-    queue(protocol::CancelGeneration{ cancelled });
-    queue(protocol::Generate{ recovery, { 0 }, 1 });
+    const protocol::EngineRequestId short_chat("cancel-before-first-token");
+    const protocol::EngineRequestId long_chat("cancel-mid-prefill");
+    const protocol::EngineRequestId a("stream-a");
+    const protocol::EngineRequestId b("stream-b");
+    queue(protocol::Generate{ short_chat, { 0 }, 2, {}, true });
+    queue(protocol::CancelGeneration{ short_chat });
+    queue(protocol::Generate{ long_chat, { 0, 0, 0, 0, 0 }, 1, {}, true });
+    queue(protocol::Generate{ a, { 0 }, 5, {}, true });
+    // A is waiting while the second two-token slice runs. Cancel before committing it.
+    queue(protocol::CancelGeneration{ long_chat });
+    queue(protocol::Generate{ b, { 0, 0, 0, 0, 0 }, 1, {}, true });
     const auto events = static_cast<unsigned>(server.get(zmq::sockopt::events));
     expect((events & ZMQ_POLLIN) != 0, "No queued IPC commands");
 
-    auto           engine = std::async(std::launch::async, [&] {
+    // A1, A2, B[0,2), A3, B[2,4), A4, B[4,5) samples B1, then A5.
+    const std::vector<std::string> expected{
+        protocol::encode(protocol::GeneratedToken{ a, 1, 0 }),
+        protocol::encode(protocol::GeneratedToken{ a, 2, 0 }),
+        protocol::encode(protocol::GeneratedToken{ a, 3, 0 }),
+        protocol::encode(protocol::GeneratedToken{ a, 4, 0 }),
+        protocol::encode(protocol::GeneratedToken{ b, 1, 0 }),
+        protocol::encode(protocol::Generated{ b, { 0 }, false }),
+        protocol::encode(protocol::GeneratedToken{ a, 5, 0 }),
+        protocol::encode(protocol::Generated{ a, { 0, 0, 0, 0, 0 }, false }),
+    };
+    std::vector<zmq::message_t> messages(expected.size());
+    auto                        engine = std::async(std::launch::async, [&] {
         try {
-            duckinfer::EngineEndpoint::serve_socket(server, "", &runner);
+            duckinfer::EngineEndpoint::serve_socket(
+                server,
+                "",
+                &runner,
+                false,
+                duckinfer::KVCacheLogging::Off,
+                2
+            );
         } catch (const zmq::error_t & error) {
             if (error.num() != ETERM) {
                 throw;
@@ -150,18 +176,20 @@ void test_cancel_before_first_token(const std::filesystem::path & checkpoint) {
         }
     });
     // The nonthrowing receive lets us stop and join the engine even on timeout.
-    zmq::message_t message;
-    const auto     received = zmq_msg_recv(message.handle(), client.handle(), 0);
+    for (auto & message : messages) {
+        if (zmq_msg_recv(message.handle(), client.handle(), 0) < 0) {
+            break;
+        }
+    }
     context.shutdown();
     engine.get();
-    expect(received >= 0, "Timed out waiting for the recovery generation");
-    const auto   reply     = protocol::decode_reply(message.to_string_view());
-    const auto * generated = std::get_if<protocol::Generated>(&reply);
-    expect(
-        generated != nullptr && generated->request_id == recovery &&
-            generated->token_ids == std::vector<std::uint32_t>{ 0 },
-        "A cancelled prefill published a reply or blocked the next request"
-    );
+    for (std::size_t i = 0; i < messages.size(); ++i) {
+        expect(
+            messages[i].to_string_view() == expected[i],
+            "Wrong reply order after chunk or cancellation"
+        );
+    }
+    expect(runner.kv_usage().credited_pages == 0, "Cancelled prefill leaked credits");
 }
 
 void test_stream_cancellation(EngineWorker & worker) {
@@ -357,7 +385,7 @@ int main(int argc, char ** argv) {
             throw std::invalid_argument("Expected a local checkpoint fixture");
         }
         duckinfer::EngineProcess::initialize(argc, argv);
-        test_cancel_before_first_token(args[1]);
+        test_interleaved_prefill(args[1]);
         test_gateway_results(args[1]);
         return EXIT_SUCCESS;
     } catch (const std::exception & error) {

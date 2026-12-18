@@ -5,6 +5,7 @@
 #include "model/cpu/memory_options.hpp"
 #include "model_runner.hpp"
 
+#include <cstddef>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -21,11 +22,13 @@ class EngineEndpoint {
     std::string bound_address() const;
 
     // Run the request loop. Submit uses the fixed reply and Generate borrows the model runner.
+    // A zero chunk limit processes the entire uncached prompt in one turn.
     void serve(
         std::string_view    response_text,
         const ModelRunner * model_runner,
-        bool                print_submit  = false,
-        KVCacheLogging      cache_logging = KVCacheLogging::Off
+        bool                print_submit         = false,
+        KVCacheLogging      cache_logging        = KVCacheLogging::Off,
+        std::size_t         prefill_chunk_tokens = 0
     );
 
     // Run the same loop on a caller-owned ROUTER socket, including in-process test sockets.
@@ -33,8 +36,9 @@ class EngineEndpoint {
         zmq::socket_t &     socket,
         std::string_view    response_text,
         const ModelRunner * model_runner,
-        bool                print_submit  = false,
-        KVCacheLogging      cache_logging = KVCacheLogging::Off
+        bool                print_submit         = false,
+        KVCacheLogging      cache_logging        = KVCacheLogging::Off,
+        std::size_t         prefill_chunk_tokens = 0
     );
 
   private:

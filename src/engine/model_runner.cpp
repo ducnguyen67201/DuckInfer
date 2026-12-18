@@ -311,20 +311,31 @@ GenerationStep ModelRunner::Generation::record(GenerationStep step) {
     return step;
 }
 
-GenerationStep ModelRunner::Generation::commit(const StepRowResult & row) {
-    if (pending_ != row.request || row.position != position_ || row.computed == 0 ||
-        (tokens_.empty() ? row.computed != prompt_.size() - position_ : row.computed != 1)) {
+std::optional<GenerationStep> ModelRunner::Generation::commit(const StepRowResult & row) {
+    if (!pending_ || pending_->request != row.request || row.position != position_ ||
+        row.computed != pending_->input_count) {
         throw std::logic_error("Generation received an unexpected step result");
     }
-    const auto step = std::get<GenerationStep>(row.outcome);
-    if (tokens_.empty()) {
+    const bool prefill = tokens_.empty();
+    const bool partial = prefill && row.computed < prompt_.size() - position_;
+    if (partial != std::holds_alternative<PrefillProgress>(row.outcome)) {
+        throw std::logic_error("Step outcome does not match prompt progress");
+    }
+    const auto * step = std::get_if<GenerationStep>(&row.outcome);
+    if (!partial && step == nullptr) {
+        throw std::logic_error("Cannot commit a failed step");
+    }
+    if (prefill && !partial) {
         // Forward, including any device work, completed before this row was accepted.
         lease_->publish_prefix(prompt_);
         std::vector<std::uint32_t>().swap(prompt_);
     }
     position_ += row.computed;
     pending_.reset();
-    return record(step);
+    if (partial) {
+        return std::nullopt;
+    }
+    return record(*step);
 }
 
 std::vector<std::uint32_t> ModelRunner::Generation::take_tokens() && {
@@ -432,7 +443,11 @@ bool ModelRunner::supports_decode_batch() const noexcept {
     return decoder_ && decoder_->supports_decode_batch();
 }
 
-StepRow ModelRunner::LocalExecutor::prepare(RequestKey request, Generation & generation) {
+StepRow ModelRunner::LocalExecutor::prepare(
+    RequestKey   request,
+    Generation & generation,
+    std::size_t  prefill_chunk_tokens
+) {
     const std::span<const std::uint32_t> prompt = generation.prompt_;
     if (executed_ || !generation.request_ || generation.finished_ || generation.pending_ ||
         !generation.prefill_logits_.empty()) {
@@ -443,7 +458,7 @@ StepRow ModelRunner::LocalExecutor::prepare(RequestKey request, Generation & gen
         throw std::logic_error("Prefill needs at least one uncached token");
     }
     if (!bindings_.empty() &&
-        (prefill || bindings_.front().row.operation == StepOperation::Prefill ||
+        (prefill || bindings_.front().row.operation != StepOperation::Decode ||
          !runner_.supports_decode_batch())) {
         throw std::logic_error("Only CPU decode rows can share a step");
     }
@@ -452,14 +467,20 @@ StepRow ModelRunner::LocalExecutor::prepare(RequestKey request, Generation & gen
             throw std::logic_error("Duplicate request in step");
         }
     }
-    const auto input  = prefill ? prompt.subspan(generation.position_) :
-                                  std::span<const std::uint32_t>{ &generation.tokens_.back(), 1 };
-    auto       append = generation.lease_->prepare_append(generation.position_, input.size());
-    StepRow    row{ request,
-                 prefill ? StepOperation::Prefill : StepOperation::Decode,
-                 generation.position_,
-                 input,
-                 append.new_blocks() };
+    auto                           operation = StepOperation::Decode;
+    std::span<const std::uint32_t> input;
+    if (prefill) {
+        input     = prompt.subspan(generation.position_);
+        operation = StepOperation::Prefill;
+        if (prefill_chunk_tokens != 0 && input.size() > prefill_chunk_tokens) {
+            input     = input.first(prefill_chunk_tokens);
+            operation = StepOperation::PrefillChunk;
+        }
+    } else {
+        input = std::span(generation.tokens_).last(1);
+    }
+    auto    append = generation.lease_->prepare_append(generation.position_, input.size());
+    StepRow row{ request, operation, generation.position_, input, append.new_blocks() };
     bindings_.push_back({ row, generation, std::move(append) });
     return row;
 }
@@ -508,8 +529,13 @@ StepResult ModelRunner::LocalExecutor::execute(const StepPlan & plan) {
         binding.append.commit();
         const auto & row        = plan.rows[i];
         auto &       generation = binding.generation;
-        generation.pending_     = row.request;
-        StepRowResult completed{ row.request, row.position, row.input.size(), {} };
+        generation.pending_     = Generation::PendingStep{ row.request, row.input.size() };
+        StepRowResult completed{ row.request, row.position, row.input.size(), PrefillProgress{} };
+        // A partial prompt has no output token. Leave sampling history and RNG untouched.
+        if (row.operation == StepOperation::PrefillChunk) {
+            result.rows.push_back(completed);
+            continue;
+        }
         try {
             completed.outcome =
                 generation.select(std::span(*logits).subspan(i * vocabulary, vocabulary));

@@ -42,7 +42,7 @@ The two-stream overlap and disconnect checks passed on macOS arm64 with the CPU 
 
 ### CPU decode batching
 
-Duc approved the original batching design in the Codex discussion on December 7, 2026, for [issue #9](https://github.com/ducnguyen67201/DuckInfer/issues/9). The approval covers one gateway and one engine process on the same machine, an engine-side scheduler, and a shared CPU model forward for ready decode requests. Each prompt is prefilled as a separate action. CUDA retains the round-robin single-request path. [Issue #82](https://github.com/ducnguyen67201/DuckInfer/issues/82) tracks routing and autoscaling across GPU replicas on Kubernetes.
+Duc approved the original batching design in the Codex discussion on December 7, 2026, for [issue #9](https://github.com/ducnguyen67201/DuckInfer/issues/9). The approval covers one gateway and one engine process on the same machine, an engine-side scheduler, and a shared CPU model forward for ready decode requests. Prefill and decode run in separate turns. CUDA retains the round-robin single-request path. [Issue #82](https://github.com/ducnguyen67201/DuckInfer/issues/82) tracks routing and autoscaling across GPU replicas on Kubernetes.
 
 The first two diagrams preserve the original #9 proposal. The class diagram shows [local step execution](#local-step-execution) for Phase 3 of [#95](https://github.com/ducnguyen67201/DuckInfer/issues/95). Its source references point to the [Phase 2 baseline](https://github.com/ducnguyen67201/DuckInfer/pull/101).
 
@@ -52,23 +52,66 @@ The first two diagrams preserve the original #9 proposal. The class diagram show
 
 **Phase 1 · December 14, 2026.** [`GenerationManager`](/src/engine/engine.cpp) keeps one record per admitted chat, matches cancellations by route and request ID, and publishes ordered events. [`Scheduler`](/src/engine/scheduler.cpp) queues slot IDs and tracks [`RequestState`](/src/engine/scheduler.hpp) separately from turn order. [Scheduler tests](/tests/scheduler_test.cpp) replay both policies without a model or GPU.
 
-The five slots start as `Unused`. A chat enters `Waiting` on submission and stays there if KV credits are busy. After the first token it enters `Running` if more tokens are needed. A one-token response can go directly from `Waiting` to `Finished`. Either queue can lose a chat to cancellation or failure. A slot is immediately reusable after `Finished`, `Cancelled`, or `Failed` and keeps that outcome until reuse.
+The five slots start as `Unused`. A new chat enters `Waiting`. The queue head enters `Prefilling` once it reserves KV credits. After the first sample it enters `Running` if more output is needed, or `Finished` otherwise. The engine can reuse a `Finished`, `Cancelled` or `Failed` slot immediately.
 
-`Scheduler::next()` returns a turn. The engine reads `turn.slot_ids()` to find the requests to run. On CPU, the scheduler alternates one whole prompt with all ready decode rows when both are available. Prefill samples the first output token. Each later turn consumes the last sampled token for each selected row. CUDA selects one chat per turn in arrival and rotation order. If the oldest prompt must wait for page credits, running chats advance and the prompt keeps its place. Completion or cancellation releases the slot and the request’s page references. The [prefix cache](#kv-prefix-cache) can retain completed prompt pages.
+`Scheduler::next()` returns a turn. The engine reads `turn.slot_ids()` to find the requests to run. On CPU, the scheduler alternates one [prompt chunk](#chunked-prefill) with all ready decode rows. Each decode row consumes its last sampled token. CUDA prefills the full uncached prompt and selects one chat per turn in rotation order. On either device, if the oldest prompt must wait for credits, running chats advance and that prompt keeps its place.
 
 `ModelRunner` submits the rows to the shared Qwen2 and Llama CPU decoder. The projection and feed-forward operations work on the batch's activation matrix and use matrix multiplication via Accelerate or OpenBLAS when available. Within each layer, the CPU visits the rows in sequence for position encoding and attention. A can attend to 100 previous KV positions while B attends to three, and each row appends to its own working KV state. The forward returns a separate logits row for each sampler. If sampling fails for one row, that request ends and the other rows can continue. The CLI uses the same generation state to run one request to completion. [`@/src/engine/model_runner.cpp`](/src/engine/model_runner.cpp) · [`@/src/model/cpu/dense_decoder.cpp`](/src/model/cpu/dense_decoder.cpp) · [`@/src/model/cpu/cpu_ops.cpp`](/src/model/cpu/cpu_ops.cpp)
 
-The previous round-robin design gave each chat regular turns at the cost of a separate forward for each ready request. Decode batching projects those requests together using the same model weights. Keeping full-prompt prefill separate limits this change to one token per ready request in a batch. Mixed batches and chunked prefill would also need a policy for allocating tokens between prompts and decoding requests.
-
 Local verification on macOS arm64 with Accelerate covered native CPU fixtures for both Qwen2 and Llama and real HTTP streams with Qwen2.5-0.5B-Instruct. The HTTP trace showed two request IDs in one forward. In the two-slot build, it showed B finishing, C entering, and A finishing in that order. CUDA, Linux, and Windows were outside this verification run. [Reproduce the CPU batching checks](/CONTRIBUTING.md#verify-cpu-decode-batching)
+
+### Chunked prefill
+
+**December 16, 2026 · CPU serving.** Duc approved the [#104 design](https://github.com/ducnguyen67201/DuckInfer/issues/104) in the Codex review. The diagram marks the changes from [#103](https://github.com/ducnguyen67201/DuckInfer/pull/103) in bold. The shared executor uses the decoder chosen at startup. This implementation enables chunking for Qwen2 and Llama on CPU. Standalone generation and CUDA still prefill the entire uncached suffix. Mixed prefill and decode batches, preemption and multiple partial prompts remain out of scope.
+
+![ModelRunner shares a decoder and a KV pool. Each chat keeps its own Generation, sampler, cursor and decoder request with one KV lease. GenerationManager executes one turn and commits current results after checking for cancellation.](/docs/architecture/chunked-prefill-architecture.svg)
+
+[Editable architecture source](/docs/architecture/chunked-prefill-architecture.json) · [System overview](/docs/architecture/README.md)
+
+Full prefill can block a streaming chat A for the entire time it takes to process B’s prompt. The [scheduler](/src/engine/scheduler.cpp) keeps one partially processed prompt at the queue head and gives A a decode turn between slices. If A finishes, the [engine](/src/engine/engine.cpp) still polls for cancellations between B’s slices. The limit bounds work in tokens. Elapsed time depends on hardware and context length.
+
+For example, B has 49 prompt tokens, a 16-token prefix hit and a test limit of 16. [ModelRunner](/src/engine/model_runner.cpp) reserves once for B’s entire prompt and output allowance, attaches the prefix once and retains the sampler. Each turn prepares only the KV range needed for its input.
+
+| Turn | B’s input positions | Result after validation |
+| --- | --- | --- |
+| B prefill | 16–31 | `PrefillProgress` advances B to 32. |
+| Decode | — | A generates another token. |
+| B prefill | 32–47 | B advances to 48 without sampling or publishing pages. |
+| Decode | — | A generates another token. |
+| B final prefill | 48 | B advances to 49, publishes eligible full pages and records its first sample. |
+
+[Scheduler tests](/tests/scheduler_test.cpp) cover ordering and blocked admission. [Engine tests](/tests/gateway_generation_ipc_test.cpp) check cancellation and ordered replies. [Decoder fixtures](/tests/native_cpu_decoder_test.cpp) compare greedy IDs and final logits with full prefill (absolute FP32 error below `1e-5`) and check seeded sampling, failure and page reuse.
+
+On macOS arm64, local checks with Qwen2.5-0.5B-Instruct and TinyLlama-1.1B-Chat-v1.0 also matched all 66 greedy IDs across 11 prompt lengths per model. The maximum absolute FP32 logit difference was below `3.4e-5`. CUDA host and PTX compilation passed. NVIDIA runtime, Linux and Windows verification remain pending.
+
+#### Choosing the CPU limit
+
+CPU `serve` defaults to **128 uncached tokens per prefill turn**. It was the smallest tested cap that kept the 65-token prompt in one turn. Set `DUCKINFER_PREFILL_CHUNK_TOKENS` to a nonnegative integer at launch. Zero restores full prefill. Invalid values stop CPU startup. Smaller caps let active streams resume sooner but can delay the arriving prompt and reduce throughput.
+
+On one Apple M4 Max, the 128-token cap reduced A’s worst visible gap in all ten long-prompt comparisons. The median fell 72%. B waited 63% longer for first text and combined output throughput fell 7.9%. When A generated 32 tokens instead of 22, the median gap fell from 4,360 to 1,183 ms. All sampled texts and usage counts matched across caps for each workload.
+
+| Cap | Long A gap (ms) | Long B first text (ms) | Long output (tokens/s) | Long peak RSS (MiB) | Solo A total (ms) | Short A gap (ms) | Short B first text (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Full | 4,261 | 4,439 | 2.90 | 2,479 | 5,252 | 251 | 396 |
+| 64 | 772 | 9,909 | 2.48 | 2,274 | 5,243 | 385 | 872 |
+| 128 | 1,186 | 7,249 | 2.67 | 2,304 | 5,269 | 253 | 393 |
+| 256 | 1,918 | 5,887 | 2.76 | 2,389 | 5,279 | 251 | 389 |
+
+Medians of ten trials per condition, rotating cap and workload order. A had a 52-token prompt. After its first visible text, B sent either 65 or 1,073 tokens and generated four. A’s gap is the maximum time between nonempty SSE text events per run. Output counts both streams through the last completion. The [benchmark](/scripts/benchmark-chunked-prefill.py) samples engine RSS every 100 ms, so brief peaks may be missed. Memory includes retained pages from earlier workloads in the same server.
+
+Measured on macOS 15.7.7 arm64, Release with Accelerate, [0a83564](https://github.com/ducnguyen67201/DuckInfer/commit/0a8356498f4d8130be2865321bd86f38a6a9f631) plus the local #104 implementation before the startup log check. Some build and test work overlapped the run. Qwen2.5-0.5B-Instruct used BF16 weights with FP32 execution, greedy sampling, a 64 MiB working KV limit and prefix reuse disabled. Each cap started a fresh server per repeat with a six-token warmup. Set `QWEN_SNAPSHOT` to the local snapshot at revision `7ae557604adf67be50417f59c2c2f167def9a775`.
+
+```sh
+python3 -B scripts/benchmark-chunked-prefill.py ./build/duckinfer "$QWEN_SNAPSHOT" --output build/chunked-prefill.json
+```
 
 ### Local step execution
 
-**Phase 3 · December 15, 2026 · Local implementation for review.** [The engine loop](/src/engine/engine.cpp) uses one synchronous worker per replica. The [step types](/src/engine/step.hpp) separate work selection from execution so a late result cannot write to a chat that inherited a slot.
+**Phase 3 · Merged in [#103](https://github.com/ducnguyen67201/DuckInfer/pull/103).** [The engine loop](/src/engine/engine.cpp) uses one synchronous worker per replica. The [step types](/src/engine/step.hpp) separate work selection from execution so a late result cannot write to a chat that inherited a slot.
 
 1. **Prepare.** The scheduler identifies the turn by engine epoch and step number. Each `StepPlan` row carries a slot and request generation, operation, input tokens, starting position and newly bound block handles. The [local executor](/src/engine/model_runner.cpp) prepares every row before launching a forward. A [KVAppend guard](/src/engine/kv_cache/kv_block_manager.hpp) limits writes to that range and rolls back tentative pages if preparation fails.
-2. **Execute.** CPU can decode multiple rows together. CUDA runs one row and waits for its stream. The worker retains device addresses and sampler state. The plan borrows input and handle spans only for the call. `StepResult` carries the computed input count and sampled token or sampling error for each row.
-3. **Commit.** The [scheduler](/src/engine/scheduler.cpp) accepts a matching result once. The loop reads one queued command before publication. If that command cancels a row, the engine drops its output and still publishes healthy peers in order. A new request in the same slot has a different generation. A successful prefill publishes complete prefix pages, frees prompt IDs and emits the first sample. Its KV is written on the next decode turn.
+2. **Execute.** CPU can decode multiple rows together. CUDA runs one row and waits for its stream. Each request retains its decoder state and sampler. The plan borrows input and block handles for one call. Each `StepResult` row reports the computed input count and either prompt progress, a sampled token or a sampling error.
+3. **Commit.** The [scheduler](/src/engine/scheduler.cpp) accepts a matching result once. The loop reads one queued command before publication. If that command cancels a row, the engine drops its output and still publishes healthy peers in order. A new request in the same slot has a different generation. On the last prompt slice, `Generation::commit()` publishes complete prefix pages, frees prompt IDs and records the first sample. The next decode turn writes that sample’s KV.
 
 [Scheduler tests](/tests/scheduler_test.cpp) cover stale completions. [Decoder tests](/tests/native_cpu_decoder_test.cpp) compare local steps with standalone generation. The standalone CLI keeps its direct path. CPU execution was tested on macOS arm64. [NVIDIA runtime checks](/docs/build.md#verify-cuda-kv-paging) remain pending. Distributed execution would need owned plan data and per-worker completion tracking.
 

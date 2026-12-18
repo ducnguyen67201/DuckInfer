@@ -40,10 +40,11 @@ namespace {
 using terminal_color::Palette;
 using terminal_color::Style;
 
-constexpr int              REPLY_SEND_TIMEOUT_MS = 500;
-constexpr std::string_view FIXED_REPLY           = "DuckInfer engine reply";
-constexpr std::size_t      BYTES_PER_MIB         = std::size_t{ 1024 } * 1024;
-constexpr std::size_t      DEFAULT_KV_CACHE_MIB  = 64;
+constexpr int              REPLY_SEND_TIMEOUT_MS        = 500;
+constexpr std::string_view FIXED_REPLY                  = "DuckInfer engine reply";
+constexpr std::size_t      BYTES_PER_MIB                = std::size_t{ 1024 } * 1024;
+constexpr std::size_t      DEFAULT_KV_CACHE_MIB         = 64;
+constexpr std::size_t      DEFAULT_PREFILL_CHUNK_TOKENS = 128;
 
 struct ReceivedRequest {
     std::string       routing_identity;
@@ -105,12 +106,27 @@ std::size_t kv_prefix_cache_bytes() {
     return size_mib * BYTES_PER_MIB;
 }
 
+std::size_t cpu_prefill_chunk_tokens() {
+    const auto * setting = std::getenv("DUCKINFER_PREFILL_CHUNK_TOKENS");
+    if (setting == nullptr) {
+        return DEFAULT_PREFILL_CHUNK_TOKENS;
+    }
+    std::size_t  tokens      = 0;
+    const auto * end         = setting + std::strlen(setting);
+    const auto [next, error] = std::from_chars(setting, end, tokens);
+    if (error != std::errc{} || next != end) {
+        throw std::invalid_argument("DUCKINFER_PREFILL_CHUNK_TOKENS must be a nonnegative integer");
+    }
+    return tokens;
+}
+
 class GenerationManager {
   public:
     GenerationManager(
         zmq::socket_t &     socket,
         const ModelRunner * model_runner,
-        KVCacheLogging      cache_logging
+        KVCacheLogging      cache_logging,
+        std::size_t         prefill_chunk_tokens
     );
 
     void admit(std::string routing_identity, protocol::Generate request);
@@ -135,7 +151,7 @@ class GenerationManager {
     std::optional<Slot>
     find(std::string_view routing_identity, const protocol::EngineRequestId & request_id) const;
     bool                      send_event(std::string_view routing_identity, const auto & event);
-    bool                      try_prepare_prefill(ActiveGeneration & active) const;
+    bool                      try_prepare_prefill(Slot slot);
     StepResult                execute_turn(const Scheduler::Turn & turn);
     void                      fail_generation(Slot slot, bool invalid_request, std::string message);
     ActiveGeneration &        request_at(Slot slot);
@@ -154,7 +170,8 @@ class GenerationManager {
 GenerationManager::GenerationManager(
     zmq::socket_t &     socket,
     const ModelRunner * model_runner,
-    KVCacheLogging      cache_logging
+    KVCacheLogging      cache_logging,
+    std::size_t         prefill_chunk_tokens
 ) :
     socket_(socket),
     model_runner_(model_runner),
@@ -162,7 +179,8 @@ GenerationManager::GenerationManager(
     scheduler_(
         model_runner != nullptr && model_runner->supports_decode_batch() ?
             Scheduler::Mode::BatchedDecode :
-            Scheduler::Mode::RoundRobin
+            Scheduler::Mode::RoundRobin,
+        prefill_chunk_tokens
     ) {}
 
 bool GenerationManager::send_event(std::string_view routing_identity, const auto & event) {
@@ -192,7 +210,8 @@ bool GenerationManager::send_event(std::string_view routing_identity, const auto
     return false;
 }
 
-bool GenerationManager::try_prepare_prefill(ActiveGeneration & active) const {
+bool GenerationManager::try_prepare_prefill(Slot slot) {
+    auto & active     = request_at(slot);
     auto & request    = active.request;
     // The scheduler retries a blocked prompt after a running request makes progress.
     active.generation = model_runner_->try_prepare_generation(
@@ -201,7 +220,11 @@ bool GenerationManager::try_prepare_prefill(ActiveGeneration & active) const {
         request.sampling,
         cache_log_.prefill_handler(request.request_id.value(), active.prefix_hit_pct)
     );
-    return active.generation.has_value();
+    if (!active.generation) {
+        return false;
+    }
+    scheduler_.start_prefill(slot);
+    return true;
 }
 
 void GenerationManager::fail_generation(Slot slot, bool invalid_request, std::string message) {
@@ -288,10 +311,14 @@ void GenerationManager::publish(const StepResult & result) {
                 std::rethrow_exception(*error);
             }
             const auto step = running_at(slot).commit(row);
-            if (scheduler_.state(slot) == RequestState::Waiting) {
+            if (!step) {
+                // More prompt remains. Keep the request at the queue head and poll again.
+                continue;
+            }
+            if (scheduler_.state(slot) == RequestState::Prefilling) {
                 cache_log_.progress(request_at(slot).request.request_id.value(), "prefilled");
             }
-            publish_step(slot, step);
+            publish_step(slot, *step);
         } catch (const zmq::error_t &) {
             throw;
         } catch (const std::exception & error) {
@@ -363,7 +390,11 @@ StepResult GenerationManager::execute_turn(const Scheduler::Turn & turn) {
     ModelRunner::LocalExecutor worker(*model_runner_, plan.id);
     plan.rows.reserve(turn.slot_ids().size());
     for (const auto slot : turn.slot_ids()) {
-        plan.rows.push_back(worker.prepare(scheduler_.request_key(slot), running_at(slot)));
+        plan.rows.push_back(worker.prepare(
+            scheduler_.request_key(slot),
+            running_at(slot),
+            turn.prefill_chunk_tokens()
+        ));
     }
     auto result = worker.execute(plan);
     if (!scheduler_.accept(plan, result)) {
@@ -386,7 +417,8 @@ std::optional<StepResult> GenerationManager::advance() {
 
     try {
         const auto first = turn.slot_ids().front();
-        if (turn.prefill() && !try_prepare_prefill(request_at(first))) {
+        // Resumed chunks retain the original prompt, sampler and KV lease.
+        if (scheduler_.state(first) == RequestState::Waiting && !try_prepare_prefill(first)) {
             turn = scheduler_.blocked();
             if (turn.slot_ids().empty()) {
                 // No other CPU request can return credits. CUDA can retry on a later poll.
@@ -488,9 +520,17 @@ void EngineEndpoint::serve(
     std::string_view    response_text,
     const ModelRunner * model_runner,
     bool                print_submit,
-    KVCacheLogging      cache_logging
+    KVCacheLogging      cache_logging,
+    std::size_t         prefill_chunk_tokens
 ) {
-    serve_socket(socket_, response_text, model_runner, print_submit, cache_logging);
+    serve_socket(
+        socket_,
+        response_text,
+        model_runner,
+        print_submit,
+        cache_logging,
+        prefill_chunk_tokens
+    );
 }
 
 void EngineEndpoint::serve_socket(
@@ -498,10 +538,11 @@ void EngineEndpoint::serve_socket(
     std::string_view    response_text,
     const ModelRunner * model_runner,
     bool                print_submit,
-    KVCacheLogging      cache_logging
+    KVCacheLogging      cache_logging,
+    std::size_t         prefill_chunk_tokens
 ) {
-    const Palette             diagnostics(stderr);
-    GenerationManager         generations(socket, model_runner, cache_logging);
+    const Palette     diagnostics(stderr);
+    GenerationManager generations(socket, model_runner, cache_logging, prefill_chunk_tokens);
     std::optional<StepResult> completed;
     for (;;) {
         try {
@@ -554,12 +595,14 @@ void Engine::run_supervised(
     KVCacheLogging             cache_logging,
     model::cpu::MemoryOptions  memory
 ) {
-    Engine engine(std::move(model_runner));
-    auto * runner = engine.model_runner_ ? &*engine.model_runner_ : nullptr;
+    Engine     engine(std::move(model_runner));
+    auto *     runner = engine.model_runner_ ? &*engine.model_runner_ : nullptr;
+    const auto chunk_tokens =
+        runner != nullptr && runner->uses_cpu_decoder() ? cpu_prefill_chunk_tokens() : 0;
     if (runner != nullptr) {
         const auto plan = runner->configure_kv_memory(memory, kv_prefix_cache_bytes(), true);
         if (plan) {
-            cli::KVCacheLog::startup(*runner, *plan, cache_logging);
+            cli::KVCacheLog::startup(*runner, *plan, cache_logging, chunk_tokens);
         }
     }
     if (runner != nullptr && runner->has_embedding_weights()) {
@@ -570,7 +613,7 @@ void Engine::run_supervised(
                   << model::safetensors_dtype_name(weights.dtype()) << ")\n";
     }
     std::cout << "Engine ready " << engine.engine_endpoint_.bound_address() << '\n' << std::flush;
-    engine.engine_endpoint_.serve(FIXED_REPLY, runner, false, cache_logging);
+    engine.engine_endpoint_.serve(FIXED_REPLY, runner, false, cache_logging, chunk_tokens);
 }
 
 }  // namespace duckinfer

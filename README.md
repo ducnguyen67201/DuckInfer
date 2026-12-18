@@ -105,6 +105,8 @@ For streamed usage, add `"stream_options":{"include_usage":true}` to the request
 
 Each engine can run up to five concurrent HTTP chat generations. Additional requests wait for a slot, and each streaming client receives its own events in order. With the CPU backend, requests that are ready to decode can advance together in one model forward. [How decode batching works](/docs/architecture/cpp-module-design.md#cpu-decode-batching) · [Try two overlapping streams](/CONTRIBUTING.md#verify-overlapping-http-chat-streams)
 
+CPU `serve` reads up to 128 uncached prompt tokens per turn so active chats can keep streaming. Set `DUCKINFER_PREFILL_CHUNK_TOKENS` at launch to change the limit or use `0` for full prefill. [How chunked prefill affects latency](/docs/architecture/cpp-module-design.md#chunked-prefill)
+
 The startup `HTTP chat` line shows the gateway PID. The engine logs admission, completion, cancellation, and generation errors with the chat request ID. Concurrent requests carry distinct IDs under the same engine PID. With KV logging enabled, `-v` also logs the request IDs in each multi-request CPU decode batch.
 
 ```text
