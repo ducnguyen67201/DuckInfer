@@ -16,6 +16,7 @@
 #include "model/qwen2/qwen2_config.hpp"
 #include "model/qwen2/qwen2_model.hpp"
 #include "model/safetensors.hpp"
+#include "sampling/sampling_config.hpp"
 #include "sampling/token_sampler.hpp"
 
 #ifdef DUCKINFER_HAS_CUDA
@@ -1005,7 +1006,7 @@ void test_local_steps(Family family, duckinfer::model::DeviceSpec device = {}) {
         }
         const auto & completed = result.rows.front();
         const auto   step      = generation->commit(completed);
-        expect(step.finished == (i == 2), "Unexpected planned generation length");
+        expect(step && step->finished == (i == 2), "Unexpected planned generation length");
         expect(
             rejects([&] {
                 generation->commit(completed);
@@ -1045,6 +1046,202 @@ void test_local_steps(Family family, duckinfer::model::DeviceSpec device = {}) {
     );
 }
 
+void test_chunked_prefill_parity(Family family) {
+    using duckinfer::ModelRunner;
+    using duckinfer::StepOperation;
+    const duckinfer::test::TemporaryDirectory directory;
+    write_checkpoint(
+        directory.path(),
+        family,
+        { .grouped_query_attention = true, .context_length = 272, .layer_count = 2 }
+    );
+    const ModelRunner runner{ duckinfer::model::Checkpoint(directory.path()) };
+
+    struct Case {
+        std::size_t length;
+        std::size_t cap;
+    };
+
+    // Zero disables chunking. Cap 17 splits a page, and 32 / 16 ends on a full chunk.
+    constexpr Case CASES[]{
+        { 49, 0 },  { 15, 16 }, { 16, 16 }, { 17, 16 },   { 32, 16 },
+        { 49, 17 }, { 17, 1 },  { 65, 64 }, { 129, 128 }, { 257, 256 },
+    };
+    for (const auto [length, cap] : CASES) {
+        const auto prompt     = paging_prompt(length, 1);
+        auto       input      = prompt;
+        auto       generation = runner.try_prepare_generation(input, 1, { .temperature = 0.0 });
+        if (!generation) {
+            throw std::runtime_error("Chunked prompt was not admitted");
+        }
+        const auto  full_logits = runner.start_request()->forward(prompt);
+        const auto  replay      = runner.start_request();
+        std::size_t position    = 0;
+        while (position < length) {
+            duckinfer::StepPlan        plan{ { 1, position + 1 }, {} };
+            ModelRunner::LocalExecutor worker(runner, plan.id);
+            plan.rows.push_back(worker.prepare({ 0, 1 }, *generation, cap));
+            const auto & row   = plan.rows.front();
+            const auto   count = cap == 0 ? length : std::min(cap, length - position);
+            const bool   final = position + count == length;
+            expect(
+                row.position == position &&
+                    row.operation ==
+                        (final ? StepOperation::Prefill : StepOperation::PrefillChunk) &&
+                    std::ranges::equal(row.input, std::span(prompt).subspan(position, count)),
+                "Worker selected the wrong prompt range"
+            );
+            // Replay the exact planned input to compare FP32 logits before sampling (absolute error < 1e-5).
+            const auto   logits    = replay->forward(row.input);
+            const auto   result    = worker.execute(plan);
+            const auto & completed = result.rows.front();
+            expect(completed.computed == count, "Worker reported the wrong chunk length");
+            const auto step = generation->commit(completed);
+            if (final) {
+                expect_logits_and_greedy(logits, full_logits);
+                expect(step && step->finished, "One-token budget did not end at final prefill");
+            } else {
+                expect(
+                    !step && std::holds_alternative<duckinfer::PrefillProgress>(completed.outcome),
+                    "Intermediate chunk returned a token"
+                );
+            }
+            position += count;
+        }
+        expect(
+            std::move(*generation).take_tokens() ==
+                runner.generate(prompt, 1, { .temperature = 0.0 }),
+            "Chunking changed greedy output"
+        );
+    }
+}
+
+void test_cached_chunked_sampling(Family family) {
+    using duckinfer::ModelRunner;
+    const duckinfer::test::TemporaryDirectory directory;
+    write_checkpoint(directory.path(), family, { .context_length = 64 });
+    ModelRunner runner{ duckinfer::model::Checkpoint(directory.path()) };
+    runner.configure_kv_memory({ .kv_bytes = 4096 }, 4096, true);
+    std::vector<std::uint32_t> prompt(49, 0);
+    runner.generate(std::span(prompt).first(16), 1);
+    // At this temperature the fixture's finite logits all have weight 1. Seed 1 draws 0, 0, EOS.
+    constexpr duckinfer::SamplingConfig SAMPLING{
+        .temperature = std::numeric_limits<double>::max(),
+        .seed        = 1,
+    };
+    auto generation = runner.try_prepare_generation(prompt, 4, SAMPLING);
+    if (!generation) {
+        throw std::runtime_error("Cached prompt was not admitted");
+    }
+    expect(runner.kv_usage().leased_pages == 1, "Expected one shared page");
+    constexpr std::array<std::size_t, 5> POSITIONS{ 16, 32, 48, 49, 50 };
+    for (std::size_t i = 0; i < POSITIONS.size(); ++i) {
+        duckinfer::StepPlan        plan{ { 1, i + 1 }, {} };
+        ModelRunner::LocalExecutor worker(runner, plan.id);
+        plan.rows.push_back(worker.prepare({ 0, 1 }, *generation, 16));
+        const auto & row = plan.rows.front();
+        expect(
+            row.position == POSITIONS[i] && row.input.size() == (i < 2 ? 16 : 1) &&
+                row.new_blocks.size() == (i < 3 ? 1 : 0),
+            "A cached chunk repeated input or rebound an existing page"
+        );
+        const auto result = worker.execute(plan);
+        expect(
+            runner.kv_usage().prefix_pages == (i < 3 ? 1 : 3),
+            "Published prefix before final commit"
+        );
+        const auto step = generation->commit(result.rows.front());
+        if (i < 2) {
+            expect(
+                !step && runner.kv_usage().prefix_pages == 1,
+                "Published an intermediate result"
+            );
+        } else {
+            expect(
+                step && step->token_id == (i == 4 ? 1 : 0) && step->reached_eos == (i == 4) &&
+                    step->finished == (i == 4),
+                "Chunking changed seeded draws or EOS handling"
+            );
+        }
+    }
+    expect(
+        std::move(*generation).take_tokens() == std::vector<std::uint32_t>{ 0, 0, 1 },
+        "Unexpected output count after a prefix hit"
+    );
+}
+
+void test_interrupted_prefill(Family family) {
+    using duckinfer::ModelRunner;
+    const duckinfer::test::TemporaryDirectory directory;
+    write_checkpoint(directory.path(), family, { .context_length = 64 });
+    ModelRunner runner{ duckinfer::model::Checkpoint(directory.path()) };
+    runner.configure_kv_memory({ .kv_bytes = 4096 }, 4096, true);
+    const std::vector<std::uint32_t> peer_prompt(17, 0);
+    const auto                       expected = runner.generate(peer_prompt, 3);
+    auto                             peer     = runner.start_generation(peer_prompt, 3);
+    peer.advance();
+
+    // Fail one request, cancel its replacement after forward, then reuse the same slot and pages.
+    std::optional<duckinfer::StepRowResult> cancelled;
+    for (std::size_t attempt = 1; attempt <= 3; ++attempt) {
+        std::vector<std::uint32_t> prompt(33, 1);
+        if (attempt == 1) {
+            prompt[16] = 3;  // Out of vocabulary, discovered only in the second forward.
+        }
+        auto generation = runner.try_prepare_generation(prompt, 1);
+        if (!generation) {
+            throw std::runtime_error("Interrupted prompt was not admitted");
+        }
+        expect(runner.kv_usage().credited_pages == 5, "Missing prefill reservation");
+        const auto execute = [&](std::uint64_t sequence) {
+            duckinfer::StepPlan        plan{ { attempt, sequence }, {} };
+            ModelRunner::LocalExecutor worker(runner, plan.id);
+            plan.rows.push_back(worker.prepare({ 1, attempt }, *generation, 16));
+            return worker.execute(plan).rows.front();
+        };
+        expect(!generation->commit(execute(1)), "First slice unexpectedly produced output");
+        if (attempt == 1) {
+            bool failed = false;
+            try {
+                execute(2);
+            } catch (const std::out_of_range &) {
+                failed = true;
+            }
+            expect(
+                failed && runner.kv_usage().leased_pages == 3,
+                "Failed chunk retained a new page"
+            );
+        } else if (attempt == 2) {
+            cancelled = execute(2);
+        } else {
+            if (!cancelled) {
+                throw std::runtime_error("Expected a cancelled result before reusing its slot");
+            }
+            const auto current = execute(2);
+            bool       stale   = false;
+            try {
+                generation->commit(*cancelled);
+            } catch (const std::logic_error &) {
+                stale = true;
+            }
+            expect(stale && !generation->commit(current), "Cancelled row changed its replacement");
+            const auto final = generation->commit(execute(3));
+            expect(final && final->reached_eos, "Reused pages corrupted the replacement prompt");
+        }
+        generation.reset();
+        const auto usage = runner.kv_usage();
+        expect(
+            usage.credited_pages == 2 && usage.leased_pages == 2 &&
+                usage.prefix_pages == (attempt == 3 ? 3 : 1),
+            "Interrupted prefill leaked capacity or published a partial prefix"
+        );
+    }
+    for (std::size_t i = 1; i < expected.size(); ++i) {
+        peer.advance();
+    }
+    expect(std::move(peer).take_tokens() == expected, "Retiring a partial prompt changed a peer");
+}
+
 void test_decode_batch_sampling_failure() {
     using duckinfer::ModelRunner;
     const duckinfer::test::TemporaryDirectory directory;
@@ -1077,7 +1274,10 @@ void test_decode_batch_sampling_failure() {
     }
 
     const auto step = healthy.commit(results.rows[1]);
-    expect(step.token_id == 0 && !step.finished, "A sampling failure interrupted another row");
+    expect(
+        step && step->token_id == 0 && !step->finished,
+        "A sampling failure interrupted another row"
+    );
     expect(healthy.advance().finished, "The healthy row did not complete after the batch");
     expect(
         std::move(healthy).take_tokens() == runner.generate(HEALTHY_PROMPT, 3),
@@ -1338,6 +1538,11 @@ int main(int argc, char ** argv) {
         test_generation_lease_lifetime(Family::Llama);
         test_local_steps(Family::Qwen2);
         test_local_steps(Family::Llama);
+        for (const auto family : { Family::Qwen2, Family::Llama }) {
+            test_chunked_prefill_parity(family);
+            test_cached_chunked_sampling(family);
+            test_interrupted_prefill(family);
+        }
         test_decode_batch_sampling_failure();
         test_runner_generation(Family::Qwen2);
         test_runner_generation(Family::Llama);

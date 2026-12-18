@@ -48,8 +48,8 @@ class ModelRunner {
         // Standalone generation samples from prefill logits, then decodes one token per call.
         GenerationStep advance();
 
-        // In the serving loop, record a row only after the scheduler accepts its result.
-        GenerationStep commit(const StepRowResult & row);
+        // Commit one accepted row. A partial prompt advances the cursor and returns no token.
+        std::optional<GenerationStep> commit(const StepRowResult & row);
 
         // Move the generated token IDs out when the caller is done with this generation.
         std::vector<std::uint32_t> take_tokens() &&;
@@ -57,6 +57,11 @@ class ModelRunner {
       private:
         friend class ModelRunner;
         friend class LocalExecutor;
+
+        struct PendingStep {
+            RequestKey  request;
+            std::size_t input_count;
+        };
 
         Generation(
             std::unique_ptr<model::DecoderRequest> request,
@@ -72,7 +77,7 @@ class ModelRunner {
         // request_ owns this lease. The address survives moves of the generation.
         KVBlockLease *                         lease_;
         std::size_t                            position_;
-        std::optional<RequestKey>              pending_;
+        std::optional<PendingStep>             pending_;
         TokenSampler                           sampler_;
         model::DecoderLimits                   limits_;
         std::size_t                            max_new_tokens_;
@@ -88,10 +93,11 @@ class ModelRunner {
       public:
         LocalExecutor(const ModelRunner & runner, StepId id) : runner_(runner), id_(id) {}
 
-        // Each call borrows the generation's input tokens and prepares space for their KV rows.
-        StepRow prepare(RequestKey request, Generation & generation);
+        // Borrow this turn's input and prepare only its KV rows. Zero allows the full suffix.
+        StepRow
+        prepare(RequestKey request, Generation & generation, std::size_t prefill_chunk_tokens = 0);
 
-        // Run the assembled plan once and return one sampled token or error per request.
+        // Run the plan once and report prompt progress, a sampled token or a row error.
         StepResult execute(const StepPlan & plan);
 
       private:

@@ -23,7 +23,11 @@ std::atomic<std::uint64_t> next_scheduler_epoch{ 1 };
 
 }  // namespace
 
-Scheduler::Turn::Turn(Slot prompt_slot) : slots_{ prompt_slot }, count_(1), prefill_(true) {}
+Scheduler::Turn::Turn(Prefill prompt) :
+    slots_{ prompt.slot },
+    count_(1),
+    prefill_(true),
+    prefill_chunk_tokens_(prompt.chunk_tokens) {}
 
 Scheduler::Turn::Turn(std::span<const Slot> decode_slots) : count_(decode_slots.size()) {
     if (count_ > slots_.size()) {
@@ -32,8 +36,9 @@ Scheduler::Turn::Turn(std::span<const Slot> decode_slots) : count_(decode_slots.
     std::ranges::copy(decode_slots, slots_.begin());
 }
 
-Scheduler::Scheduler(Mode mode) :
+Scheduler::Scheduler(Mode mode, std::size_t prefill_chunk_tokens) :
     mode_(mode),
+    prefill_chunk_tokens_(mode == Mode::BatchedDecode ? prefill_chunk_tokens : 0),
     step_{ next_scheduler_epoch.fetch_add(1, std::memory_order_relaxed), 0 } {
     waiting_.reserve(slots_.size());
     running_.reserve(slots_.size());
@@ -95,11 +100,23 @@ bool Scheduler::accept(const StepPlan & plan, const StepResult & result) {
             completed.computed != row.input.size()) {
             return false;
         }
-        seen[slot] = true;
+        seen[slot]         = true;
+        const bool partial = row.operation == StepOperation::PrefillChunk;
+        if (row.operation == StepOperation::Decode) {
+            if (row.input.size() != 1) {
+                return false;
+            }
+        } else if (plan.rows.size() != 1 ||
+                   (prefill_chunk_tokens_ != 0 && row.input.size() > prefill_chunk_tokens_) ||
+                   (partial && row.input.size() != prefill_chunk_tokens_)) {
+            return false;
+        }
         if (const auto * error = std::get_if<std::exception_ptr>(&completed.outcome)) {
             if (!*error) {
                 return false;
             }
+        } else if (partial != std::holds_alternative<PrefillProgress>(completed.outcome)) {
+            return false;
         }
     }
     step_pending_ = false;
@@ -119,7 +136,7 @@ Scheduler::Turn Scheduler::next() {
                                             slots_[pending].order < slots_[running_.front()].order);
         if (prefill) {
             prefill_next_ = false;
-            return Turn(pending);
+            return Turn(Turn::Prefill{ .slot = pending, .chunk_tokens = prefill_chunk_tokens_ });
         }
     }
     return select_decode_slots();
@@ -135,17 +152,22 @@ Scheduler::Turn Scheduler::select_decode_slots() {
     return Turn(std::span(running_).first(count));
 }
 
+void Scheduler::start_prefill(Slot slot) {
+    if (waiting_.empty() || waiting_.front() != slot ||
+        slots_[slot].state != RequestState::Waiting) {
+        throw std::logic_error("Only the first waiting prompt can start");
+    }
+    slots_[slot].state = RequestState::Prefilling;
+}
+
 void Scheduler::keep_running(Slot slot) {
     auto & request = slots_.at(slot);
-    if (request.state == RequestState::Waiting) {
-        if (waiting_.empty() || waiting_.front() != slot) {
-            throw std::logic_error("Only the first waiting prompt can start");
-        }
+    if (request.state == RequestState::Prefilling) {
         waiting_.erase(waiting_.begin());
         running_.push_back(slot);
         request.state = RequestState::Running;
     } else if (request.state != RequestState::Running) {
-        throw std::logic_error("Cannot advance an inactive request");
+        throw std::logic_error("Cannot decode a request before prefill");
     } else if (mode_ == Mode::BatchedDecode) {
         // A batch advances every running request in order. Survivors already have the right order.
         return;
@@ -167,7 +189,7 @@ bool Scheduler::retire(Slot slot, RequestState outcome) {
         return false;
     }
     auto & request = slots_[slot];
-    auto & queue   = request.state == RequestState::Waiting ? waiting_ : running_;
+    auto & queue   = request.state == RequestState::Running ? running_ : waiting_;
     std::erase(queue, slot);
     request.state = outcome;
     return true;

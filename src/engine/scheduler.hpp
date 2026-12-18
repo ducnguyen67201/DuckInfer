@@ -25,10 +25,11 @@ class Scheduler {
         RoundRobin
     };
 
-    // Waiting and Running share the slot limit. A terminal state frees the slot for reuse.
+    // Waiting, Prefilling and Running share the slot limit. Only the queue head may be Prefilling.
     enum class RequestState : std::uint8_t {
         Unused,
         Waiting,
+        Prefilling,
         Running,
         Finished,
         Cancelled,
@@ -39,11 +40,19 @@ class Scheduler {
     // The turn owns a copy of the slot IDs so retirement cannot change the selection.
     class Turn {
       public:
+        struct Prefill {
+            Slot        slot;
+            std::size_t chunk_tokens;
+        };
+
         Turn() = default;
-        explicit Turn(Slot prompt_slot);
+        explicit Turn(Prefill prompt);
         explicit Turn(std::span<const Slot> decode_slots);
 
         bool prefill() const { return prefill_; }
+
+        // Zero means the full remaining prompt. Decode turns never carry a prompt limit.
+        std::size_t prefill_chunk_tokens() const { return prefill_chunk_tokens_; }
 
         std::span<const Slot> slot_ids() const & { return std::span(slots_).first(count_); }
 
@@ -51,11 +60,13 @@ class Scheduler {
 
       private:
         std::array<Slot, protocol::MAX_ACTIVE_GENERATIONS> slots_{};
-        std::size_t                                        count_   = 0;
-        bool                                               prefill_ = false;
+        std::size_t                                        count_                = 0;
+        bool                                               prefill_              = false;
+        std::size_t                                        prefill_chunk_tokens_ = 0;
     };
 
-    explicit Scheduler(Mode mode);
+    // Only batched CPU serving splits prompts. Round-robin keeps full prefill.
+    explicit Scheduler(Mode mode, std::size_t prefill_chunk_tokens = 0);
     Scheduler(const Scheduler &)             = delete;
     Scheduler & operator=(const Scheduler &) = delete;
 
@@ -71,6 +82,9 @@ class Scheduler {
     // at the front and selects running requests that can eventually release credits.
     Turn next();
     Turn blocked();
+
+    // Mark the head once its KV reservation succeeds. Resume it until the first token.
+    void start_prefill(Slot slot);
 
     // Keep a request in rotation after a token, or retire it on finish, cancellation or failure.
     void               keep_running(Slot slot);
@@ -92,13 +106,15 @@ class Scheduler {
         std::uint64_t generation = 0;
 
         bool active() const {
-            return state == RequestState::Waiting || state == RequestState::Running;
+            return state == RequestState::Waiting || state == RequestState::Prefilling ||
+                   state == RequestState::Running;
         }
     };
 
     Turn select_decode_slots();
 
     Mode              mode_;
+    std::size_t       prefill_chunk_tokens_;
     std::vector<Slot> waiting_;
     std::vector<Slot> running_;
     bool              prefill_next_ = true;

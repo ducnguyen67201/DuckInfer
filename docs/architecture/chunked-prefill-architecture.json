@@ -1,0 +1,759 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "DuckInfer #104 · Chunked prefill",
+    "locale": "en",
+    "output": "chunked-prefill-architecture.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/ducnguyen67201/DuckInfer.git",
+      "revision": "0a8356498f4d8130be2865321bd86f38a6a9f631"
+    },
+    "legend": {
+      "mode": "auto",
+      "entries": {
+        "frontend": {
+          "label": "Gateway process"
+        },
+        "backend": {
+          "label": "Engine code · bold marks proposed changes"
+        },
+        "database": {
+          "label": "Shared pool and individual leases"
+        }
+      }
+    },
+    "views": [
+      {
+        "id": "shared",
+        "label": "Shared model",
+        "focus": [
+          "admission",
+          "kv",
+          "decoder",
+          "cpu",
+          "cuda",
+          "factory"
+        ],
+        "note": "The engine loads one ModelRunner. All requests share its decoder, weights and KV pool."
+      },
+      {
+        "id": "request",
+        "label": "One request",
+        "focus": [
+          "loop",
+          "commit",
+          "state",
+          "request",
+          "lease"
+        ],
+        "note": "GenerationManager stores one Generation per prepared request. Its commit() records only that request’s progress."
+      },
+      {
+        "id": "turn",
+        "label": "One turn",
+        "focus": [
+          "policy",
+          "loop",
+          "worker",
+          "commit"
+        ],
+        "note": "LocalExecutor runs one plan. Only an accepted, current and successful row reaches Generation::commit()."
+      }
+    ]
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "gateway",
+      "type": "frontend",
+      "label": "Gateway worker",
+      "sublabel": "Chat requests and cancels",
+      "tag": "Existing",
+      "sources": [
+        {
+          "path": "src/gateway/engine_worker.cpp",
+          "line": 303,
+          "end_line": 310
+        },
+        {
+          "path": "src/gateway/engine_worker.cpp",
+          "line": 332,
+          "end_line": 337
+        },
+        {
+          "path": "src/gateway/engine_worker.cpp",
+          "line": 217,
+          "end_line": 241
+        }
+      ],
+      "explanation": "Chat A is streaming when B arrives with a long prompt. The gateway already sends generation and cancellation commands and checks request identity on replies. Intermediate progress stays inside the engine.",
+      "pos": [
+        145,
+        36
+      ],
+      "size": [
+        193,
+        72
+      ]
+    },
+    {
+      "id": "policy",
+      "type": "backend",
+      "label": "Scheduler",
+      "sublabel": "Choose slots and token limit",
+      "tag": "Change",
+      "sources": [
+        {
+          "path": "src/engine/engine.cpp",
+          "line": 154,
+          "end_line": 166
+        },
+        {
+          "path": "src/engine/scheduler.cpp",
+          "line": 109,
+          "end_line": 136
+        },
+        {
+          "path": "src/engine/scheduler.cpp",
+          "line": 81,
+          "end_line": 107
+        }
+      ],
+      "explanation": "The engine queries supports_decode_batch() on the loaded decoder. CPU alternates a limited prompt chunk with a ready decode batch. CUDA currently rotates a single request at a time. Its proposed chunk policy must yield to ready peers after each slice. Only the CPU pilot enables the cap initially.",
+      "emphasis": true,
+      "pos": [
+        698,
+        36
+      ],
+      "size": [
+        201,
+        72
+      ]
+    },
+    {
+      "id": "loop",
+      "type": "backend",
+      "label": "GenerationManager",
+      "sublabel": "Holds each slot’s Generation",
+      "tag": "Change",
+      "sources": [
+        {
+          "path": "src/engine/engine.cpp",
+          "line": 124,
+          "end_line": 151
+        },
+        {
+          "path": "src/engine/engine.cpp",
+          "line": 195,
+          "end_line": 205
+        },
+        {
+          "path": "src/engine/engine.cpp",
+          "line": 361,
+          "end_line": 400
+        }
+      ],
+      "explanation": "The engine lends the loaded ModelRunner to this manager. Each active slot stores a request and, once preparation succeeds, a Generation. For each turn the manager builds a plan, runs a worker and asks the scheduler to validate the result. The proposal reuses the same Generation between chunks.",
+      "emphasis": true,
+      "pos": [
+        415,
+        192
+      ],
+      "size": [
+        212,
+        72
+      ]
+    },
+    {
+      "id": "admission",
+      "type": "backend",
+      "label": "try_prepare_generation()",
+      "sublabel": "Bind once when capacity permits",
+      "tag": "Reuse",
+      "sources": [
+        {
+          "path": "src/engine/model_runner.hpp",
+          "line": 177,
+          "end_line": 203
+        },
+        {
+          "path": "src/engine/model_runner.cpp",
+          "line": 381,
+          "end_line": 428
+        },
+        {
+          "path": "src/engine/engine.cpp",
+          "line": 544,
+          "end_line": 574
+        }
+      ],
+      "explanation": "Engine owns one ModelRunner. This method asks for the whole prompt and output allowance. Wait leaves the prompt queued. Reject reports an invalid request. Ready attaches any matching prefix and binds a DecoderRequest to the lease. The runner returns a Generation that the manager stores in the slot.",
+      "pos": [
+        94,
+        192
+      ],
+      "size": [
+        226,
+        72
+      ]
+    },
+    {
+      "id": "kv",
+      "type": "database",
+      "label": "KVBlockManager",
+      "sublabel": "Page pool and reusable prefixes",
+      "tag": "Existing",
+      "sources": [
+        {
+          "path": "src/engine/model_runner.cpp",
+          "line": 240,
+          "end_line": 250
+        },
+        {
+          "path": "src/engine/kv_cache/kv_block_manager.cpp",
+          "line": 171,
+          "end_line": 195
+        },
+        {
+          "path": "src/engine/kv_cache/kv_block_manager.hpp",
+          "line": 146,
+          "end_line": 175
+        }
+      ],
+      "explanation": "ModelRunner keeps a single manager in working_kv_. The selected decoder supplies its page store. All requests draw credits from the same pool. Each admitted request gets a separate lease and can share immutable full prefix pages.",
+      "pos": [
+        94,
+        330
+      ],
+      "size": [
+        226,
+        72
+      ]
+    },
+    {
+      "id": "decoder",
+      "type": "backend",
+      "label": "DecoderModel",
+      "sublabel": "decoder_ · shared weights",
+      "tag": "Existing",
+      "emphasis": false,
+      "explanation": "ModelRunner owns the selected implementation in decoder_. It supplies a page store and binds individual requests. CPU can run a batch of decode rows. A single row uses the request object on the right. The runner keeps its model sampling defaults while each request has its own sampler.",
+      "sources": [
+        {
+          "path": "src/engine/model_runner.cpp",
+          "line": 202,
+          "end_line": 215
+        },
+        {
+          "path": "src/model/decoder_model.hpp",
+          "line": 37,
+          "end_line": 61
+        },
+        {
+          "path": "src/engine/model_runner.cpp",
+          "line": 491,
+          "end_line": 499
+        }
+      ],
+      "pos": [
+        94,
+        468
+      ],
+      "size": [
+        226,
+        72
+      ]
+    },
+    {
+      "id": "cpu",
+      "type": "backend",
+      "label": "CPU decoder",
+      "sublabel": "RAM · batch decode",
+      "tag": "Existing",
+      "sources": [
+        {
+          "path": "src/model/cpu/dense_decoder_model.hpp",
+          "line": 11,
+          "end_line": 32
+        },
+        {
+          "path": "src/model/cpu/dense_decoder.cpp",
+          "line": 84,
+          "end_line": 106
+        },
+        {
+          "path": "src/model/cpu/dense_decoder.cpp",
+          "line": 150,
+          "end_line": 179
+        }
+      ],
+      "explanation": "DenseDecoderModel implements DecoderModel for Qwen2 and Llama. The CPU decoder creates CpuPageStore in host RAM and supports multi-request decode. The proposed initial chunking tests run here.",
+      "pos": [
+        42,
+        606
+      ],
+      "size": [
+        150,
+        72
+      ]
+    },
+    {
+      "id": "cuda",
+      "type": "backend",
+      "label": "CUDA decoder",
+      "sublabel": "VRAM · one row per turn",
+      "tag": "Existing",
+      "explanation": "CudaDenseDecoderModel implements the same interface and creates CudaPageStore on the selected NVIDIA GPU. The existing path waits for its stream before returning. CUDA chunk scheduling is proposed for a later NVIDIA verification pass.",
+      "sources": [
+        {
+          "path": "src/model/cuda/cuda_dense_decoder_model.hpp",
+          "line": 18,
+          "end_line": 39
+        },
+        {
+          "path": "src/model/cuda/cuda_dense_decoder_model.cpp",
+          "line": 530,
+          "end_line": 555
+        },
+        {
+          "path": "src/model/cuda/cuda_dense_decoder_model.cpp",
+          "line": 623,
+          "end_line": 644
+        }
+      ],
+      "pos": [
+        222,
+        606
+      ],
+      "size": [
+        164,
+        72
+      ]
+    },
+    {
+      "id": "factory",
+      "type": "backend",
+      "label": "make_decoder()",
+      "sublabel": "--device auto, cpu or cuda:N",
+      "tag": "Startup",
+      "explanation": "At model load, resolve_decoder_device checks the requested backend against the model and build. Auto tries the first visible CUDA device when supported, then CPU. make_decoder constructs one implementation and ModelRunner owns it. Requests stay on that device.",
+      "sources": [
+        {
+          "path": "src/main.cpp",
+          "line": 37,
+          "end_line": 62
+        },
+        {
+          "path": "src/engine/model_runner.cpp",
+          "line": 117,
+          "end_line": 130
+        },
+        {
+          "path": "src/engine/model_runner.cpp",
+          "line": 166,
+          "end_line": 181
+        }
+      ],
+      "pos": [
+        427,
+        606
+      ],
+      "size": [
+        192,
+        72
+      ]
+    },
+    {
+      "id": "worker",
+      "type": "backend",
+      "label": "LocalExecutor",
+      "sublabel": "Per turn · sample at end or decode",
+      "tag": "Change",
+      "sources": [
+        {
+          "path": "src/engine/model_runner.hpp",
+          "line": 85,
+          "end_line": 109
+        },
+        {
+          "path": "src/engine/model_runner.cpp",
+          "line": 435,
+          "end_line": 465
+        },
+        {
+          "path": "src/engine/model_runner.cpp",
+          "line": 491,
+          "end_line": 522
+        }
+      ],
+      "explanation": "GenerationManager creates a temporary ModelRunner::LocalExecutor. It borrows the runner and the selected generations, prepares bounded appends and runs the decoder. It commits the KV append after forward succeeds. The proposed worker skips sampling on intermediate chunks and returns progress in the StepResult.",
+      "emphasis": true,
+      "pos": [
+        415,
+        468
+      ],
+      "size": [
+        212,
+        72
+      ]
+    },
+    {
+      "id": "commit",
+      "type": "backend",
+      "label": "Generation::commit()",
+      "sublabel": "Partial chunk → advance cursor only",
+      "tag": "Change",
+      "sources": [
+        {
+          "path": "src/engine/model_runner.cpp",
+          "line": 308,
+          "end_line": 328
+        },
+        {
+          "path": "src/engine/engine.cpp",
+          "line": 279,
+          "end_line": 304
+        },
+        {
+          "path": "src/engine/engine.cpp",
+          "line": 504,
+          "end_line": 538
+        }
+      ],
+      "explanation": "GenerationManager calls running_at(slot).commit(row) for a current, successful row after the scheduler accepts the result and the engine checks for cancellation. Today it records a sample. In the proposal a partial chunk advances position_ and clears pending_ without recording an output. Final prefill publishes eligible full pages, frees the prompt and records the first sample.",
+      "emphasis": true,
+      "pos": [
+        748,
+        192
+      ],
+      "size": [
+        245,
+        72
+      ]
+    },
+    {
+      "id": "state",
+      "type": "backend",
+      "pos": [
+        748,
+        330
+      ],
+      "size": [
+        245,
+        72
+      ],
+      "label": "Generation state",
+      "sublabel": "prompt_ · position_ · tokens_ · sampler_",
+      "tag": "Existing",
+      "sources": [
+        {
+          "path": "src/engine/model_runner.hpp",
+          "line": 45,
+          "end_line": 83
+        },
+        {
+          "path": "src/engine/model_runner.cpp",
+          "line": 275,
+          "end_line": 285
+        },
+        {
+          "path": "src/engine/engine.cpp",
+          "line": 225,
+          "end_line": 249
+        }
+      ],
+      "explanation": "Each prepared request has its own prompt, committed input position, sampler, output tokens, pending key and finish flag. Under the proposal, after B processes the first 128 tokens of a 300-token prompt without a prefix hit, B has position_ = 128 and no output tokens. A’s state is unchanged."
+    },
+    {
+      "id": "request",
+      "type": "backend",
+      "pos": [
+        748,
+        468
+      ],
+      "size": [
+        245,
+        72
+      ],
+      "label": "DecoderRequest",
+      "sublabel": "request_ · bound to the same backend",
+      "tag": "Existing",
+      "sources": [
+        {
+          "path": "src/model/decoder_model.hpp",
+          "line": 22,
+          "end_line": 29
+        },
+        {
+          "path": "src/model/cpu/dense_decoder.cpp",
+          "line": 82,
+          "end_line": 107
+        },
+        {
+          "path": "src/model/cuda/cuda_dense_decoder_model.cpp",
+          "line": 441,
+          "end_line": 474
+        }
+      ],
+      "explanation": "Generation owns this request through a unique_ptr. Both CPU and CUDA requests share the loaded weights and keep their own backend position and paged cache. A call to forward() appends input and returns logits. It can complete before the engine accepts the result."
+    },
+    {
+      "id": "lease",
+      "type": "database",
+      "pos": [
+        748,
+        606
+      ],
+      "size": [
+        245,
+        72
+      ],
+      "label": "KVBlockLease",
+      "sublabel": "Credits and one logical block table",
+      "tag": "Existing",
+      "sources": [
+        {
+          "path": "src/engine/kv_cache/kv_block_manager.hpp",
+          "line": 106,
+          "end_line": 144
+        },
+        {
+          "path": "src/model/cpu/paged_kv_cache.cpp",
+          "line": 81,
+          "end_line": 87
+        },
+        {
+          "path": "src/model/cuda/cuda_paged_kv_cache.cpp",
+          "line": 263,
+          "end_line": 284
+        }
+      ],
+      "explanation": "The request’s paged cache owns this lease. Generation::lease_ only borrows it. The worker uses it to prepare space for the next input range. It stays alive across turns. Retirement normally returns the credits and drops page references, while reusable prefix pages may remain cached."
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "ModelRunner · shared across requests",
+      "wraps": [
+        "admission",
+        "kv",
+        "decoder",
+        "cpu",
+        "cuda"
+      ],
+      "pad": 19
+    },
+    {
+      "kind": "region",
+      "label": "ModelRunner::Generation · per request",
+      "wraps": [
+        "commit",
+        "state",
+        "request",
+        "lease"
+      ],
+      "pad": 19
+    }
+  ],
+  "connections": [
+    {
+      "id": "incoming",
+      "from": "gateway",
+      "to": "loop",
+      "label": "ZMQ requests",
+      "variant": "default"
+    },
+    {
+      "id": "send",
+      "from": "loop",
+      "to": "gateway",
+      "label": "Tokens / final",
+      "variant": "default"
+    },
+    {
+      "id": "choose",
+      "from": "loop",
+      "to": "policy",
+      "label": "Select and validate",
+      "variant": "default"
+    },
+    {
+      "id": "selected",
+      "from": "policy",
+      "to": "loop",
+      "label": "Slots + cap",
+      "variant": "emphasis"
+    },
+    {
+      "id": "first",
+      "from": "loop",
+      "to": "admission",
+      "label": "Prepare",
+      "variant": "default"
+    },
+    {
+      "id": "ready",
+      "from": "admission",
+      "to": "loop",
+      "label": "Generation",
+      "variant": "default"
+    },
+    {
+      "id": "credits",
+      "from": "admission",
+      "to": "kv",
+      "label": "Reserve credits",
+      "variant": "default"
+    },
+    {
+      "id": "store",
+      "from": "decoder",
+      "to": "kv",
+      "label": "Page store at setup",
+      "variant": "default"
+    },
+    {
+      "id": "plan",
+      "from": "loop",
+      "to": "worker",
+      "label": "Bounded StepPlan",
+      "variant": "emphasis"
+    },
+    {
+      "id": "result",
+      "from": "worker",
+      "to": "loop",
+      "label": "StepResult",
+      "variant": "emphasis"
+    },
+    {
+      "id": "check",
+      "from": "loop",
+      "to": "commit",
+      "label": "Accepted + live",
+      "variant": "default"
+    },
+    {
+      "id": "ret",
+      "from": "commit",
+      "to": "loop",
+      "label": "Progress / token",
+      "variant": "emphasis"
+    },
+    {
+      "id": "update",
+      "from": "commit",
+      "to": "state",
+      "label": "Advance position_",
+      "variant": "emphasis"
+    },
+    {
+      "id": "owns",
+      "from": "state",
+      "to": "request",
+      "label": "Owns via request_",
+      "variant": "default"
+    },
+    {
+      "id": "hold",
+      "from": "request",
+      "to": "lease",
+      "label": "Owns via paged cache",
+      "variant": "default"
+    },
+    {
+      "id": "forward",
+      "from": "worker",
+      "to": "request",
+      "label": "1 row · forward()",
+      "variant": "default"
+    },
+    {
+      "id": "logits",
+      "from": "request",
+      "to": "worker",
+      "label": "Logits",
+      "variant": "default"
+    },
+    {
+      "id": "batch",
+      "from": "worker",
+      "to": "decoder",
+      "label": "CPU batch",
+      "variant": "default"
+    },
+    {
+      "id": "scores",
+      "from": "decoder",
+      "to": "worker",
+      "label": "Logits",
+      "variant": "default"
+    },
+    {
+      "id": "append",
+      "from": "worker",
+      "to": "lease",
+      "label": "Prepare append",
+      "variant": "default"
+    },
+    {
+      "id": "startup",
+      "from": "factory",
+      "to": "decoder",
+      "label": "Once at load",
+      "variant": "default"
+    },
+    {
+      "id": "host",
+      "from": "decoder",
+      "to": "cpu",
+      "label": "If CPU",
+      "variant": "default"
+    },
+    {
+      "id": "device",
+      "from": "decoder",
+      "to": "cuda",
+      "label": "If CUDA",
+      "variant": "default"
+    },
+    {
+      "id": "input",
+      "from": "worker",
+      "to": "state",
+      "label": "Borrow input",
+      "variant": "default"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "One loaded ModelRunner",
+      "items": [
+        "The engine keeps one decoder, model defaults and KV pool.",
+        "The device is chosen once at load."
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "One Generation per prepared request",
+      "items": [
+        "GenerationManager keeps each instance in requests_[slot].",
+        "Generation::commit() updates only that request."
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Proposed chunked prefill",
+      "items": [
+        "A partial chunk advances the cursor without sampling.",
+        "Final prefill produces the first sample. CPU testing comes first."
+      ]
+    }
+  ]
+}

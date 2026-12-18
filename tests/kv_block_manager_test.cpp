@@ -180,13 +180,13 @@ void test_bind_failure(bool admitted) {
     auto *               store = pages.get();
     const KVBlockManager manager(std::move(pages));
     auto                 lease = admitted ? manager.require(33) : manager.direct();
-    lease->reserve(16);
+    lease->prepare_append(0, 16).commit();
     const auto original = lease->block_table().front();
     const auto before   = manager.usage();
     store->fail_on_call = 3;
     expect_error<std::bad_alloc>(
         [&] {
-            lease->reserve(33);
+            lease->prepare_append(16, 17).commit();
         },
         "A later bind failure was swallowed"
     );
@@ -201,7 +201,7 @@ void test_bind_failure(bool admitted) {
             after.allocated_pages == 1,
         "Rollback leaked a partially bound page or changed credits"
     );
-    lease->reserve(33);
+    lease->prepare_append(16, 17).commit();
     expect(manager.usage().leased_pages == 3, "Could not reuse the rolled-back slots");
     lease.reset();
     expect(

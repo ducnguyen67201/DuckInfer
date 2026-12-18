@@ -405,6 +405,9 @@ def check_prefix_cache(binary, fixture_writer, model, device, *, extended=False)
     config_path.write_text(json.dumps(config), encoding="utf-8")
     default_env = os.environ.copy()
     default_env.pop(PREFIX_CACHE_MIB, None)
+    if extended:
+        # Split the 17-token suffix into 7 + 7 + 3, including after a 16-token prefix hit.
+        default_env["DUCKINFER_PREFILL_CHUNK_TOKENS"] = "7"
     expected = [
         ("miss", 17, 0, "0.0"),
         ("hit", 17, 16, "94.1"),
@@ -417,6 +420,7 @@ def check_prefix_cache(binary, fixture_writer, model, device, *, extended=False)
     )
     assert not any("KV cache block" in line or "KV cache token" in line for line in enabled_logs), enabled_logs
     if extended:
+        assert any("prefill_chunk_tokens=7 " in line for line in enabled_logs), enabled_logs
         expected.extend([("hit", 33, 16, "48.5"), ("miss", 17, 0, "0.0")])
     summaries = check_prefix_cache_logs(enabled_logs, expected)
     assert sum("KV cache memory" in line for line in enabled_logs) == len(summaries), enabled_logs

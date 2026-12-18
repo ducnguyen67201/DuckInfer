@@ -39,7 +39,8 @@ class KVCacheLog {
     static void startup(
         const ModelRunner &              runner,
         const model::cpu::MemoryBudget & budget,
-        KVCacheLogging                   level
+        KVCacheLogging                   level,
+        std::size_t                      prefill_chunk_tokens
     );
 
     bool verbose() const { return level_ == KVCacheLogging::Verbose; }
