@@ -5,6 +5,7 @@
 #include "../terminal_color.hpp"
 #include "model/cpu/memory_options.hpp"
 #include "model/device.hpp"
+#include "model/weight_format.hpp"
 
 #include <chrono>
 #include <cstdint>
@@ -18,6 +19,9 @@
 namespace duckinfer::cli {
 
 // Shared flags and value checks for commands that load a model.
+inline constexpr std::string_view QUANTIZATION_OPTION = "--quantization";
+model::WeightFormat               parse_quantization(std::string_view value);
+model::DeviceSpec weight_device(model::DeviceSpec device, model::WeightFormat format);
 inline constexpr std::string_view DEVICE_OPTION = "--device";
 inline constexpr std::string_view MODEL_OPTION  = "--model";
 
@@ -33,6 +37,7 @@ struct ServeArguments {
     bool                       log_kv_cache = true;
     bool                       verbose      = false;
     model::cpu::MemoryOptions  memory{};
+    model::WeightFormat        format = model::WeightFormat::Fp32;
 };
 
 // An explicit endpoint selects standalone mode. A supervised engine announces its own endpoint.
@@ -44,6 +49,7 @@ struct EngineArguments {
     bool                       log_kv_cache = false;
     bool                       verbose      = false;
     model::cpu::MemoryOptions  memory{};
+    model::WeightFormat        format = model::WeightFormat::Fp32;
 };
 
 // One gateway submission and the time allowed for the engine to reply.

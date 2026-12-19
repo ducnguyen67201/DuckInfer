@@ -16,7 +16,7 @@ STYLE = re.compile(rb"\x1b\[[0-9;]*m")
 EMPHASIZED_TEXT = re.compile(rb"\x1b\[[0-9;]*m([^\x1b]+)\x1b\[0m")
 GENERATE_TOKENS_SYNOPSIS = (
     b"duckinfer generate-tokens --model <directory | owner/model> <max-new-tokens> "
-    b"<token-id> [token-id ...] [--device <auto | cpu | cuda[:index] | metal[:index]>] [CPU memory options] [sampling options]\n"
+    b"<token-id> [token-id ...] [--device <auto | cpu | cuda[:index] | metal[:index]>] [--quantization <fp32 | int8 | int4>] [CPU memory options] [sampling options]\n"
 )
 USAGE = b"Usage: " + GENERATE_TOKENS_SYNOPSIS
 MODEL_ID = "example/Tiny"

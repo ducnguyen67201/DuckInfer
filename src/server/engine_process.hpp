@@ -3,6 +3,7 @@
 
 #include "model/cpu/memory_options.hpp"
 #include "model/device.hpp"
+#include "model/weight_format.hpp"
 
 #include <memory>
 #include <optional>
@@ -22,7 +23,8 @@ class EngineProcess {
         model::DeviceSpec                  device       = {},
         bool                               log_kv_cache = false,
         bool                               verbose      = false,
-        model::cpu::MemoryOptions          memory       = {}
+        model::cpu::MemoryOptions          memory       = {},
+        model::WeightFormat                format       = model::WeightFormat::Fp32
     );
     ~EngineProcess();
 

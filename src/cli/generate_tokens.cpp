@@ -54,6 +54,7 @@ double read_real(std::string_view text, const char * diagnostic) {
 }
 
 struct GenerationOptions {
+    model::WeightFormat       format = model::WeightFormat::Fp32;
     SamplingConfig            sampling;
     model::DeviceSpec         device{ .kind = model::DeviceKind::Auto };
     model::cpu::MemoryOptions memory{};
@@ -65,6 +66,10 @@ struct GenerationOption {
 };
 
 constexpr std::array GENERATION_OPTIONS{
+    GenerationOption{ QUANTIZATION_OPTION,
+                      [](GenerationOptions & args, std::string_view value) {
+                          args.format = parse_quantization(value);
+                      } },
     GenerationOption{
         DEVICE_OPTION,
         [](GenerationOptions & options, std::string_view value) {
@@ -185,16 +190,17 @@ bool generate_tokens(std::span<const char * const> arguments, std::ostream & out
     if (prompt.empty()) {
         throw std::invalid_argument("generate-tokens needs at least one token ID before options");
     }
-    const auto options = parse_generation_options(remaining);
+    auto options   = parse_generation_options(remaining);
+    options.device = weight_device(options.device, options.format);
 
     require_decoder_device(options.device);
     auto       selected_device = options.device;
     const auto check_config    = [&](const model::FamilyConfig & config) {
-        selected_device = resolve_decoder_device(config, options.device);
+        selected_device = resolve_decoder_device(config, options.device, options.format);
     };
     auto checkpoint =
         load_generation_checkpoint(std::filesystem::path{ arguments[0] }, check_config);
-    ModelRunner runner(*checkpoint, selected_device);
+    ModelRunner runner(*checkpoint, selected_device, options.format);
     checkpoint.reset();
     if (const auto plan = runner.configure_kv_memory(options.memory, 0, false)) {
         std::cerr << plan->diagnostics << '\n';

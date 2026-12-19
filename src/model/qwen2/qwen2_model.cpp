@@ -15,9 +15,13 @@
 namespace duckinfer::model::qwen2 {
 namespace {
 
-cpu::DenseDecoder build_decoder(const Qwen2Config & config, std::span<const TensorView> tensors) {
+cpu::DenseDecoder build_decoder(
+    const Qwen2Config &         config,
+    std::span<const TensorView> tensors,
+    WeightFormat                format
+) {
     const auto dense_config = require_dense_config(config, "CPU");
-    return { dense_config, bind_model_tensors(config, tensors) };
+    return { dense_config, bind_model_tensors(config, tensors), format };
 }
 
 }  // namespace
@@ -41,7 +45,11 @@ DenseDecoderConfig require_dense_config(const Qwen2Config & config, std::string_
     return dense_config;
 }
 
-Qwen2Model::Qwen2Model(const Qwen2Config & config, std::span<const TensorView> tensors) :
-    DenseDecoderModel(build_decoder(config, tensors)) {}
+Qwen2Model::Qwen2Model(
+    const Qwen2Config &         config,
+    std::span<const TensorView> tensors,
+    WeightFormat                format
+) :
+    DenseDecoderModel(build_decoder(config, tensors, format)) {}
 
 }  // namespace duckinfer::model::qwen2

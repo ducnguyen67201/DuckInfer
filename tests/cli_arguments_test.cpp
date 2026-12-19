@@ -73,6 +73,16 @@ void verify_serve_arguments() {
         "Serve parser accepted another command"
     );
 
+    expect_serve_error({ "serve", "--quantization", "int8" }, "--model");
+    expect_serve_error({ "serve", "--quantization", "q4_k_m" }, "--quantization");
+    expect_serve_error(
+        { "serve", "--model", MODEL_SOURCE, "--quantization", "int4", "--device", "cuda" },
+        "--device"
+    );
+    expect_serve_error(
+        { "serve", "--quantization", "int8", "--quantization", "int4" },
+        "only once"
+    );
     expect_serve_error({ "serve", "--port", "0", "--port", "1" }, "--port");
     expect_serve_error({ "serve", "--model", MODEL_SOURCE, "--model", "another" }, "--model");
     expect_serve_error({ "serve", "--port" }, "--port");

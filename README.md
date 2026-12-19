@@ -61,9 +61,11 @@ Pass a model ID to load a native decoder for HTTP chat.
 ./build/duckinfer serve --model Qwen/Qwen2.5-0.5B-Instruct
 ```
 
-DuckInfer reuses the checkpoint cache and loads the model in the engine before the gateway accepts requests. On macOS, startup also prepares the embedding tensor in Metal memory and prints `Metal tensor ready` with the engine PID.
+DuckInfer reuses the checkpoint cache and loads the model in the engine before the gateway accepts requests. On macOS with default FP32 weights, startup also prepares the embedding tensor in Metal memory and prints `Metal tensor ready` with the engine PID.
 
-The default `--device auto` selects `cuda:0` when the build includes CUDA, an NVIDIA GPU is visible, and the Qwen2 or Llama checkpoint supports the CUDA decoder. Otherwise it selects CPU. Startup prints the resolved device. Set `--device cpu` or `--device cuda:0` to choose explicitly. Place `--model`, `--device`, and `--port` before or after `serve`. [CUDA compatibility and build instructions](/docs/build.md#build-with-cuda)
+For Qwen2, both `serve` and `generate-tokens` accept `--quantization fp32|int8|int4`. FP32 remains the default. INT8 and INT4 pack floating SafeTensors on load and select CPU with `--device auto`. See [weight formats and measured tradeoffs](/docs/weight-quantization.md).
+
+With FP32, the default `--device auto` selects `cuda:0` when the build includes CUDA, an NVIDIA GPU is visible, and the Qwen2 or Llama checkpoint supports the CUDA decoder. Otherwise it selects CPU. Startup prints the resolved device. Set `--device cpu` or `--device cuda:0` to choose explicitly. Place `--model`, `--device`, and `--port` before or after `serve`. [CUDA compatibility and build instructions](/docs/build.md#build-with-cuda)
 
 ### Browser chat
 

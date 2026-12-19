@@ -9,6 +9,7 @@
 #include "model/cpu/memory_options.hpp"
 #include "model/decoder_model.hpp"
 #include "model/device.hpp"
+#include "model/weight_format.hpp"
 #include "sampling/sampling_config.hpp"
 #include "sampling/token_sampler.hpp"
 
@@ -25,10 +26,13 @@
 namespace duckinfer {
 
 // Check decoder support before loading weights. Auto tries CUDA device 0, then CPU.
-void require_cpu_support(const model::FamilyConfig & config);
-void require_decoder_device(model::DeviceSpec device);
-model::DeviceSpec
-resolve_decoder_device(const model::FamilyConfig & config, model::DeviceSpec requested);
+void              require_cpu_support(const model::FamilyConfig & config);
+void              require_decoder_device(model::DeviceSpec device);
+model::DeviceSpec resolve_decoder_device(
+    const model::FamilyConfig & config,
+    model::DeviceSpec           requested,
+    model::WeightFormat         format = model::WeightFormat::Fp32
+);
 
 // Shares one loaded model and KV pool across requests. Each generation owns its sampling state.
 class ModelRunner {
@@ -116,7 +120,11 @@ class ModelRunner {
 
     // The backend overload prepares the embedding tensor. The device overload loads a decoder.
     ModelRunner(std::unique_ptr<ExecutionBackend> backend, const model::Checkpoint & checkpoint);
-    explicit ModelRunner(const model::Checkpoint & checkpoint, model::DeviceSpec device = {});
+    explicit ModelRunner(
+        const model::Checkpoint & checkpoint,
+        model::DeviceSpec         device = {},
+        model::WeightFormat       format = model::WeightFormat::Fp32
+    );
 
     // Prepare both the embedding tensor and a decoder for generation.
     static ModelRunner for_generation(

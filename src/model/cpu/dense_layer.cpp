@@ -239,28 +239,32 @@ struct DenseLayer::ForwardOperations {
 DenseLayer::DenseLayer(
     std::size_t               layer_index,
     const DenseLayerConfig &  config,
-    const DenseLayerTensors & tensors
+    const DenseLayerTensors & tensors,
+    WeightFormat              format
 ) :
     layer_index_(layer_index),
     config_(config),
-    weights_(load_weights(config.normalization, tensors)),
+    weights_(load_weights(config.normalization, tensors, format)),
     rotary_frequencies_(rotary_frequencies(config_)) {}
 
-DenseLayer::Weights
-DenseLayer::load_weights(NormConfig normalization, const DenseLayerTensors & views) {
+DenseLayer::Weights DenseLayer::load_weights(
+    NormConfig                normalization,
+    const DenseLayerTensors & views,
+    WeightFormat              format
+) {
     return {
         .input_norm          = build_norm(normalization, views.input_norm),
         .post_attention_norm = build_norm(normalization, views.post_attention_norm),
-        .query               = read_floats(views.query_weight),
+        .query               = WeightMatrix(views.query_weight, format),
         .query_bias          = read_optional_floats(views.query_bias),
-        .key                 = read_floats(views.key_weight),
+        .key                 = WeightMatrix(views.key_weight, format),
         .key_bias            = read_optional_floats(views.key_bias),
-        .value               = read_floats(views.value_weight),
+        .value               = WeightMatrix(views.value_weight, format),
         .value_bias          = read_optional_floats(views.value_bias),
-        .attention_output    = read_floats(views.attention_output),
-        .mlp_gate            = read_floats(views.mlp_gate),
-        .mlp_up              = read_floats(views.mlp_up),
-        .mlp_down            = read_floats(views.mlp_down),
+        .attention_output    = WeightMatrix(views.attention_output, format),
+        .mlp_gate            = WeightMatrix(views.mlp_gate, format),
+        .mlp_up              = WeightMatrix(views.mlp_up, format),
+        .mlp_down            = WeightMatrix(views.mlp_down, format),
     };
 }
 
@@ -269,11 +273,9 @@ std::vector<float> DenseLayer::attention(
     std::span<const DenseLayerSequence> sequences
 ) const {
     const auto width = config_.hidden_size;
-    auto       query =
-        project(normalized, width, { .weights = weights_.query, .bias = weights_.query_bias });
-    auto key = project(normalized, width, { .weights = weights_.key, .bias = weights_.key_bias });
-    const auto value =
-        project(normalized, width, { .weights = weights_.value, .bias = weights_.value_bias });
+    auto       query = weights_.query.multiply(normalized, weights_.query_bias);
+    auto       key   = weights_.key.multiply(normalized, weights_.key_bias);
+    const auto value = weights_.value.multiply(normalized, weights_.value_bias);
 
     std::vector<float> attended(query.size(), 0.0F);
     const auto  kv_width     = (width / config_.num_attention_heads) * config_.num_key_value_heads;
@@ -305,20 +307,18 @@ std::vector<float> DenseLayer::attention(
         causal_attention(query_rows, sequence, output, config_, layer_index_);
         token_offset += sequence.token_count;
     }
-    return project(attended, width, { .weights = weights_.attention_output, .bias = {} });
+    return weights_.attention_output.multiply(attended);
 }
 
 std::vector<float> DenseLayer::feed_forward(std::span<const float> normalized) const {
-    auto gate =
-        project(normalized, config_.hidden_size, { .weights = weights_.mlp_gate, .bias = {} });
-    const auto up =
-        project(normalized, config_.hidden_size, { .weights = weights_.mlp_up, .bias = {} });
+    auto       gate = weights_.mlp_gate.multiply(normalized);
+    const auto up   = weights_.mlp_up.multiply(normalized);
     for (std::size_t index = 0; index < gate.size(); ++index) {
         const auto value = gate[index];
         const auto silu  = value / (1.0F + std::exp(-value));
         gate[index]      = silu * up[index];
     }
-    return project(gate, config_.intermediate_size, { .weights = weights_.mlp_down, .bias = {} });
+    return weights_.mlp_down.multiply(gate);
 }
 
 std::vector<float> DenseLayer::forward(

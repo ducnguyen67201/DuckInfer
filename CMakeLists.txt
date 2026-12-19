@@ -52,6 +52,7 @@ target_link_libraries(duckinfer_kv_blocks PRIVATE Threads::Threads)
 add_library(duckinfer_cpu_decoder STATIC
     src/model/cpu/available_memory.cpp
     src/model/cpu/cpu_ops.cpp
+    src/model/cpu/weight_matrix.cpp
     src/model/cpu/memory_budget.cpp
     src/model/cpu/dense_layer.cpp
     src/model/cpu/dense_decoder.cpp
@@ -267,6 +268,8 @@ if(BUILD_TESTING)
         src/engine/model_runner.cpp
     )
     target_link_libraries(duckinfer_native_cpu_decoder_test PRIVATE duckinfer_decoder_backends)
+    add_executable(duckinfer_benchmark_weights EXCLUDE_FROM_ALL scripts/benchmark-weights.cpp src/engine/model_runner.cpp)
+    target_link_libraries(duckinfer_benchmark_weights PRIVATE duckinfer_decoder_backends)
     add_test(NAME native_cpu_decoder COMMAND duckinfer_native_cpu_decoder_test)
     set_tests_properties(native_cpu_decoder PROPERTIES LABELS integration)
     add_test(NAME decoder_construction COMMAND duckinfer_native_cpu_decoder_test --test-construction)

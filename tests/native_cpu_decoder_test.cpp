@@ -6,6 +6,7 @@
 #include "engine/step.hpp"
 #include "model/checkpoint.hpp"
 #include "model/cpu/dense_decoder.hpp"
+#include "model/cpu/weight_matrix.hpp"
 #include "model/decoder_model.hpp"
 #include "model/device.hpp"
 #include "model/family_config.hpp"
@@ -229,14 +230,18 @@ template <class Decoder> struct TestRequests {
     }
 };
 
-std::unique_ptr<duckinfer::model::DecoderModel>
-load_decoder(const std::filesystem::path & directory, Family family) {
+std::unique_ptr<duckinfer::model::DecoderModel> load_decoder(
+    const std::filesystem::path &  directory,
+    Family                         family,
+    duckinfer::model::WeightFormat format = duckinfer::model::WeightFormat::Fp32
+) {
     namespace model = duckinfer::model;
     const model::Checkpoint checkpoint(directory);
     if (family == Family::Qwen2) {
         return std::make_unique<model::qwen2::Qwen2Model>(
             std::get<model::qwen2::Qwen2Config>(checkpoint.family_config()),
-            checkpoint.tensors()
+            checkpoint.tensors(),
+            format
         );
     }
     return std::make_unique<model::llama::LlamaModel>(
@@ -351,12 +356,57 @@ void expect_rejected_batch(
     throw std::runtime_error(message);
 }
 
-void test_decode_batch(Family family) {
+void test_weight_matrix(duckinfer::model::WeightFormat format) {
+    using namespace duckinfer::model;
+    // A partial second group, an odd row stride and a zero row.
+    constexpr std::size_t        width = 35;
+    std::array<float, 3 * width> weights{};
+    std::array<float, 2 * width> input{};
+    for (std::size_t i = 0; i < 2 * width; ++i) {
+        weights[i] = (static_cast<int>(i % 15) - 7) * 0.125F;
+        input[i]   = (static_cast<int>(i % 9) - 4) * 0.25F;
+    }
+    weights[34] = 4;
+    const TensorView        tensor{ "test",
+                                    { 3, width },
+                             TensorDType::FP32,
+                             std::as_bytes(std::span(weights)) };
+    const cpu::WeightMatrix matrix(tensor, format);
+    const bool              four = format == WeightFormat::Int4;
+    expect(matrix.storage_bytes() == 3 * (four ? 26 : 39), "Wrong packed bytes with scales");
+    const std::array bias{ 1.F, 2.F, 3.F };
+    const auto       actual = matrix.multiply(input, bias);
+    for (std::size_t row = 0; row < 3; ++row) {
+        std::array<float, width> decoded{};
+        matrix.read_row(row, decoded);
+        for (std::size_t col = 0; col < width; ++col) {
+            const auto start = four ? col / 32 * 32 : 0;
+            float      peak  = 0;
+            for (auto j = start; j < std::min(width, start + (four ? 32 : width)); ++j) {
+                peak = std::max(peak, std::abs(weights[row * width + j]));
+            }
+            const auto  scale = peak / (four ? 7 : 127);
+            const float expected =
+                peak ? std::round(weights[row * width + col] / scale) * scale : 0;
+            expect(std::abs(decoded[col] - expected) < 1e-6F, "Incorrect signed packed weight");
+        }
+        for (std::size_t t = 0; t < 2; ++t) {
+            const float expected =
+                cpu::dot_product(decoded, std::span(input).subspan(t * width, width)) + bias[row];
+            expect(std::abs(actual[t * 3 + row] - expected) < 1e-5F, "Packed projection mismatch");
+        }
+    }
+}
+
+void test_decode_batch(
+    Family                         family,
+    duckinfer::model::WeightFormat format = duckinfer::model::WeightFormat::Fp32
+) {
     using duckinfer::model::DecodeBatchRow;
 
     const duckinfer::test::TemporaryDirectory directory;
     write_checkpoint(directory.path(), family, { .position_dependent_attention = true });
-    const auto         model = load_decoder(directory.path(), family);
+    const auto         model = load_decoder(directory.path(), family, format);
     const TestRequests requests(*model);
     expect(model->supports_decode_batch(), "The CPU decoder did not advertise batched decode");
 
@@ -1386,7 +1436,16 @@ void test_decoder_construction(Family family) {
     const duckinfer::test::TemporaryDirectory directory;
     write_checkpoint(directory.path(), family);
 
-    auto       checkpoint = std::make_unique<model::Checkpoint>(directory.path());
+    auto checkpoint = std::make_unique<model::Checkpoint>(directory.path());
+    if (family == Family::Llama) {
+        bool rejected = false;
+        try {
+            duckinfer::ModelRunner unsupported(*checkpoint, {}, model::WeightFormat::Int8);
+        } catch (const std::invalid_argument & error) {
+            rejected = std::string_view(error.what()).find("Qwen2") != std::string_view::npos;
+        }
+        expect(rejected, "Llama accepted Qwen2-only quantization");
+    }
     const auto cpu_runner = duckinfer::ModelRunner::for_generation(
         std::make_unique<EmbeddingBackend>(),
         *checkpoint,
@@ -1526,6 +1585,11 @@ int main(int argc, char ** argv) {
         test_long_context_attention(Family::Qwen2);
         test_long_context_attention(Family::Llama);
         test_decode_batch(Family::Qwen2);
+        for (auto format :
+             { duckinfer::model::WeightFormat::Int8, duckinfer::model::WeightFormat::Int4 }) {
+            test_weight_matrix(format);
+            test_decode_batch(Family::Qwen2, format);
+        }
         test_decode_batch(Family::Llama);
         test_paged_decode_and_retirement(Family::Qwen2);
         test_paged_decode_and_retirement(Family::Llama);

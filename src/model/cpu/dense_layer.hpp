@@ -2,6 +2,7 @@
 #define DUCKINFER_MODEL_CPU_DENSE_LAYER_HPP
 
 #include "model/cpu/normalization.hpp"
+#include "model/cpu/weight_matrix.hpp"
 #include "model/dense_decoder_config.hpp"
 
 #include <cstddef>
@@ -25,7 +26,8 @@ class DenseLayer {
     DenseLayer(
         std::size_t               layer_index,
         const DenseLayerConfig &  config,
-        const DenseLayerTensors & tensors
+        const DenseLayerTensors & tensors,
+        WeightFormat              format = WeightFormat::Fp32
     );
 
     // Sequences cover every input row in order. Projections use all rows together.
@@ -39,19 +41,23 @@ class DenseLayer {
     struct Weights {
         Normalization      input_norm;
         Normalization      post_attention_norm;
-        std::vector<float> query;
+        WeightMatrix       query;
         std::vector<float> query_bias;
-        std::vector<float> key;
+        WeightMatrix       key;
         std::vector<float> key_bias;
-        std::vector<float> value;
+        WeightMatrix       value;
         std::vector<float> value_bias;
-        std::vector<float> attention_output;
-        std::vector<float> mlp_gate;
-        std::vector<float> mlp_up;
-        std::vector<float> mlp_down;
+        WeightMatrix       attention_output;
+        WeightMatrix       mlp_gate;
+        WeightMatrix       mlp_up;
+        WeightMatrix       mlp_down;
     };
 
-    static Weights load_weights(NormConfig normalization, const DenseLayerTensors & views);
+    static Weights load_weights(
+        NormConfig                normalization,
+        const DenseLayerTensors & views,
+        WeightFormat              format = WeightFormat::Fp32
+    );
 
     std::vector<float> attention(
         std::span<const float>              normalized,

@@ -603,6 +603,9 @@ def main():
             return
 
         write_chat_model(args.fixture_writer, model)
+        for mode in ("int8", "int4"):
+            logs = check_server(args.binary, model, memory_options=("--quantization", mode))
+            assert any(f"Weight quantization: {mode}" in line for line in logs), logs
         check_memory_colors(args.binary, model)
         disabled_logs = check_server(
             args.binary, model, env={**os.environ, PREFIX_CACHE_MIB: "0"}, device="cpu", verbose=True,

@@ -44,7 +44,7 @@ constexpr std::size_t      FRACTION_DIGITS         = 6;
 constexpr std::string_view DECODE_OPTION           = "--decode";
 constexpr std::string_view DEVICE_LABEL            = "auto | cpu | cuda[:index] | metal[:index]";
 constexpr std::string_view DEVICE_DESCRIPTION =
-    "Defaults to auto, which selects CUDA when supported and CPU otherwise.";
+    "Auto chooses CPU for int8/int4. For fp32 it prefers supported CUDA, then CPU.";
 
 constexpr bool is_verbose_option(std::string_view option) {
     return option == VERBOSE_OPTION || option == VERBOSE_SHORT;
@@ -98,7 +98,7 @@ void print_generate_tokens_syntax(std::ostream & out, const Palette & palette) {
         << palette.apply(Style::Accent, MODEL_OPTION)
         << " <directory | owner/model> <max-new-tokens> <token-id> [token-id ...] ["
         << palette.apply(Style::Accent, DEVICE_OPTION) << " <" << DEVICE_LABEL
-        << ">] [CPU memory options] [sampling options]";
+        << ">] [--quantization <fp32 | int8 | int4>] [CPU memory options] [sampling options]";
 }
 
 void read_model(ServeArguments & arguments, std::string_view value) {
@@ -138,6 +138,12 @@ constexpr std::array SERVE_OPTIONS{
                  "port",
                  "Set the WebSocket port. Use 0 to let the OS choose.",
                  read_port },
+    ServeOption{ QUANTIZATION_OPTION,
+                 "fp32 | int8 | int4",
+                 "Default fp32. Pack floating Qwen2 weights on CPU at load time.",
+                 [](ServeArguments & args, std::string_view value) {
+                     args.format = parse_quantization(value);
+                 } },
     ServeOption{ DEVICE_OPTION, DEVICE_LABEL, DEVICE_DESCRIPTION, read_device },
 };
 
@@ -147,6 +153,7 @@ std::optional<EngineArguments> parse_automatic_engine_arguments(
     EngineArguments result{ .endpoint     = std::nullopt,
                             .print_submit = false,
                             .model        = std::nullopt };
+    bool            format_seen = false;
     bool            device_seen = false;
     while (!arguments.empty()) {
         if (consume_memory_option(arguments, result.memory)) {
@@ -169,6 +176,9 @@ std::optional<EngineArguments> parse_automatic_engine_arguments(
 
         if (option == MODEL_OPTION && !result.model) {
             result.model = arguments[1];
+        } else if (option == QUANTIZATION_OPTION && !format_seen) {
+            result.format = parse_quantization(arguments[1]);
+            format_seen   = true;
         } else if (option == DEVICE_OPTION && !device_seen) {
             result.device = parse_device(arguments[1]);
             device_seen   = true;
@@ -300,6 +310,26 @@ void print_generate_tokens_usage(std::ostream & out, const Palette & palette) {
     out << palette.apply(Style::Heading, "Usage:") << ' ';
     print_generate_tokens_syntax(out, palette);
     out << '\n';
+}
+
+model::WeightFormat parse_quantization(std::string_view value) {
+    for (auto format :
+         { model::WeightFormat::Fp32, model::WeightFormat::Int8, model::WeightFormat::Int4 }) {
+        if (value == model::weight_format_name(format)) {
+            return format;
+        }
+    }
+    throw std::invalid_argument("--quantization expects fp32, int8 or int4");
+}
+
+model::DeviceSpec weight_device(model::DeviceSpec device, model::WeightFormat format) {
+    if (format != model::WeightFormat::Fp32) {
+        if (device.kind != model::DeviceKind::Cpu && device.kind != model::DeviceKind::Auto) {
+            throw std::invalid_argument("--quantization int8/int4 requires --device cpu or auto");
+        }
+        device.kind = model::DeviceKind::Cpu;
+    }
+    return device;
 }
 
 model::DeviceSpec parse_device(std::string_view value) {
@@ -434,6 +464,10 @@ std::optional<ServeArguments> parse_serve_arguments(std::span<const char * const
     if (!serve_seen) {
         throw std::invalid_argument("Expected the serve command with these options");
     }
+    if (!result.model && result.format != model::WeightFormat::Fp32) {
+        throw std::invalid_argument("Packed weights require --model");
+    }
+    result.device = weight_device(result.device, result.format);
     return result;
 }
 
