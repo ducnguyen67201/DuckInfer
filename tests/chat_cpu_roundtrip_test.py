@@ -603,7 +603,7 @@ def main():
             return
 
         write_chat_model(args.fixture_writer, model)
-        for mode in ("int8", "int4"):
+        for mode in ("fp16", "bf16", "int8", "w8a16", "w8a8", "int4", "w4a16", "w4a8", "fp8", "fp64"):
             logs = check_server(args.binary, model, memory_options=("--quantization", mode))
             assert any(f"Weight quantization: {mode}" in line for line in logs), logs
         check_memory_colors(args.binary, model)

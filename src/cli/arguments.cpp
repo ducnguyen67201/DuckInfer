@@ -44,7 +44,7 @@ constexpr std::size_t      FRACTION_DIGITS         = 6;
 constexpr std::string_view DECODE_OPTION           = "--decode";
 constexpr std::string_view DEVICE_LABEL            = "auto | cpu | cuda[:index] | metal[:index]";
 constexpr std::string_view DEVICE_DESCRIPTION =
-    "Auto chooses CPU for int8/int4. For fp32 it prefers supported CUDA, then CPU.";
+    "Auto chooses CPU for all modes except fp32. For fp32 it prefers supported CUDA, then CPU.";
 
 constexpr bool is_verbose_option(std::string_view option) {
     return option == VERBOSE_OPTION || option == VERBOSE_SHORT;
@@ -98,7 +98,8 @@ void print_generate_tokens_syntax(std::ostream & out, const Palette & palette) {
         << palette.apply(Style::Accent, MODEL_OPTION)
         << " <directory | owner/model> <max-new-tokens> <token-id> [token-id ...] ["
         << palette.apply(Style::Accent, DEVICE_OPTION) << " <" << DEVICE_LABEL
-        << ">] [--quantization <fp32 | int8 | int4>] [CPU memory options] [sampling options]";
+        << ">] [--quantization <fp32 | fp16 | bf16 | int8 | w8a16 | w8a8 | int4 | w4a16 | w4a8 | "
+           "fp8 | fp64>] [CPU memory options] [sampling options]";
 }
 
 void read_model(ServeArguments & arguments, std::string_view value) {
@@ -139,8 +140,8 @@ constexpr std::array SERVE_OPTIONS{
                  "Set the WebSocket port. Use 0 to let the OS choose.",
                  read_port },
     ServeOption{ QUANTIZATION_OPTION,
-                 "fp32 | int8 | int4",
-                 "Default fp32. Pack floating Qwen2 weights on CPU at load time.",
+                 "fp32 | fp16 | bf16 | int8 | w8a16 | w8a8 | int4 | w4a16 | w4a8 | fp8 | fp64",
+                 "Projection weights and inputs. Default fp32. Other modes require Qwen2 CPU.",
                  [](ServeArguments & args, std::string_view value) {
                      args.format = parse_quantization(value);
                  } },
@@ -281,7 +282,8 @@ void print_usage(std::ostream & out, const Palette & palette) {
         << palette.apply(Style::Accent, VERBOSE_OPTION)
         << "  Include prefix cache hits and misses when KV cache logging is enabled.\n"
         << "\nThe default WebSocket port is " << DEFAULT_WEBSOCKET_PORT << ".\n"
-        << "Place serve options before or after " << SERVE_COMMAND << ", in either order.\n"
+        << "You can also use --serve. Place serve options before or after " << SERVE_COMMAND
+        << ", in either order.\n"
         << '\n'
         << palette.apply(Style::Heading, "CPU memory options for serve and generate-tokens") << '\n'
         << "  " << palette.apply(Style::Accent, UTILIZATION_OPTION)
@@ -313,19 +315,30 @@ void print_generate_tokens_usage(std::ostream & out, const Palette & palette) {
 }
 
 model::WeightFormat parse_quantization(std::string_view value) {
-    for (auto format :
-         { model::WeightFormat::Fp32, model::WeightFormat::Int8, model::WeightFormat::Int4 }) {
-        if (value == model::weight_format_name(format)) {
-            return format;
+    for (auto mode : model::PROJECTION_MODES) {
+        if (value == mode.name) {
+            return mode.format;
         }
     }
-    throw std::invalid_argument("--quantization expects fp32, int8 or int4");
+    if (value == "w32a32") {
+        return model::WeightFormat::Fp32;
+    }
+    if (value == "w16a16") {
+        return model::WeightFormat::Fp16;
+    }
+    if (value == "w8a32") {
+        return model::WeightFormat::Int8;
+    }
+    if (value == "w4a32") {
+        return model::WeightFormat::Int4;
+    }
+    throw std::invalid_argument("Unsupported --quantization mode. See --help for Qwen2 CPU modes.");
 }
 
 model::DeviceSpec weight_device(model::DeviceSpec device, model::WeightFormat format) {
     if (format != model::WeightFormat::Fp32) {
         if (device.kind != model::DeviceKind::Cpu && device.kind != model::DeviceKind::Auto) {
-            throw std::invalid_argument("--quantization int8/int4 requires --device cpu or auto");
+            throw std::invalid_argument("This --quantization mode requires --device cpu or auto");
         }
         device.kind = model::DeviceKind::Cpu;
     }
@@ -407,7 +420,7 @@ std::optional<ServeArguments> parse_serve_arguments(std::span<const char * const
             continue;
         }
         const std::string_view token = arguments.front();
-        if (token == SERVE_COMMAND) {
+        if (token == SERVE_COMMAND || token == "--serve") {
             if (serve_seen) {
                 throw std::invalid_argument("Specify the serve command only once");
             }
@@ -465,7 +478,7 @@ std::optional<ServeArguments> parse_serve_arguments(std::span<const char * const
         throw std::invalid_argument("Expected the serve command with these options");
     }
     if (!result.model && result.format != model::WeightFormat::Fp32) {
-        throw std::invalid_argument("Packed weights require --model");
+        throw std::invalid_argument("This projection mode requires --model");
     }
     result.device = weight_device(result.device, result.format);
     return result;

@@ -5,6 +5,7 @@
 #include "engine/model_runner.hpp"
 #include "engine/step.hpp"
 #include "model/checkpoint.hpp"
+#include "model/cpu/cpu_ops.hpp"
 #include "model/cpu/dense_decoder.hpp"
 #include "model/cpu/weight_matrix.hpp"
 #include "model/decoder_model.hpp"
@@ -1584,11 +1585,12 @@ int main(int argc, char ** argv) {
         test_prefill_and_decode(Family::Llama);
         test_long_context_attention(Family::Qwen2);
         test_long_context_attention(Family::Llama);
-        test_decode_batch(Family::Qwen2);
         for (auto format :
              { duckinfer::model::WeightFormat::Int8, duckinfer::model::WeightFormat::Int4 }) {
             test_weight_matrix(format);
-            test_decode_batch(Family::Qwen2, format);
+        }
+        for (auto mode : duckinfer::model::PROJECTION_MODES) {
+            test_decode_batch(Family::Qwen2, mode.format);
         }
         test_decode_batch(Family::Llama);
         test_paged_decode_and_retirement(Family::Qwen2);

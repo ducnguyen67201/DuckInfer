@@ -176,10 +176,10 @@ model::DeviceSpec resolve_decoder_device(
 ) {
     if (format != model::WeightFormat::Fp32) {
         if (!std::holds_alternative<model::qwen2::Qwen2Config>(config)) {
-            throw std::invalid_argument("Packed weights require Qwen2");
+            throw std::invalid_argument("This projection mode requires Qwen2");
         }
         if (requested.kind != model::DeviceKind::Auto && requested.kind != model::DeviceKind::Cpu) {
-            throw std::invalid_argument("Packed weights require CPU");
+            throw std::invalid_argument("This projection mode requires CPU");
         }
         requested.kind = model::DeviceKind::Cpu;
     }

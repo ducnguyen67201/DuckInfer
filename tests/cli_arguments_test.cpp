@@ -49,6 +49,22 @@ void verify_serve_arguments() {
         "Unexpected serve defaults"
     );
 
+    const auto alias = parse_serve_arguments(std::array{ "--serve" });
+    expect(
+        alias && !alias->model && alias->port == 8080 &&
+            alias->format == duckinfer::model::WeightFormat::Fp32,
+        "Unexpected --serve defaults"
+    );
+    for (const auto command : { "serve", "--serve" }) {
+        const auto model = parse_serve_arguments(std::array{ command, "--model", MODEL_SOURCE });
+        expect(
+            model && model->model == MODEL_SOURCE &&
+                model->format == duckinfer::model::WeightFormat::Fp32 &&
+                model->device.kind == duckinfer::model::DeviceKind::Auto,
+            "Serving a model should default to FP32 and automatic device selection"
+        );
+    }
+    expect_serve_error({ "serve", "--serve" }, "serve");
     const auto ephemeral = parse_serve_arguments(std::array{ "serve", "--port", "0" });
     expect(ephemeral && ephemeral->port == 0, "Serve rejected the ephemeral port");
 

@@ -14,8 +14,8 @@ int main(int argc, char ** argv) {
     if (argc != 3) {
         return 2;
     }
-    for (auto format :
-         { model::WeightFormat::Fp32, model::WeightFormat::Int8, model::WeightFormat::Int4 }) {
+    for (auto mode : model::PROJECTION_MODES) {
+        const auto format = mode.format;
         if (model::weight_format_name(format) != argv[2]) {
             continue;
         }

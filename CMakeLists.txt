@@ -53,6 +53,10 @@ add_library(duckinfer_cpu_decoder STATIC
     src/model/cpu/available_memory.cpp
     src/model/cpu/cpu_ops.cpp
     src/model/cpu/weight_matrix.cpp
+    src/model/cpu/mixed_projection.cpp
+    src/model/cpu/projection_float.cpp
+    src/model/cpu/packed_dot.cpp
+    src/model/cpu/weight_quantization.cpp
     src/model/cpu/memory_budget.cpp
     src/model/cpu/dense_layer.cpp
     src/model/cpu/dense_decoder.cpp
@@ -262,6 +266,11 @@ if(BUILD_TESTING)
     target_link_libraries(duckinfer_model_registry_test PRIVATE duckinfer_checkpoint)
     add_test(NAME model_registry COMMAND duckinfer_model_registry_test)
     set_tests_properties(model_registry PROPERTIES LABELS unit)
+
+    add_executable(duckinfer_weight_quantization_test tests/weight_quantization_test.cpp)
+    target_link_libraries(duckinfer_weight_quantization_test PRIVATE duckinfer_cpu_decoder)
+    add_test(NAME weight_quantization COMMAND duckinfer_weight_quantization_test)
+    set_tests_properties(weight_quantization PROPERTIES LABELS unit)
 
     add_executable(duckinfer_native_cpu_decoder_test
         tests/native_cpu_decoder_test.cpp
