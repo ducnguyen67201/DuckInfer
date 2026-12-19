@@ -165,15 +165,15 @@ void test_input_precision() {
 }
 
 void test_wide_integer_projection() {
-    constexpr std::size_t width = 140000;
-    std::vector<float>    weights(width, 127.F);
+    constexpr std::size_t WIDTH = 140000;
+    std::vector<float>    weights(WIDTH, 127.F);
     const TensorView      tensor{ "wide",
-                                  { 1, width },
+                                  { 1, WIDTH },
                              TensorDType::FP32,
                              std::as_bytes(std::span(weights)) };
     const WeightMatrix    matrix(tensor, WeightFormat::W8A8);
     const auto            result   = matrix.multiply(weights);
-    const auto            expected = static_cast<float>(width * 127 * 127);
+    const auto            expected = static_cast<float>(WIDTH * 127 * 127);
     expect(std::abs(result[0] - expected) <= 256.F, "Overflow in wide INT8 projection");
 }
 

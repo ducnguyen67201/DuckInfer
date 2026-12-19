@@ -79,10 +79,9 @@ float dot_int4_fp32(std::span<const float> input, const std::uint8_t * row, cons
     float       sum   = 0;
     std::size_t group = 0;
     while (input.size() >= INT4_GROUP_SIZE) {
-        constexpr auto count = INT4_GROUP_SIZE;
-        sum += dot_int4_group(input.first(count), row) * scales[group];
-        input = input.subspan(count);
-        row += int4_bytes(count);
+        sum += dot_int4_group(input.first(INT4_GROUP_SIZE), row) * scales[group];
+        input = input.subspan(INT4_GROUP_SIZE);
+        row += int4_bytes(INT4_GROUP_SIZE);
         ++group;
     }
     if (!input.empty()) {

@@ -360,16 +360,16 @@ void expect_rejected_batch(
 void test_weight_matrix(duckinfer::model::WeightFormat format) {
     using namespace duckinfer::model;
     // A partial second group, an odd row stride and a zero row.
-    constexpr std::size_t        width = 35;
-    std::array<float, 3 * width> weights{};
-    std::array<float, 2 * width> input{};
-    for (std::size_t i = 0; i < 2 * width; ++i) {
+    constexpr std::size_t        WIDTH = 35;
+    std::array<float, 3 * WIDTH> weights{};
+    std::array<float, 2 * WIDTH> input{};
+    for (std::size_t i = 0; i < 2 * WIDTH; ++i) {
         weights[i] = (static_cast<int>(i % 15) - 7) * 0.125F;
         input[i]   = (static_cast<int>(i % 9) - 4) * 0.25F;
     }
     weights[34] = 4;
     const TensorView        tensor{ "test",
-                                    { 3, width },
+                                    { 3, WIDTH },
                              TensorDType::FP32,
                              std::as_bytes(std::span(weights)) };
     const cpu::WeightMatrix matrix(tensor, format);
@@ -378,22 +378,22 @@ void test_weight_matrix(duckinfer::model::WeightFormat format) {
     const std::array bias{ 1.F, 2.F, 3.F };
     const auto       actual = matrix.multiply(input, bias);
     for (std::size_t row = 0; row < 3; ++row) {
-        std::array<float, width> decoded{};
+        std::array<float, WIDTH> decoded{};
         matrix.read_row(row, decoded);
-        for (std::size_t col = 0; col < width; ++col) {
+        for (std::size_t col = 0; col < WIDTH; ++col) {
             const auto start = four ? col / 32 * 32 : 0;
             float      peak  = 0;
-            for (auto j = start; j < std::min(width, start + (four ? 32 : width)); ++j) {
-                peak = std::max(peak, std::abs(weights[row * width + j]));
+            for (auto j = start; j < std::min(WIDTH, start + (four ? 32 : WIDTH)); ++j) {
+                peak = std::max(peak, std::abs(weights[row * WIDTH + j]));
             }
             const auto  scale = peak / (four ? 7 : 127);
             const float expected =
-                peak ? std::round(weights[row * width + col] / scale) * scale : 0;
+                peak ? std::round(weights[row * WIDTH + col] / scale) * scale : 0;
             expect(std::abs(decoded[col] - expected) < 1e-6F, "Incorrect signed packed weight");
         }
         for (std::size_t t = 0; t < 2; ++t) {
             const float expected =
-                cpu::dot_product(decoded, std::span(input).subspan(t * width, width)) + bias[row];
+                cpu::dot_product(decoded, std::span(input).subspan(t * WIDTH, WIDTH)) + bias[row];
             expect(std::abs(actual[t * 3 + row] - expected) < 1e-5F, "Packed projection mismatch");
         }
     }
