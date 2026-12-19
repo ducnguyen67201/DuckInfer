@@ -250,6 +250,8 @@ void print_usage(std::ostream & out, const Palette & palette) {
     out << palette.apply(Style::Heading, "Usage:") << '\n'
         << "  duckinfer " << palette.apply(Style::Accent, "inspect-checkpoint")
         << " <directory | owner/model>\n"
+        << "  duckinfer " << palette.apply(Style::Accent, "inspect-checkpoint")
+        << " --metadata-only <local-directory>\n"
         << "  ";
     print_generate_tokens_syntax(out, palette);
     out << "\n  duckinfer " << palette.apply(Style::Accent, "tokenize")

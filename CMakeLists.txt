@@ -29,6 +29,7 @@ target_compile_features(duckinfer_storage PUBLIC cxx_std_20)
 
 add_library(duckinfer_checkpoint STATIC
     model-catalog/model_registry.cpp
+    model-catalog/pipeline_registry.cpp
     src/model/checkpoint.cpp
     src/model/checkpoint_cache.cpp
     src/model/dense_decoder_config.cpp
@@ -425,6 +426,7 @@ if(BUILD_TESTING)
             add_test(NAME cli_usage
                 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_usage_test.py"
                     "$<TARGET_FILE:duckinfer>" "$<TARGET_FILE:duckinfer_native_cpu_decoder_test>"
+                    "$<TARGET_FILE:duckinfer_inspect_checkpoint_test>"
             )
             set_tests_properties(cli_usage PROPERTIES LABELS integration TIMEOUT 30)
 
