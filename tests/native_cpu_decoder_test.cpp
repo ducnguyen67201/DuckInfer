@@ -1571,6 +1571,10 @@ int main(int argc, char ** argv) {
             );
 #endif
         }
+        if (arguments.size() == 3 && std::string_view(arguments[1]) == "--write-llama-fixture") {
+            write_checkpoint(std::filesystem::path(arguments[2]), Family::Llama);
+            return EXIT_SUCCESS;
+        }
         if (arguments.size() == 3 && std::string_view(arguments[1]) == "--write-chat-fixture") {
             write_checkpoint(std::filesystem::path(arguments[2]), Family::Qwen2);
             return EXIT_SUCCESS;

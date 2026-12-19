@@ -121,6 +121,11 @@ def check_machine_output(binary, fixture, env):
         inspected = read_machine_output([binary, "inspect-checkpoint", model], env)
         assert json.loads(inspected)["config"]["model_type"] == "qwen2", inspected
 
+        # Metadata mode must bypass the valid decoder in this folder.
+        metadata = [binary, "inspect-checkpoint", "--metadata-only"]
+        assert b"model_index.json" in read_output(run_command([*metadata, model], env), "stderr", 1)
+        assert b"--metadata-only" in read_output(run_command(metadata, env), "stderr", 1)
+
         (model / "tokenizer.json").write_text(json.dumps({
             "pre_tokenizer": {"type": "WhitespaceSplit"},
             "model": {"type": "WordLevel", "vocab": {"Hello": 0, "[UNK]": 1}, "unk_token": "[UNK]"},
@@ -130,6 +135,49 @@ def check_machine_output(binary, fixture, env):
         assert tokenized == b'{"decoded_text":"Hello","token_ids":[0]}\n', tokenized
         decoded = read_machine_output([*tokenize, "--decode"], env)
         assert decoded == b"Hello\n", decoded
+
+    with tempfile.TemporaryDirectory(prefix="duckinfer-cli-llama-") as directory:
+        model = Path(directory)
+        subprocess.run([fixture, "--write-llama-fixture", model], check=True, timeout=5)
+        inspected = read_machine_output([binary, "inspect-checkpoint", model], env)
+        assert json.loads(inspected)["config"]["model_type"] == "llama", inspected
+
+
+def check_pipeline_metadata(binary, fixture, env):
+    command = [Path(binary).resolve(), "inspect-checkpoint", "--metadata-only"]
+    with tempfile.TemporaryDirectory(prefix="duckinfer-cli-h3-") as directory:
+        model = Path(directory)
+        subprocess.run([fixture, "--write-h3-fixture", model], check=True, timeout=5)
+        index = json.loads((model / "model_index.json").read_text(encoding="utf-8"))
+        report = json.loads(read_machine_output([*command, model], env))
+        assert report["pipeline"] == "MiniMaxH3ModularPipeline", report
+        assert report["weights_verified"] is False, report
+        assert report["inference_supported"] is False, report
+
+        configs = {
+            "text_encoder": "config.json",
+            "tokenizer": "tokenizer_config.json",
+            "processor": "preprocessor_config.json",
+            "vae": "config.json",
+            "audio_vae": "config.json",
+            "transformer": "config.json",
+            "transformer_ref": "config.json",
+            "scheduler": "scheduler_config.json",
+            "audio_scheduler": "scheduler_config.json",
+        }
+        assert report["components"].keys() == configs.keys(), report
+        for name, filename in configs.items():
+            library, class_name, options = index[name]
+            expected = {
+                "library": library,
+                "class": class_name,
+                "config": f"{options['subfolder']}/{filename}",
+            }
+            assert report["components"][name] == expected, (name, report)
+
+        # An empty argument must fail even if the current directory is a valid snapshot.
+        empty = subprocess.run([*command, ""], cwd=model, env=env, capture_output=True, timeout=5)
+        assert read_output(empty, "stderr", 1), empty
 
 
 def write_cached_model(cache):
@@ -181,7 +229,7 @@ def check_models(binary, env):
 
 
 def main():
-    binary, fixture = sys.argv[1:]
+    binary, fixture, pipeline_fixture = sys.argv[1:]
     env = dict(os.environ, TERM="xterm-256color")
     env.pop("NO_COLOR", None)
 
@@ -211,6 +259,7 @@ def main():
 
     check_models(binary, env)
     check_machine_output(binary, fixture, env)
+    check_pipeline_metadata(binary, pipeline_fixture, env)
 
 
 if __name__ == "__main__":

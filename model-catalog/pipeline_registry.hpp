@@ -1,0 +1,28 @@
+#ifndef DUCKINFER_MODEL_PIPELINE_REGISTRY_HPP
+#define DUCKINFER_MODEL_PIPELINE_REGISTRY_HPP
+
+#include <nlohmann/json.hpp>
+#include <span>
+#include <string_view>
+
+namespace duckinfer::model {
+
+// Metadata contracts only. A registered pipeline has no decoder or weight handler.
+struct PipelineComponent {
+    std::string_view name;
+    std::string_view library;
+    std::string_view class_name;
+    std::string_view config_file;
+    nlohmann::json   required_fields;
+};
+
+struct PipelineSpec {
+    std::string_view                   blocks_class_name;
+    std::span<const PipelineComponent> components;
+};
+
+// Resolve the expected blocks class and component mappings for model_index.json.
+PipelineSpec resolve_pipeline(std::string_view class_name);
+
+}  // namespace duckinfer::model
+#endif

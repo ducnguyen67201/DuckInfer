@@ -157,6 +157,16 @@ Terminals show total **Engine RAM** in cyan, **Working KV** in green and **Prefi
 
 The first run fetches the config and single SafeTensors weights file from Hugging Face. Download progress and the final cache path go to stderr. The inspection JSON goes to stdout. Later runs reuse the cached revision offline. You can also pass a local checkpoint directory. [Cache location and supported checkpoints](/docs/architecture/cpp-module-design.md#model-checkpoints)
 
+#### Inspect MiniMax H3 metadata offline
+
+```sh
+./build/duckinfer inspect-checkpoint --metadata-only ./MiniMax-H3
+```
+
+Pass a local directory matching the [pinned root index](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/12253298adb81e36757eabebb81d2ba1c0cc70cc/model_index.json). The [pipeline catalog](/model-catalog/pipeline_registry.cpp) expects `MiniMaxH3ModularPipeline` with `_blocks_class_name` set to `MiniMaxH3Blocks`. The inspector checks all nine component declarations and their local config identities, including both `transformer` and `transformer_ref`. The index and each component config must be regular JSON files no larger than 1 MiB each. Symlinks below the root, alternate variants and standalone FL2VA or Ref2VA layouts are unsupported.
+
+The JSON report lists each library, class and relative config path. This mode skips Hub resolution and weight loading. It reports `weights_verified: false` and `inference_supported: false`. H3 generation is unavailable. Qwen2 and Llama still use the [decoder registry](/model-catalog/model_registry.cpp).
+
 ### Generate tokens on CPU
 
 ```sh
