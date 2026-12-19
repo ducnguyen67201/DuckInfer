@@ -29,6 +29,20 @@ def main():
         assert generate(binary, ["--model", model, "2", "0"]) == [0, 0]
         assert generate(binary, [model, "2", "0"]) == [0, 0]
         cpu = [model, "2", "0", "--device", "cpu"]
+        modes = ("fp16", "bf16", "int8", "w8a16", "w8a8", "int4", "w4a16", "w4a8", "fp8", "fp64")
+        for mode in (*modes, "fp32", "w32a32", "w16a16", "w8a32", "w4a32"):
+            assert generate(binary, [*cpu, "--quantization", mode]) == [0, 0]
+        for args in ([], ["awq"], ["w4a64"], ["int8", "--quantization", "int4"]):
+            check_invalid(binary, [*cpu, "--quantization", *args], "--quantization")
+        for mode in modes:
+            for device in ("cuda", "metal"):
+                check_invalid(binary, [model, "2", "0", "--quantization", mode, "--device", device],
+                              "requires --device")
+        config = model / "config.json"
+        original = config.read_text()
+        config.write_text(json.dumps({**json.loads(original), "quantization_config": {"quant_method": "awq"}}))
+        check_invalid(binary, cpu, "Prequantized")
+        config.write_text(original)
         for options, fraction in (([], "0.8"), (["--memory-utilization", "0.60", "--cpu-kv-cache-mib", "1"], "0.6")):
             result = subprocess.run([binary, "generate-tokens", *cpu, *options], capture_output=True,
                                     text=True, check=True)

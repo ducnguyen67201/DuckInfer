@@ -29,17 +29,24 @@ std::size_t kv_row_width(const DenseLayerConfig & config) {
 }  // namespace
 
 struct DenseDecoder::Weights {
-    Weights(const DenseDecoderConfig & config, const DenseModelTensors & tensors) :
+    Weights(
+        const DenseDecoderConfig & config,
+        const DenseModelTensors &  tensors,
+        WeightFormat               format
+    ) :
         config_(config),
-        token_embedding_(read_floats(tensors.token_embedding)),
+        token_embedding_(
+            tensors.token_embedding,
+            config.tie_word_embeddings ? format : WeightFormat::Fp32
+        ),
         output_norm_(build_norm(config.layer.normalization, tensors.output_norm)) {
         if (!config.tie_word_embeddings) {
-            output_head_ = read_floats(tensors.output_head);
+            output_head_.emplace(tensors.output_head, format);
         }
 
         layers_.reserve(tensors.layers.size());
         for (const auto & layer : tensors.layers) {
-            layers_.emplace_back(layers_.size(), config.layer, layer);
+            layers_.emplace_back(layers_.size(), config.layer, layer, format);
         }
     }
 
@@ -47,11 +54,9 @@ struct DenseDecoder::Weights {
         const auto         hidden_size = config_.layer.hidden_size;
         std::vector<float> hidden(matrix_size(token_ids.size(), hidden_size));
         for (std::size_t token = 0; token < token_ids.size(); ++token) {
-            const auto embedding_row =
-                std::span(token_embedding_).subspan(token_ids[token] * hidden_size, hidden_size);
-            std::ranges::copy(
-                embedding_row,
-                std::span(hidden).subspan(token * hidden_size, hidden_size).begin()
+            token_embedding_.read_row(
+                token_ids[token],
+                std::span(hidden).subspan(token * hidden_size, hidden_size)
             );
         }
         return hidden;
@@ -59,12 +64,8 @@ struct DenseDecoder::Weights {
 
     std::vector<float> logits(std::span<const float> hidden) const {
         const auto   normalized = output_norm_.apply(hidden);
-        const auto & projection = config_.tie_word_embeddings ? token_embedding_ : output_head_;
-        return project(
-            normalized,
-            config_.layer.hidden_size,
-            { .weights = projection, .bias = {} }
-        );
+        const auto & projection = config_.tie_word_embeddings ? token_embedding_ : *output_head_;
+        return projection.multiply(normalized);
     }
 
     const DenseDecoderConfig & config() const { return config_; }
@@ -72,11 +73,11 @@ struct DenseDecoder::Weights {
     std::span<const DenseLayer> layers() const { return layers_; }
 
   private:
-    DenseDecoderConfig      config_;
-    std::vector<float>      token_embedding_;
-    Normalization           output_norm_;
-    std::vector<float>      output_head_;
-    std::vector<DenseLayer> layers_;
+    DenseDecoderConfig          config_;
+    WeightMatrix                token_embedding_;
+    Normalization               output_norm_;
+    std::optional<WeightMatrix> output_head_;
+    std::vector<DenseLayer>     layers_;
 };
 
 class DenseDecoder::Request final : public DecoderRequest {
@@ -140,8 +141,12 @@ std::size_t DenseDecoder::context_page_capacity(std::size_t context_tokens) {
     return matrix_size(protocol::MAX_ACTIVE_GENERATIONS, pages_per_request);
 }
 
-DenseDecoder::DenseDecoder(const DenseDecoderConfig & config, const DenseModelTensors & tensors) :
-    weights_(std::make_shared<Weights>(config, tensors)) {}
+DenseDecoder::DenseDecoder(
+    const DenseDecoderConfig & config,
+    const DenseModelTensors &  tensors,
+    WeightFormat               format
+) :
+    weights_(std::make_shared<Weights>(config, tensors, format)) {}
 
 const DenseDecoderConfig & DenseDecoder::config() const {
     return weights_->config();

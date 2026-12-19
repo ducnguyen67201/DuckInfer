@@ -16,10 +16,14 @@ namespace duckinfer::model::qwen2 {
 void               require_cpu_support(const Qwen2Config & config);
 DenseDecoderConfig require_dense_config(const Qwen2Config & config, std::string_view device);
 
-// Build the CPU decoder with its own FP32 weights from the Qwen2 checkpoint.
+// Build the CPU decoder with its own weights from the Qwen2 checkpoint.
 class Qwen2Model final : public cpu::DenseDecoderModel {
   public:
-    Qwen2Model(const Qwen2Config & config, std::span<const TensorView> tensors);
+    Qwen2Model(
+        const Qwen2Config &         config,
+        std::span<const TensorView> tensors,
+        WeightFormat                format = WeightFormat::Fp32
+    );
 };
 
 }  // namespace duckinfer::model::qwen2

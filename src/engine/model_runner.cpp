@@ -53,24 +53,27 @@ void check_cpu_config(const model::llama::LlamaConfig & config) {
 
 std::unique_ptr<model::DecoderModel> build_cpu_decoder(
     const model::qwen2::Qwen2Config &  config,
-    std::span<const model::TensorView> tensors
+    std::span<const model::TensorView> tensors,
+    model::WeightFormat                format
 ) {
-    return std::make_unique<model::qwen2::Qwen2Model>(config, tensors);
+    return std::make_unique<model::qwen2::Qwen2Model>(config, tensors, format);
 }
 
 std::unique_ptr<model::DecoderModel> build_cpu_decoder(
     const model::llama::LlamaConfig &  config,
-    std::span<const model::TensorView> tensors
+    std::span<const model::TensorView> tensors,
+    model::WeightFormat
 ) {
     return std::make_unique<model::llama::LlamaModel>(config, tensors);
 }
 
-std::unique_ptr<model::DecoderModel> make_cpu_decoder(const model::Checkpoint & checkpoint) {
+std::unique_ptr<model::DecoderModel>
+make_cpu_decoder(const model::Checkpoint & checkpoint, model::WeightFormat format) {
     const auto & family_config = checkpoint.family_config();
     const auto   tensors       = checkpoint.tensors();
 
-    const auto build_from_config = [tensors](const auto & config) {
-        return build_cpu_decoder(config, tensors);
+    const auto build_from_config = [tensors, format](const auto & config) {
+        return build_cpu_decoder(config, tensors, format);
     };
 
     // The active config type determines which build_cpu_decoder overload runs.
@@ -114,10 +117,13 @@ bool can_select_cuda(const model::FamilyConfig & config, model::DeviceSpec devic
 }
 #endif
 
-std::unique_ptr<model::DecoderModel>
-make_decoder(const model::Checkpoint & checkpoint, model::DeviceSpec device) {
-    if (device.kind == model::DeviceKind::Auto) {
-        device = resolve_decoder_device(checkpoint.family_config(), device);
+std::unique_ptr<model::DecoderModel> make_decoder(
+    const model::Checkpoint & checkpoint,
+    model::DeviceSpec         device,
+    model::WeightFormat       format
+) {
+    if (device.kind == model::DeviceKind::Auto || format != model::WeightFormat::Fp32) {
+        device = resolve_decoder_device(checkpoint.family_config(), device, format);
     }
 #ifdef DUCKINFER_HAS_CUDA
     if (device.kind == model::DeviceKind::Cuda) {
@@ -126,7 +132,7 @@ make_decoder(const model::Checkpoint & checkpoint, model::DeviceSpec device) {
     }
 #endif
     require_decoder_device(device);
-    return make_cpu_decoder(checkpoint);
+    return make_cpu_decoder(checkpoint, format);
 }
 
 }  // namespace
@@ -163,8 +169,20 @@ void require_cpu_support(const model::FamilyConfig & config) {
     );
 }
 
-model::DeviceSpec
-resolve_decoder_device(const model::FamilyConfig & config, model::DeviceSpec requested) {
+model::DeviceSpec resolve_decoder_device(
+    const model::FamilyConfig & config,
+    model::DeviceSpec           requested,
+    model::WeightFormat         format
+) {
+    if (format != model::WeightFormat::Fp32) {
+        if (!std::holds_alternative<model::qwen2::Qwen2Config>(config)) {
+            throw std::invalid_argument("This projection mode requires Qwen2");
+        }
+        if (requested.kind != model::DeviceKind::Auto && requested.kind != model::DeviceKind::Cpu) {
+            throw std::invalid_argument("This projection mode requires CPU");
+        }
+        requested.kind = model::DeviceKind::Cpu;
+    }
     require_decoder_device(requested);
 #ifdef DUCKINFER_HAS_CUDA
     if (requested.kind == model::DeviceKind::Cuda) {
@@ -199,8 +217,12 @@ ModelRunner::ModelRunner(
     embedding_weights_ = backend_->prepare_tensor(*weights);
 }
 
-ModelRunner::ModelRunner(const model::Checkpoint & checkpoint, model::DeviceSpec device) :
-    decoder_(make_decoder(checkpoint, device)),
+ModelRunner::ModelRunner(
+    const model::Checkpoint & checkpoint,
+    model::DeviceSpec         device,
+    model::WeightFormat       format
+) :
+    decoder_(make_decoder(checkpoint, device, format)),
     model_sampling_defaults_(checkpoint.generation_defaults()) {}
 
 ModelRunner ModelRunner::for_generation(
@@ -208,7 +230,7 @@ ModelRunner ModelRunner::for_generation(
     const model::Checkpoint &         checkpoint,
     model::DeviceSpec                 device
 ) {
-    auto        decoder = make_decoder(checkpoint, device);
+    auto        decoder = make_decoder(checkpoint, device, model::WeightFormat::Fp32);
     ModelRunner runner(std::move(embedding_backend), checkpoint);
     runner.decoder_ = std::move(decoder);
     return runner;

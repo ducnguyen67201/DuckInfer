@@ -90,7 +90,8 @@ class EngineProcess::Impl {
         model::DeviceSpec                  device,
         bool                               log_kv_cache,
         bool                               verbose,
-        const model::cpu::MemoryOptions &  memory
+        const model::cpu::MemoryOptions &  memory,
+        model::WeightFormat                format
     ) {
         check_uv(uv_pipe_init(&loop_, &output_, 0), "Initialize the engine output pipe");
         check_uv(uv_timer_init(&loop_, &startup_timer_), "Initialize the engine startup timer");
@@ -106,7 +107,7 @@ class EngineProcess::Impl {
 
         // Start the engine in a separate process with the requested --device.
         // The engine resolves auto after reading the model's config.
-        spawn(model_source, device, log_kv_cache, verbose, memory);
+        spawn(model_source, device, log_kv_cache, verbose, memory, format);
 
         check_uv(
             uv_read_start(
@@ -162,7 +163,8 @@ class EngineProcess::Impl {
         model::DeviceSpec                  device,
         bool                               log_kv_cache,
         bool                               verbose,
-        const model::cpu::MemoryOptions &  memory
+        const model::cpu::MemoryOptions &  memory,
+        model::WeightFormat                format
     ) {
         auto                executable        = executable_path();
         std::string         mode              = "engine";
@@ -185,6 +187,11 @@ class EngineProcess::Impl {
         }
         if (verbose) {
             arguments.push_back(verbose_flag.data());
+        }
+        std::string flag(cli::QUANTIZATION_OPTION), value(model::weight_format_name(format));
+        if (format != model::WeightFormat::Fp32) {
+            arguments.push_back(flag.data());
+            arguments.push_back(value.data());
         }
         auto memory_args = cli::format_memory_options(memory);
         for (auto & arg : memory_args) {
@@ -319,10 +326,11 @@ EngineProcess::EngineProcess(
     model::DeviceSpec                  device,
     bool                               log_kv_cache,
     bool                               verbose,
-    model::cpu::MemoryOptions          memory
+    model::cpu::MemoryOptions          memory,
+    model::WeightFormat                format
 ) :
     impl_(std::make_unique<Impl>()) {
-    impl_->start(model_source, device, log_kv_cache, verbose, memory);
+    impl_->start(model_source, device, log_kv_cache, verbose, memory, format);
 }
 
 EngineProcess::~EngineProcess() = default;

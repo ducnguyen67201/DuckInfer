@@ -47,7 +47,7 @@ Run `./build/duckinfer --help` to list commands and options. DuckInfer highlight
 ./build/duckinfer serve
 ```
 
-Wait for `Gateway ready`. In Postman, open a WebSocket connection to `ws://127.0.0.1:8080/generate` and send this JSON message. [Postman WebSocket guide](https://learning.postman.com/docs/use/send-requests/protocols/websocket/work-with-websocket-messages)
+The alias `./build/duckinfer --serve` works too. Without `--model`, both commands start the demo server. Wait for `Gateway ready`. In Postman, open a WebSocket connection to `ws://127.0.0.1:8080/generate` and send this JSON message. [Postman WebSocket guide](https://learning.postman.com/docs/use/send-requests/protocols/websocket/work-with-websocket-messages)
 
 ```json
 {"type":"generate","request_id":"request-1","prompt":"Hello"}
@@ -61,9 +61,11 @@ Pass a model ID to load a native decoder for HTTP chat.
 ./build/duckinfer serve --model Qwen/Qwen2.5-0.5B-Instruct
 ```
 
-DuckInfer reuses the checkpoint cache and loads the model in the engine before the gateway accepts requests. On macOS, startup also prepares the embedding tensor in Metal memory and prints `Metal tensor ready` with the engine PID.
+DuckInfer reuses the checkpoint cache and loads the model in the engine before the gateway accepts requests. On macOS with default FP32 weights, startup also prepares the embedding tensor in Metal memory and prints `Metal tensor ready` with the engine PID.
 
-The default `--device auto` selects `cuda:0` when the build includes CUDA, an NVIDIA GPU is visible, and the Qwen2 or Llama checkpoint supports the CUDA decoder. Otherwise it selects CPU. Startup prints the resolved device. Set `--device cpu` or `--device cuda:0` to choose explicitly. Place `--model`, `--device`, and `--port` before or after `serve`. [CUDA compatibility and build instructions](/docs/build.md#build-with-cuda)
+For Qwen2, both `serve` and `generate-tokens` accept `--quantization <mode>`. The default is `fp32`. For example, `--quantization w8a8` stores INT8 weights and dynamically quantizes each projection input to INT8. All non-default modes require CPU and select it with `--device auto`. See [the 11 projection modes and measurements](/docs/weight-quantization.md).
+
+With FP32, the default `--device auto` selects `cuda:0` when the build includes CUDA, an NVIDIA GPU is visible, and the Qwen2 or Llama checkpoint supports the CUDA decoder. Otherwise it selects CPU. Startup prints the resolved device. Set `--device cpu` or `--device cuda:0` to choose explicitly. Place `--model`, `--device`, and `--port` before or after `serve`. [CUDA compatibility and build instructions](/docs/build.md#build-with-cuda)
 
 ### Browser chat
 

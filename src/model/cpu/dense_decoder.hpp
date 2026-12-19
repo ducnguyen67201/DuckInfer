@@ -1,6 +1,7 @@
 #ifndef DUCKINFER_MODEL_CPU_DENSE_DECODER_HPP
 #define DUCKINFER_MODEL_CPU_DENSE_DECODER_HPP
 
+#include "model/cpu/weight_matrix.hpp"
 #include "model/decoder_model.hpp"
 #include "model/dense_decoder_config.hpp"
 
@@ -20,7 +21,11 @@ class DenseDecoder {
     // Round each request's context up to whole KV pages, then count all engine slots.
     static std::size_t context_page_capacity(std::size_t context_tokens);
 
-    DenseDecoder(const DenseDecoderConfig & config, const DenseModelTensors & tensors);
+    DenseDecoder(
+        const DenseDecoderConfig & config,
+        const DenseModelTensors &  tensors,
+        WeightFormat               format = WeightFormat::Fp32
+    );
 
     const DenseDecoderConfig & config() const;
     DecoderLimits              limits() const;

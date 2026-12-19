@@ -85,8 +85,16 @@ Checkpoint::read_config(const std::filesystem::path & path, const CheckpointConf
 
     auto resolved = [&]() -> ResolvedConfig {
         try {
-            const auto   config_json = Json::parse(file);
-            const auto & handler     = resolve_checkpoint_handler(read_model_type(config_json));
+            const auto config_json = Json::parse(file);
+            for (const auto key : { "quantization_config", "quantization", "compression_config" }) {
+                if (config_json.contains(key) && !config_json.at(key).is_null()) {
+                    throw std::invalid_argument(
+                        "Prequantized checkpoints are unsupported. Use floating SafeTensors with "
+                        "--quantization."
+                    );
+                }
+            }
+            const auto & handler = resolve_checkpoint_handler(read_model_type(config_json));
             return { handler, handler.read_config(config_json) };
         } catch (const Json::exception & error) {
             throw std::runtime_error(

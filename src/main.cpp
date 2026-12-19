@@ -34,23 +34,35 @@ namespace {
 using duckinfer::terminal_color::Palette;
 using duckinfer::terminal_color::Style;
 
-std::optional<duckinfer::ModelRunner>
-prepare_model(const std::optional<std::string> & model, duckinfer::model::DeviceSpec device) {
+std::optional<duckinfer::ModelRunner> prepare_model(
+    const std::optional<std::string> & model,
+    duckinfer::model::DeviceSpec       device,
+    duckinfer::model::WeightFormat     format
+) {
+    device = duckinfer::cli::weight_device(device, format);
     duckinfer::require_decoder_device(device);
     if (!model) {
         return std::nullopt;
     }
     auto       selected_device = device;
     const auto check_config    = [&](const duckinfer::model::FamilyConfig & config) {
-        selected_device = duckinfer::resolve_decoder_device(config, device);
+        selected_device = duckinfer::resolve_decoder_device(config, device, format);
     };
     const auto checkpoint = duckinfer::cli::load_generation_checkpoint(*model, check_config);
 #ifdef DUCKINFER_HAS_METAL
-    auto backend = std::make_unique<duckinfer::MetalBackend>();
-    auto runner =
-        duckinfer::ModelRunner::for_generation(std::move(backend), *checkpoint, selected_device);
+    auto runner = [&]() {
+        if (format != duckinfer::model::WeightFormat::Fp32) {
+            return duckinfer::ModelRunner(*checkpoint, selected_device, format);
+        }
+        auto backend = std::make_unique<duckinfer::MetalBackend>();
+        return duckinfer::ModelRunner::for_generation(
+            std::move(backend),
+            *checkpoint,
+            selected_device
+        );
+    }();
 #else
-    duckinfer::ModelRunner runner(*checkpoint, selected_device);
+    duckinfer::ModelRunner runner(*checkpoint, selected_device, format);
 #endif
     const Palette diagnostics(stderr);
     std::cerr << diagnostics.apply(Style::Accent, "Inference device:") << ' '
@@ -59,6 +71,10 @@ prepare_model(const std::optional<std::string> & model, duckinfer::model::Device
         std::cerr << " (auto)";
     }
     std::cerr << '\n';
+    if (format != duckinfer::model::WeightFormat::Fp32) {
+        std::cerr << "Weight quantization: " << duckinfer::model::weight_format_name(format)
+                  << '\n';
+    }
     return runner;
 }
 
@@ -75,7 +91,7 @@ void run_engine(const duckinfer::cli::EngineArguments & command) {
                                           duckinfer::KVCacheLogging::Summary;
     }
     duckinfer::Engine::run_supervised(
-        prepare_model(command.model, command.device),
+        prepare_model(command.model, command.device, command.format),
         cache_logging,
         command.memory
     );
@@ -142,7 +158,8 @@ int main(int argc, char ** argv) {
                 serve_options->device,
                 serve_options->log_kv_cache,
                 serve_options->verbose,
-                serve_options->memory
+                serve_options->memory,
+                serve_options->format
             );
             const duckinfer::Gateway                         gateway(engine.endpoint());
             std::optional<duckinfer::ChatCompletionsHandler> chat_handler =
