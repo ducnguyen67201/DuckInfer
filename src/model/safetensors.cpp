@@ -1,5 +1,6 @@
 #include "safetensors.hpp"
 
+#include "safetensors_header.hpp"
 #include "storage/filesystem.hpp"
 
 #include <algorithm>
@@ -31,11 +32,7 @@ using Json = nlohmann::json;
 constexpr std::size_t   HEADER_PREFIX_BYTES = 8;
 constexpr std::uint64_t MAX_HEADER_BYTES    = 100'000'000;
 
-struct TensorRange {
-    TensorView  tensor;
-    std::size_t begin;
-    std::size_t end;
-};
+using detail::TensorRange;
 
 [[noreturn]] void fail(const std::filesystem::path & path, std::string_view reason) {
     throw std::runtime_error(
@@ -57,20 +54,26 @@ void read_exact(
     std::ifstream &               file,
     std::span<char>               buffer,
     const std::filesystem::path & path,
-    std::string_view              part
+    std::string_view              part,
+    std::size_t &                 requested
 ) {
     if (!std::in_range<std::streamsize>(buffer.size())) {
         fail(path, "Unsupported size for " + std::string(part));
     }
+    requested += buffer.size();
     if (!buffer.empty() && !file.read(buffer.data(), static_cast<std::streamsize>(buffer.size()))) {
         fail(path, "Could not read " + std::string(part));
     }
 }
 
-std::size_t
-read_header_size(std::ifstream & file, std::size_t file_size, const std::filesystem::path & path) {
+std::size_t read_header_size(
+    std::ifstream &               file,
+    std::size_t                   file_size,
+    const std::filesystem::path & path,
+    detail::ReadCounts &          counts
+) {
     std::array<char, HEADER_PREFIX_BYTES> prefix{};
-    read_exact(file, prefix, path, "the header length");
+    read_exact(file, prefix, path, "the header length", counts.metadata);
 
     std::uint64_t header_size = 0;
     for (const auto byte : std::views::reverse(prefix)) {
@@ -83,13 +86,17 @@ read_header_size(std::ifstream & file, std::size_t file_size, const std::filesys
     return static_cast<std::size_t>(header_size);
 }
 
-Json parse_header(std::string_view text, const std::filesystem::path & path) {
+Json parse_header(std::string_view text, const std::filesystem::path & path, bool indexed) {
+    std::size_t events = 0;
     if (text.empty() || text.front() != '{' || text.find('\0') != std::string_view::npos) {
         fail(path, "Expected a UTF-8 JSON object in the header");
     }
 
     std::vector<std::unordered_set<std::string>> object_keys;
     const auto check_keys = [&](int depth, Json::parse_event_t event, const Json & value) {
+        if (indexed && ++events > 500'000) {
+            fail(path, "Metadata event limit exceeded");
+        }
         if (depth > 3) {
             fail(path, "Header contains unexpected nesting");
         }
@@ -100,6 +107,9 @@ Json parse_header(std::string_view text, const std::filesystem::path & path) {
             object_keys.pop_back();
         } else if (event == Event::key) {
             const auto & key = value.get_ref<const std::string &>();
+            if (indexed && key.size() > detail::MAX_NAME_BYTES) {
+                fail(path, "Metadata key too long");
+            }
             if (!object_keys.back().insert(key).second) {
                 fail(path, "Duplicate header key '" + key + "'");
             }
@@ -283,8 +293,13 @@ float tensor_value(const TensorView & tensor, std::size_t index) {
     throw std::logic_error("Unsupported tensor dtype");
 }
 
-SafetensorsFile::SafetensorsFile(const std::filesystem::path & path) {
-    std::ifstream file(path, std::ios::binary | std::ios::ate);
+namespace {
+detail::Header read_header(
+    std::ifstream &               file,
+    const std::filesystem::path & path,
+    detail::ReadCounts &          counts,
+    bool                          indexed
+) {
     if (!file) {
         fail(path, "Could not open the file");
     }
@@ -296,12 +311,52 @@ SafetensorsFile::SafetensorsFile(const std::filesystem::path & path) {
     const auto file_size = static_cast<std::size_t>(file_end);
     file.seekg(0);
 
-    const auto  header_size = read_header_size(file, file_size, path);
-    const auto  data_size   = file_size - HEADER_PREFIX_BYTES - header_size;
+    if (indexed && counts.metadata > detail::MAX_COMPONENT_METADATA - HEADER_PREFIX_BYTES) {
+        fail(path, "Shard metadata limit exceeded");
+    }
+    const auto header_size = read_header_size(file, file_size, path, counts);
+    if (indexed && (header_size > detail::MAX_DOCUMENT_BYTES ||
+                    counts.metadata > detail::MAX_COMPONENT_METADATA - header_size)) {
+        fail(path, "Shard metadata limit exceeded");
+    }
+    const auto  data_size = file_size - HEADER_PREFIX_BYTES - header_size;
     std::string header_text(header_size, '\0');
-    read_exact(file, std::span(header_text), path, "the JSON header");
-    auto ranges = read_ranges(parse_header(header_text, path), data_size, path);
+    read_exact(file, std::span(header_text), path, "the JSON header", counts.metadata);
+    auto ranges = read_ranges(parse_header(header_text, path, indexed), data_size, path);
 
+    // Both lengths are bounded by file_size before subtraction.
+    return { std::move(ranges), file_size - data_size, data_size };
+}
+}  // namespace
+
+detail::Header detail::read_shard_header(const std::filesystem::path & path, ReadCounts & counts) {
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    return read_header(file, path, counts, true);
+}
+
+Json detail::read_weight_map_file(const std::filesystem::path & path, ReadCounts & counts) {
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    const auto    length = static_cast<std::streamoff>(file.tellg());
+    if (length <= 0 || length > static_cast<std::streamoff>(MAX_DOCUMENT_BYTES)) {
+        fail(path, "Invalid index file size");
+    }
+    file.seekg(0);
+    std::string text(static_cast<std::size_t>(length), '\0');
+    read_exact(file, std::span(text), path, "weight index", counts.metadata);
+    constexpr std::string_view WHITESPACE = " \t\r\n";
+    const auto                 start      = text.find_first_not_of(WHITESPACE);
+    if (start == std::string::npos) {
+        fail(path, "Empty index");
+    }
+    return parse_header(std::string_view(text).substr(start), path, true);
+}
+
+SafetensorsFile::SafetensorsFile(const std::filesystem::path & path) {
+    std::ifstream      file(path, std::ios::binary | std::ios::ate);
+    detail::ReadCounts counts;
+    auto               header    = read_header(file, path, counts, false);
+    auto &             ranges    = header.ranges;
+    const auto         data_size = header.payload_size;
     if (data_size > data_.max_size() || !std::in_range<std::streamsize>(data_size)) {
         fail(path, "Weight data is too large for the host buffer");
     }
@@ -310,7 +365,8 @@ SafetensorsFile::SafetensorsFile(const std::filesystem::path & path) {
         file,
         std::span(reinterpret_cast<char *>(data_.data()), data_.size()),
         path,
-        "the weight data"
+        "the weight data",
+        counts.payload
     );
 
     tensors_.reserve(ranges.size());

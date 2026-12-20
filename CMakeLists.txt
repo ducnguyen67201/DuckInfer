@@ -37,6 +37,7 @@ add_library(duckinfer_checkpoint STATIC
     src/model/llama/llama_checkpoint.cpp
     src/model/qwen2/qwen2_checkpoint.cpp
     src/model/safetensors.cpp
+    src/model/tensor_index.cpp
 )
 target_include_directories(duckinfer_checkpoint PUBLIC src model-catalog)
 target_link_libraries(duckinfer_checkpoint PUBLIC nlohmann_json::nlohmann_json PRIVATE duckinfer_storage)

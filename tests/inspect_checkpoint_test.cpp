@@ -1,9 +1,12 @@
 #include "cli/inspect_checkpoint.hpp"
 
 #include "checkpoint_fixture.hpp"
+#include "model/safetensors.hpp"
+#include "model/tensor_index.hpp"
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
@@ -15,6 +18,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <vector>
 
 namespace {
 
@@ -100,6 +104,147 @@ Json write_h3_fixture(const fs::path & root) {
     add_diffusers("audio_scheduler", "MiniMaxH3Scheduler", "scheduler_config.json");
     write_file(root / "model_index.json", index.dump());
     return index;
+}
+
+void inspect_encoder(const fs::path & root, std::ostream & out) {
+    duckinfer::cli::inspect_pipeline_component(root, "text_encoder", out);
+}
+
+std::size_t write_shard(const fs::path & path, const std::string & header, std::size_t payload) {
+    std::string   file;
+    std::uint64_t length = header.size();
+    for (std::size_t i = 0; i < sizeof(length); ++i) {
+        file.push_back(static_cast<char>(length & 0xffU));
+        length >>= 8U;
+    }
+    file += header;
+    write_file(path, file + std::string(payload, 'x'));
+    return file.size();
+}
+
+void test_shard_metadata_limits() {
+    const TemporaryDirectory snapshot;
+    const auto &             root = snapshot.path();
+    write_h3_fixture(root);
+    const auto            folder  = root / "text_encoder";
+    const auto            index   = folder / "model.safetensors.index.json";
+    constexpr std::size_t LIMIT   = 4U << 20U;
+    auto                  weights = Json::object();
+    for (const auto * name : { "a", "b", "c", "d" }) {
+        const auto file = std::string(name) + ".safetensors";
+        weights[name]   = file;
+        auto header     = Json{
+                { name, { { "dtype", "F16" }, { "shape", { 1 } }, { "data_offsets", { 0, 2 } } } }
+        }.dump();
+        header.resize(LIMIT, ' ');
+        write_shard(folder / file, header, 2);
+    }
+    write_file(index, Json{ { "weight_map", weights } }.dump());
+    expect_rejected(root, "Shard metadata limit", inspect_encoder);
+    write_file(index, R"({"weight_map":{"a":"a.safetensors"}})");
+    write_shard(folder / "a.safetensors", std::string(LIMIT + 1, ' '), 2);
+    expect_rejected(root, "Shard metadata limit", inspect_encoder);
+}
+
+void test_sharded_encoder() {
+    const TemporaryDirectory directory;
+    const auto &             root = directory.path();
+    write_h3_fixture(root);
+    const auto folder  = root / "text_encoder";
+    const auto path    = folder / "model.safetensors.index.json";
+    const auto first   = folder / "a.safetensors";
+    const auto second  = folder / "b.safetensors";
+    Json       weights = { { "a", "a.safetensors" },
+                           { "b", "b.safetensors" },
+                           { "target", "b.safetensors" } };
+    const Json index   = { { "metadata", { { "total_size", 8 } } }, { "weight_map", weights } };
+    write_file(path, index.dump());
+    const auto prefix_a =
+        write_shard(first, R"({"a":{"dtype":"F16","shape":[1],"data_offsets":[0,2]}})", 2);
+    expect_rejected(root, "b.safetensors", inspect_encoder);
+    const std::string header =
+        R"({"b":{"dtype":"BF16","shape":[1],"data_offsets":[0,2]},"target":{"dtype":"F32","shape":[1,1],"data_offsets":[2,6]}})";
+    const auto   prefix_b = write_shard(second, header, 6);
+    const auto   result   = duckinfer::model::read_tensor_index(folder);
+    const auto & target   = result.tensors.at("target");
+    expect(
+        target.shard == "b.safetensors" && target.file_offset == prefix_b + 2 &&
+            target.length == 4 && target.dtype == duckinfer::model::TensorDType::FP32 &&
+            target.shape == std::vector<std::size_t>{ 1, 1 },
+        "Incorrect tensor location"
+    );
+    expect(
+        result.metadata_bytes_requested == index.dump().size() + prefix_a + prefix_b &&
+            result.payload_bytes_requested == 0,
+        "Unexpected weight file reads"
+    );
+    std::ostringstream output;
+    inspect_encoder(root, output);
+    const auto report = Json::parse(output.str());
+    expect(
+        report.at("shard_count") == 2 && report.at("tensor_count") == 3 &&
+            report.at("weight_bytes") == 8 && report.at("declared_bytes") == 8 &&
+            report.at("weights_verified") == false && report.at("inference_supported") == false,
+        "Invalid weight report"
+    );
+    write_file(path, Json{ { "weight_map", weights } }.dump());
+    expect(
+        !duckinfer::model::read_tensor_index(folder).declared_bytes,
+        "Invented a declared byte count"
+    );
+    write_file(path, std::string((4U << 20U) + 1, ' '));
+    expect_rejected(root, "Invalid index file size", inspect_encoder);
+    write_file(
+        path,
+        Json{ { "weight_map", { { std::string(1025, 'a'), "a.safetensors" } } } }.dump()
+    );
+    expect_rejected(root, "key too long", inspect_encoder);
+    auto invalid                      = index;
+    invalid["metadata"]["total_size"] = 7;
+    write_file(path, invalid.dump());
+    expect_rejected(root, "total_size", inspect_encoder);
+    invalid                          = index;
+    invalid["weight_map"]["missing"] = "a.safetensors";
+    write_file(path, invalid.dump());
+    expect_rejected(root, "Missing tensor 'missing'", inspect_encoder);
+    invalid = index;
+    invalid["weight_map"].erase("target");
+    write_file(path, invalid.dump());
+    expect_rejected(root, "misassigned tensor 'target'", inspect_encoder);
+    for (const auto * name :
+         { "a.safetensors", "../a.safetensors", "/a.safetensors", "C:\\a.safetensors" }) {
+        invalid                         = index;
+        invalid["weight_map"]["target"] = name;
+        write_file(path, invalid.dump());
+        expect_rejected(root, "target", inspect_encoder);
+    }
+    write_file(path, R"({"weight_map":{"a":"a.safetensors","a":"b.safetensors"}})");
+    expect_rejected(root, "Duplicate", inspect_encoder);
+    write_file(path, index.dump());
+    write_shard(second, header, 5);
+    expect_rejected(root, "Invalid data range", inspect_encoder);
+    write_shard(second, header, 7);
+    expect_rejected(root, "do not cover", inspect_encoder);
+    write_shard(
+        second,
+        R"({"b":{"dtype":"BF16","shape":[1],"data_offsets":[0,2]},"target":{"dtype":"F32","shape":[1],"data_offsets":[1,5]}})",
+        5
+    );
+    expect_rejected(root, "Invalid data range", inspect_encoder);
+    write_shard(second, R"({"b":{},"b":{}})", 0);
+    expect_rejected(root, "Duplicate", inspect_encoder);
+    write_shard(
+        second,
+        R"({"b":{"dtype":"F32","shape":[18446744073709551615],"data_offsets":[0,0]}})",
+        0
+    );
+    expect_rejected(root, "overflows", inspect_encoder);
+    fs::remove(second);
+    std::error_code error;
+    fs::create_symlink(first, second, error);
+    if (!error) {
+        expect_rejected(root, "without symlinks", inspect_encoder);
+    }
 }
 
 void test_pipeline_report() {
@@ -281,6 +426,8 @@ int main(int argc, char ** argv) {
             return EXIT_SUCCESS;
         }
         test_pipeline_report();
+        test_shard_metadata_limits();
+        test_sharded_encoder();
         test_pipeline_declarations();
         test_pipeline_config();
         test_pipeline_metadata_size_limit();

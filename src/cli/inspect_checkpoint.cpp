@@ -3,8 +3,10 @@
 #include "checkpoint_source.hpp"
 #include "model/checkpoint.hpp"
 #include "model/safetensors.hpp"
+#include "model/tensor_index.hpp"
 #include "pipeline_registry.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <filesystem>
@@ -12,9 +14,11 @@
 #include <ios>
 #include <nlohmann/json.hpp>
 #include <nlohmann/json_fwd.hpp>
+#include <optional>
 #include <ostream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
 #include <variant>
@@ -132,9 +136,30 @@ void check_declaration(
     }
 }
 
-}  // namespace
+void add_component_index(
+    Json &                      report,
+    const fs::path &            source,
+    const model::PipelineSpec & definition,
+    std::string_view            component
+) {
+    const auto spec =
+        std::ranges::find(definition.components, component, &model::PipelineComponent::name);
+    if (spec == definition.components.end() || !spec->indexed_safetensors) {
+        throw std::runtime_error("Unsupported weight component: " + std::string(component));
+    }
+    const auto index          = model::read_tensor_index(source / spec->name);
+    report["component"]       = spec->name;
+    report["index_checked"]   = true;
+    report["headers_checked"] = true;
+    report["shard_count"]     = index.shard_count;
+    report["tensor_count"]    = index.tensors.size();
+    report["declared_bytes"]  = index.declared_bytes ? Json(*index.declared_bytes) : Json(nullptr);
+    report["weight_bytes"]    = index.weight_bytes;
+    report["metadata_bytes_requested"] = index.metadata_bytes_requested;
+    report["payload_bytes_requested"]  = index.payload_bytes_requested;
+}
 
-void inspect_pipeline_metadata(const fs::path & source, std::ostream & out) {
+Json pipeline_report(const fs::path & source, std::optional<std::string_view> component) {
     const auto index = read_metadata(source, "model_index.json");
     if (!index.contains("_class_name") || !index.at("_class_name").is_string()) {
         throw std::runtime_error("model_index.json: expected string _class_name");
@@ -168,12 +193,27 @@ void inspect_pipeline_metadata(const fs::path & source, std::ostream & out) {
             throw std::runtime_error("model_index.json: unknown component " + Json(name).dump());
         }
     }
-    out << Json{ { "pipeline", pipeline },
+    Json report{ { "pipeline", pipeline },
                  { "components", std::move(components) },
                  { "weights_verified", false },
-                 { "inference_supported", false } }
-               .dump()
-        << '\n';
+                 { "inference_supported", false } };
+    if (component) {
+        add_component_index(report, source, definition, *component);
+    }
+    return report;
+}
+}  // namespace
+
+void inspect_pipeline_metadata(const fs::path & source, std::ostream & out) {
+    out << pipeline_report(source, std::nullopt).dump() << '\n';
+}
+
+void inspect_pipeline_component(
+    const fs::path & source,
+    std::string_view component,
+    std::ostream &   out
+) {
+    out << pipeline_report(source, component).dump() << '\n';
 }
 
 void inspect_checkpoint(const std::filesystem::path & source, std::ostream & out) {

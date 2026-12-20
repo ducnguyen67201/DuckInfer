@@ -167,6 +167,14 @@ Pass a local directory matching the [pinned root index](https://huggingface.co/M
 
 The JSON report lists each library, class and relative config path. This mode skips Hub resolution and weight loading. It reports `weights_verified: false` and `inference_supported: false`. H3 generation is unavailable. Qwen2 and Llama still use the [decoder registry](/model-catalog/model_registry.cpp).
 
+To check the local text encoder shards, add the [weight index](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/12253298adb81e36757eabebb81d2ba1c0cc70cc/text_encoder/model.safetensors.index.json) and its referenced files under `text_encoder/`, then run
+
+```sh
+./build/duckinfer inspect-checkpoint --component text_encoder ./MiniMax-H3
+```
+
+The [shard inspector](/docs/architecture/cpp-module-design.md#model-checkpoints) compares the index with every referenced SafeTensors header. It reports tensor and shard counts, byte totals and `payload_bytes_requested: 0`. It does not verify weight values or enable inference. Only `text_encoder` is supported.
+
 ### Generate tokens on CPU
 
 ```sh
