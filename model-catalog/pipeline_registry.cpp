@@ -1,5 +1,6 @@
 #include "pipeline_registry.hpp"
 
+#include <algorithm>
 #include <stdexcept>
 
 namespace duckinfer::model {
@@ -15,12 +16,7 @@ PipelineComponent diffusers_component(
 
 }  // namespace
 
-PipelineSpec resolve_pipeline(std::string_view class_name) {
-    if (class_name != "MiniMaxH3ModularPipeline") {
-        throw std::runtime_error(
-            "model_index.json: unsupported pipeline " + nlohmann::json(class_name).dump()
-        );
-    }
+PipelineRegistry pipeline_registry() {
     static const PipelineComponent h3[] = {
         { "text_encoder",
           "transformers",
@@ -46,6 +42,20 @@ PipelineSpec resolve_pipeline(std::string_view class_name) {
         diffusers_component("scheduler", "MiniMaxH3Scheduler", "scheduler_config.json"),
         diffusers_component("audio_scheduler", "MiniMaxH3Scheduler", "scheduler_config.json"),
     };
-    return { "MiniMaxH3Blocks", h3 };
+    static const PipelineSpec pipelines[] = {
+        { "MiniMaxH3ModularPipeline", "MiniMaxH3Blocks", h3, H3_TEXT },
+    };
+    return pipelines;
 }
+
+const PipelineSpec & resolve_pipeline(std::string_view class_name, PipelineRegistry registry) {
+    const auto found = std::ranges::find(registry, class_name, &PipelineSpec::class_name);
+    if (found == registry.end()) {
+        throw std::runtime_error(
+            "model_index.json: unsupported pipeline " + nlohmann::json(class_name).dump()
+        );
+    }
+    return *found;
+}
+
 }  // namespace duckinfer::model

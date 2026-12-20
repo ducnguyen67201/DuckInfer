@@ -204,13 +204,21 @@ The sampler applies repetition penalty before greedy selection or temperature, t
 ./build/duckinfer tokenize Qwen/Qwen2.5-0.5B-Instruct "Hello world!"
 ```
 
-The command prints token IDs and the decoded text as JSON. Pass a public Hugging Face model ID or a local directory containing `tokenizer.json`. A model ID downloads only `tokenizer.json` and reuses its cached revision offline on subsequent runs. The command handles raw text with the model's tokenizer rules. [Tokenizer and cache details](/docs/architecture/cpp-module-design.md#tokenizer)
+The command prints token IDs and decoded text as JSON. Pass a local tokenizer directory or a public Hugging Face model ID. DuckInfer checks local directories first. A Hub ID downloads only the root `tokenizer.json` and reuses its cached revision offline on subsequent runs. [Tokenizer and cache details](/docs/architecture/cpp-module-design.md#tokenizer)
 
 Add `--decode` after the prompt to print the decoded text on its own.
 
 ```sh
 ./build/duckinfer tokenize Qwen/Qwen2.5-0.5B-Instruct "Hello world!" --decode
 ```
+
+#### MiniMax H3 text prompts
+
+```sh
+./build/duckinfer tokenize ./MiniMax-H3 "Rain falls on a train window."
+```
+
+DuckInfer recognizes a local [H3 snapshot](https://huggingface.co/MiniMaxAI/MiniMax-H3/tree/12253298adb81e36757eabebb81d2ba1c0cc70cc) from `model_index.json`. Text-only tokenization needs just that index, `tokenizer/tokenizer_config.json` and `tokenizer/tokenizer.json`. It runs offline without model weights. An invalid or unsupported index stops the command even if a root `tokenizer.json` exists. [How DuckInfer selects the tokenizer](/docs/architecture/cpp-module-design.md#model-configuration-and-registries)
 
 ### Manage cached models
 

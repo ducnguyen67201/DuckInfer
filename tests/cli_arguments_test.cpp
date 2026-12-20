@@ -240,6 +240,11 @@ void verify_tokenize_arguments() {
         "Tokenize treated literal text as an option"
     );
 
+    expect(
+        !parse_tokenize_arguments(std::array{ "--h3-prompt", "./MiniMax-H3", "Hello" }) &&
+            !parse_tokenize_arguments(std::array{ "--h3-prompt", "./MiniMax-H3" }),
+        "Tokenize accepted a model-specific flag as the source"
+    );
     expect(!parse_tokenize_arguments(std::array{ MODEL_SOURCE }), "Tokenize accepted missing text");
     expect(
         !parse_tokenize_arguments(std::array{ MODEL_SOURCE, "sample word", "--unknown" }),

@@ -143,6 +143,66 @@ def check_machine_output(binary, fixture, env):
         assert json.loads(inspected)["config"]["model_type"] == "llama", inspected
 
 
+def check_local_tokenizers(binary, env):
+    with tempfile.TemporaryDirectory(prefix="duckinfer-h3-tokenizer-") as directory:
+        root = Path(directory)
+        model = root / MODEL_ID
+        vocab = model / "tokenizer"
+        vocab.mkdir(parents=True)
+        index = model / "model_index.json"
+        index.write_text(json.dumps({
+            "_class_name": "MiniMaxH3ModularPipeline",
+            "_blocks_class_name": "MiniMaxH3Blocks",
+            "tokenizer": ["transformers", "Qwen2TokenizerFast", {"subfolder": "tokenizer"}],
+        }), encoding="utf-8")
+        (vocab / "tokenizer_config.json").write_text(json.dumps({
+            "tokenizer_class": "Qwen2Tokenizer",
+            "additional_special_tokens": [
+                "<d>", "</d>", "<|cutoff|>", "<|lyrics_start|>", "<|lyrics_end|>",
+                "<|caption_start|>", "<|caption_end|>",
+            ],
+        }), encoding="utf-8")
+        (vocab / "tokenizer.json").write_text(json.dumps({
+            "model": {"type": "WordLevel", "vocab": {"Hello": 0, "[UNK]": 1}, "unk_token": "[UNK]"},
+        }), encoding="utf-8")
+        # Tokenization needs just these three files. Full inspection still requires every component.
+        command = [binary, "tokenize", model]
+        result = json.loads(read_machine_output([*command, "<d>Hello</d>"], env))
+        assert result["token_ids"] == [2, 0, 3], result
+        assert read_machine_output([*command, "Hello", "--decode"], env) == b"Hello\n"
+        invalid = run_command([*command, "<|video_pad|>"], env)
+        assert b"text-only" in read_output(invalid, "stderr", 1), invalid
+        incomplete = run_command([binary, "inspect-checkpoint", "--metadata-only", model], env)
+        assert b"text_encoder" in read_output(incomplete, "stderr", 1), incomplete
+        removed = run_command([binary, "tokenize", "--h3-prompt", model, "Hello"], env)
+        assert read_output(removed, "stderr", 1).startswith(b"Usage:"), removed
+
+        # A local owner/repo must win even with a valid root tokenizer and a broken index.
+        (model / "tokenizer.json").write_text(json.dumps({
+            "model": {"type": "WordLevel", "vocab": {"[UNK]": 0, "--decode": 1}, "unk_token": "[UNK]"},
+        }), encoding="utf-8")
+        cache = root / "cache"
+        offline = dict(env, DUCKINFER_CACHE_DIR=str(cache), https_proxy="http://127.0.0.1:1", no_proxy="")
+
+        def local(*args):
+            return subprocess.run(
+                [Path(binary).resolve(), "tokenize", MODEL_ID, *args],
+                cwd=root, env=offline, capture_output=True, timeout=5,
+            )
+
+        selected = json.loads(read_output(local("<d>Hello</d>"), "stdout", 0))
+        assert selected == result, selected
+        index.write_text("{", encoding="utf-8")
+        assert b"model_index.json" in read_output(local("Hello"), "stderr", 1)
+
+        # Only a missing index permits ordinary tokenization, independent of decoder support.
+        index.unlink()
+        assert json.loads(read_output(local("--decode"), "stdout", 0))["token_ids"] == [1]
+        (model / "config.json").write_text('{"model_type":"unrelated"}', encoding="utf-8")
+        assert read_output(local("--decode", "--decode"), "stdout", 0) == b"--decode\n"
+        assert not cache.exists(), "Local tokenization entered the Hub download path"
+
+
 def check_pipeline_metadata(binary, fixture, env):
     command = [Path(binary).resolve(), "inspect-checkpoint", "--metadata-only"]
     with tempfile.TemporaryDirectory(prefix="duckinfer-cli-h3-") as directory:
@@ -240,6 +300,7 @@ def main():
         (b"Usage:", b"Sampling options", b"generate-tokens", b"--temperature", b"--repetition-penalty"),
     )
     assert help_text.startswith(b"Usage:\n") and b"  " + GENERATE_TOKENS_SYNOPSIS in help_text, help_text
+    assert b"--h3-prompt" not in help_text, help_text
     assert b"[-L [true | false] | --log-kv-cache [true | false]]" in help_text, help_text
     assert b"[-v | --verbose]" in help_text, help_text
     assert (
@@ -260,6 +321,7 @@ def main():
     check_models(binary, env)
     check_machine_output(binary, fixture, env)
     check_pipeline_metadata(binary, pipeline_fixture, env)
+    check_local_tokenizers(binary, env)
 
 
 if __name__ == "__main__":

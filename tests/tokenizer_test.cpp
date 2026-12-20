@@ -1,6 +1,9 @@
 #include "tokenizer/tokenizer.hpp"
 
 #include "checkpoint_fixture.hpp"
+#include "model/model_config.hpp"
+#include "tokenizer/h3_prompt.hpp"
+#include "tokenizer/tokenizer_registry.hpp"
 
 #include <array>
 #include <cstdint>
@@ -8,6 +11,7 @@
 #include <exception>
 #include <filesystem>
 #include <iostream>
+#include <nlohmann/json.hpp>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -16,7 +20,10 @@
 namespace {
 
 namespace fs = std::filesystem;
+using duckinfer::model::load_prompt_encoder;
+using duckinfer::model::local_tokenization_config;
 using duckinfer::model::Tokenizer;
+using Json = nlohmann::json;
 using duckinfer::test::expect;
 using duckinfer::test::TemporaryDirectory;
 using duckinfer::test::write_file;
@@ -145,6 +152,182 @@ void test_wordpiece(const fs::path & fixture) {
     expect(stream.finish().empty(), "Finishing repeated the last WordPiece");
 }
 
+Json h3_index() {
+    return Json::parse(R"({
+        "_class_name":"MiniMaxH3ModularPipeline",
+        "_blocks_class_name":"MiniMaxH3Blocks",
+        "tokenizer":["transformers","Qwen2TokenizerFast",{"subfolder":"tokenizer"}]
+    })");
+}
+
+Json h3_settings() {
+    return Json::parse(R"({
+        "tokenizer_class":"Qwen2Tokenizer",
+        "additional_special_tokens":["<d>","</d>","<|cutoff|>","<|lyrics_start|>","<|lyrics_end|>","<|caption_start|>","<|caption_end|>"],
+        "chat_template":"unused"
+    })");
+}
+
+void write_h3_tokenizer(const fs::path & root) {
+    fs::create_directories(root / "tokenizer");
+    write_file(root / "model_index.json", h3_index().dump());
+    write_file(root / "tokenizer/tokenizer_config.json", h3_settings().dump());
+    write_file(root / "tokenizer/tokenizer.json", BPE_JSON);
+}
+
+void test_h3_prompt(const fs::path & root) {
+    write_h3_tokenizer(root);
+    const auto prompt =
+        "<d>abc</d><|cutoff|><|lyrics_start|><|lyrics_end|><|caption_start|><|caption_end|>"sv;
+    const std::vector<std::uint32_t> expected{ 9, 5, 10, 11, 12, 13, 14, 15 };
+    const auto plain    = load_prompt_encoder(local_tokenization_config(root / "tokenizer"));
+    const auto original = plain.encode(prompt);
+    expect(original != expected, "Plain tokenizer applied H3 markers");
+
+    // Only the vocabulary remains by the time the profile is loaded.
+    const auto config = local_tokenization_config(root);
+    fs::remove(root / "model_index.json");
+    fs::remove(root / "tokenizer/tokenizer_config.json");
+    const auto encoder = load_prompt_encoder(config);
+    expect(encoder.encode(prompt) == expected, "H3 special token order changed");
+    expect(encoder.decode(expected) == prompt, "H3 markers did not round trip");
+    expect(encoder.encode("").empty(), "Empty H3 input produced tokens");
+    expect_runtime_error(
+        [&] {
+            encoder.encode("<|image_pad|>");
+        },
+        "text-only"
+    );
+
+    const auto after = load_prompt_encoder(local_tokenization_config(root / "tokenizer"));
+    expect(
+        plain.encode(prompt) == original && after.encode(prompt) == original,
+        "H3 markers leaked into plain tokenizers"
+    );
+}
+
+// A second pipeline shares the H3 vocabulary but prepares a caption instead of raw text.
+std::vector<std::uint32_t> encode_caption(const Tokenizer & tokenizer, std::string_view prompt) {
+    return tokenizer.encode("<|caption_start|>" + std::string(prompt));
+}
+
+void test_registered_prompt_policy(const fs::path & root) {
+    using namespace duckinfer::model;
+    write_h3_tokenizer(root);
+    const auto &       h3 = resolve_pipeline("MiniMaxH3ModularPipeline");
+    const TextProfile  caption{ "test-caption" };
+    const PipelineSpec pipelines[] = {
+        { "TestCaptionPipeline", h3.blocks_class_name, h3.components, caption },
+        { "InspectOnly", h3.blocks_class_name, h3.components },
+    };
+    const TokenizerHandler handlers[] = {
+        { caption, load_h3_prompt_tokenizer, encode_caption },
+    };
+    auto index           = h3_index();
+    index["_class_name"] = "TestCaptionPipeline";
+    write_file(root / "model_index.json", index.dump());
+
+    const auto config  = local_tokenization_config(root, pipelines);
+    const auto encoder = load_prompt_encoder(config, handlers);
+    const auto ids     = encoder.encode("abc");
+    expect(ids == std::vector<std::uint32_t>{ 14, 5 }, "Caption policy did not prepend its marker");
+    expect(encoder.decode(ids) == "<|caption_start|>abc", "Caption vocabulary differs from H3");
+
+    // Neither the test pipeline nor its handler is present in the built-in registries.
+    expect_runtime_error(
+        [&] {
+            local_tokenization_config(root);
+        },
+        "unsupported pipeline"
+    );
+    expect_runtime_error(
+        [&] {
+            load_prompt_encoder(config);
+        },
+        "Unsupported text profile"
+    );
+    index["_class_name"] = "InspectOnly";
+    write_file(root / "model_index.json", index.dump());
+    expect_runtime_error(
+        [&] {
+            local_tokenization_config(root, pipelines);
+        },
+        "Tokenization is unsupported"
+    );
+}
+
+void test_pipeline_errors(const fs::path & root) {
+    write_h3_tokenizer(root);
+    // A usable root tokenizer must never mask a rejected pipeline.
+    write_file(root / "tokenizer.json", BPE_JSON);
+    const auto index    = root / "model_index.json";
+    const auto settings = root / "tokenizer/tokenizer_config.json";
+    const auto vocab    = root / "tokenizer/tokenizer.json";
+    const auto load     = [&] {
+        load_prompt_encoder(local_tokenization_config(root));
+    };
+
+    write_file(index, "{");
+    expect_runtime_error(load, "Invalid JSON");
+    auto invalid           = h3_index();
+    invalid["_class_name"] = "Unknown";
+    write_file(index, invalid.dump());
+    expect_runtime_error(load, "unsupported pipeline");
+    invalid                              = h3_index();
+    invalid["tokenizer"][2]["subfolder"] = "../tokenizer";
+    write_file(index, invalid.dump());
+    expect_runtime_error(load, "subfolder");
+    fs::resize_file(index, (1U << 20U) + 1);
+    expect_runtime_error(load, "size limit");
+    write_file(index, h3_index().dump());
+
+    for (const auto & markers : { Json::array(), Json("wrong"), Json::array({ false }) }) {
+        auto config                         = h3_settings();
+        config["additional_special_tokens"] = markers;
+        write_file(settings, config.dump());
+        expect_runtime_error(load, "additional_special_tokens");
+    }
+    auto   config  = h3_settings();
+    auto & markers = config["additional_special_tokens"];
+    std::swap(markers[0], markers[1]);
+    write_file(settings, config.dump());
+    expect_runtime_error(load, "ordered H3");
+    config = h3_settings();
+    config["additional_special_tokens"].insert(config["additional_special_tokens"].begin(), "<d>");
+    write_file(settings, config.dump());
+    expect_runtime_error(load, "duplicate");
+    config                    = h3_settings();
+    config["tokenizer_class"] = "Wrong";
+    write_file(settings, config.dump());
+    expect_runtime_error(load, "tokenizer_class");
+    write_file(settings, h3_settings().dump());
+    const auto resolved = local_tokenization_config(root);
+    fs::resize_file(vocab, (32U << 20U) + 1);
+    expect_runtime_error(
+        [&] {
+            load_prompt_encoder(resolved);
+        },
+        "size limit"
+    );
+    write_file(vocab, BPE_JSON);
+#ifndef _WIN32
+    for (const auto & file : { index, settings, vocab }) {
+        const auto original = root / "original.json";
+        fs::rename(file, original);
+        fs::create_symlink(original, file);
+        expect_runtime_error(load, "without symlinks");
+        fs::remove(file);
+        fs::rename(original, file);
+    }
+    fs::rename(root / "tokenizer", root / "outside");
+    fs::create_directory_symlink(root / "outside", root / "tokenizer");
+    expect_runtime_error(load, "without symlinks");
+    fs::remove(index);
+    fs::create_symlink(root / "missing", index);
+    expect_runtime_error(load, "without symlinks");
+#endif
+}
+
 void test_invalid_files(const fs::path & directory) {
     expect_runtime_error(
         [&directory] {
@@ -170,6 +353,9 @@ int main() {
         const TemporaryDirectory directory;
         test_bpe(directory.path() / "bpe.json");
         test_wordpiece(directory.path() / "wordpiece.json");
+        test_h3_prompt(directory.path() / "h3");
+        test_registered_prompt_policy(directory.path() / "caption");
+        test_pipeline_errors(directory.path() / "errors");
         test_invalid_files(directory.path());
         return EXIT_SUCCESS;
     } catch (const std::exception & error) {

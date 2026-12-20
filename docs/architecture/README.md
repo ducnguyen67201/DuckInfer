@@ -3,7 +3,8 @@
 1. [System overview](#system-overview) follows a request through the serving system.
 2. [C++ module design](/docs/architecture/cpp-module-design.md) follows [concurrent chats](/docs/architecture/cpp-module-design.md#concurrent-http-chat-streams) through [CPU decode batching](/docs/architecture/cpp-module-design.md#cpu-decode-batching) and [chunked prefill](/docs/architecture/cpp-module-design.md#chunked-prefill). See how requests [share full KV pages](/docs/architecture/cpp-module-design.md#kv-prefix-cache). For cache limits, see the [CPU memory budget](/docs/architecture/cpp-module-design.md#cpu-memory-budget) and [CUDA working KV pages](/docs/architecture/cpp-module-design.md#cuda-working-kv-pages).
 3. [Model architecture support](/docs/architecture/model-architecture-support.md) specifies how a checkpoint becomes a native decoder. The [decoder execution diagram](/docs/architecture/model-architecture-support.md#decoder-execution) covers device selection, the shared layer, CPU and CUDA projections, and the shared CUDA constructor for compatible model families.
-4. [Token selection](/docs/architecture/cpp-module-design.md#token-selection) shows the sampling configuration and request history.
+4. [Model configuration and registries](/docs/architecture/cpp-module-design.md#model-configuration-and-registries) follows standalone tokenization from a local directory or Hub ID to token IDs. [Diagram](/docs/architecture/model-configuration-architecture.svg) · [Editable source](/docs/architecture/model-configuration-architecture.json)
+5. [Token selection](/docs/architecture/cpp-module-design.md#token-selection) shows the sampling configuration and request history.
 
 ## System overview
 

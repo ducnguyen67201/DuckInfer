@@ -48,6 +48,12 @@ class TokenizerDecodeStream {
 class Tokenizer {
   public:
     explicit Tokenizer(const std::filesystem::path & tokenizer_file);
+    // Register additional special tokens in configuration order before sharing the tokenizer.
+    Tokenizer(
+        const std::filesystem::path & tokenizer_file,
+        std::string_view              special_tokens_json,
+        std::uintmax_t                max_bytes
+    );
     ~Tokenizer();
 
     Tokenizer(const Tokenizer &)             = delete;

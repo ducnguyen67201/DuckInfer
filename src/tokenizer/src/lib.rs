@@ -7,7 +7,7 @@ use minijinja::syntax::SyntaxConfig;
 use minijinja::value::Serde;
 use minijinja::{Environment, ErrorKind, Value, context};
 use serde_json::Value as JsonValue;
-use tokenizers::{Result, Tokenizer, step_decode_stream};
+use tokenizers::{AddedToken, Result, Tokenizer, step_decode_stream};
 
 const CHAT_TEMPLATE_NAME: &str = "chat";
 const MAX_CHAT_TEMPLATE_BYTES: usize = 64 * 1024;
@@ -117,11 +117,22 @@ fn run<T: Default>(error: &mut Buffer<u8>, operation: impl FnOnce() -> Result<T>
 unsafe extern "C" fn duckinfer_tokenizer_load(
     json: *const c_char,
     size: usize,
+    specials: *const c_char,
+    specials_size: usize,
     error: &mut Buffer<u8>,
 ) -> *mut Tokenizer {
     run(error, || {
         let json = unsafe { input_slice(json.cast::<u8>(), size) };
-        let tokenizer = Tokenizer::from_bytes(json)?;
+        let mut tokenizer = Tokenizer::from_bytes(json)?;
+        if specials_size != 0 {
+            let bytes = unsafe { input_slice(specials.cast::<u8>(), specials_size) };
+            let strings: Vec<String> = serde_json::from_slice(bytes)?;
+            let tokens: Vec<_> = strings
+                .into_iter()
+                .map(|s| AddedToken::from(s, true))
+                .collect();
+            tokenizer.add_special_tokens(&tokens);
+        }
         Ok(Box::into_raw(Box::new(tokenizer)))
     })
 }

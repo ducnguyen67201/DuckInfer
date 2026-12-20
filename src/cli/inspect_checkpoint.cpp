@@ -2,20 +2,16 @@
 
 #include "checkpoint_source.hpp"
 #include "model/checkpoint.hpp"
+#include "model/model_config.hpp"
 #include "model/safetensors.hpp"
-#include "pipeline_registry.hpp"
 
 #include <array>
 #include <cstddef>
 #include <filesystem>
-#include <fstream>
-#include <ios>
 #include <nlohmann/json.hpp>
 #include <nlohmann/json_fwd.hpp>
 #include <ostream>
-#include <stdexcept>
 #include <string>
-#include <system_error>
 #include <utility>
 #include <variant>
 
@@ -59,116 +55,19 @@ Json describe_tensor(const model::TensorView & tensor) {
     };
 }
 
-namespace fs = std::filesystem;
-
-constexpr std::streamoff MAX_METADATA_BYTES = 1U << 20U;
-
-// Only catalog paths reach the filesystem. Check the folder and file separately
-// because a regular file can still have a symlink as its parent.
-Json read_metadata(const fs::path & root, const fs::path & relative) {
-    const auto      path     = root / relative;
-    const auto      filename = relative.generic_string();
-    std::error_code error;
-    if ((relative.has_parent_path() &&
-         !fs::is_directory(fs::symlink_status(path.parent_path(), error))) ||
-        !fs::is_regular_file(fs::symlink_status(path, error))) {
-        if (error) {
-            throw std::runtime_error("Could not access " + filename + ": " + error.message());
-        }
-        throw std::runtime_error("Expected a regular file without symlinks: " + filename);
-    }
-
-    std::ifstream input(path, std::ios::binary | std::ios::ate);
-    if (!input) {
-        throw std::runtime_error("Could not open metadata file " + filename);
-    }
-    const auto size = static_cast<std::streamoff>(input.tellg());
-    if (size < 0) {
-        throw std::runtime_error("Could not determine size of " + filename);
-    }
-    if (size > MAX_METADATA_BYTES) {
-        throw std::runtime_error(filename + " exceeds the 1 MiB metadata size limit");
-    }
-
-    std::string contents(static_cast<std::size_t>(size), '\0');
-    if (!input.seekg(0) || !input.read(contents.data(), static_cast<std::streamsize>(size))) {
-        throw std::runtime_error("Could not read metadata file " + filename);
-    }
-    auto data = Json::parse(contents, nullptr, false);
-    if (data.is_discarded()) {
-        throw std::runtime_error("Invalid JSON in " + filename);
-    }
-    if (!data.is_object()) {
-        throw std::runtime_error("Expected a JSON object in " + filename);
-    }
-    return data;
-}
-
-void check_declaration(
-    const Json &                     index,
-    const model::PipelineComponent & spec,
-    const std::string &              config_path
-) {
-    const auto entry = index.find(spec.name);
-    const auto diagnostic =
-        "model_index.json: " + std::string(spec.name) + " (" + config_path + "): ";
-    if (entry == index.end() || !entry->is_array() || entry->size() != 3 ||
-        !entry->at(2).is_object()) {
-        throw std::runtime_error(diagnostic + "expected [library, class, options]");
-    }
-    const auto & options = entry->at(2);
-    const Json   type    = Json::array({ spec.library, spec.class_name });
-    if (entry->at(0) != spec.library || entry->at(1) != spec.class_name ||
-        (options.contains("type_hint") && options.at("type_hint") != type)) {
-        throw std::runtime_error(diagnostic + "expected library and class " + type.dump());
-    }
-    if (!options.contains("subfolder") || options.at("subfolder") != spec.name) {
-        throw std::runtime_error(
-            diagnostic + "expected subfolder '" + std::string(spec.name) + "'"
-        );
-    }
-    if (options.contains("variant") && !options.at("variant").is_null()) {
-        throw std::runtime_error(diagnostic + "unsupported variant");
-    }
-}
-
 }  // namespace
 
-void inspect_pipeline_metadata(const fs::path & source, std::ostream & out) {
-    const auto index = read_metadata(source, "model_index.json");
-    if (!index.contains("_class_name") || !index.at("_class_name").is_string()) {
-        throw std::runtime_error("model_index.json: expected string _class_name");
-    }
-    const auto pipeline   = index.at("_class_name").get<std::string>();
-    const auto definition = model::resolve_pipeline(pipeline);
-    if (!index.contains("_blocks_class_name") ||
-        index.at("_blocks_class_name") != definition.blocks_class_name) {
-        throw std::runtime_error(
-            "model_index.json: expected _blocks_class_name = " +
-            std::string(definition.blocks_class_name)
-        );
-    }
-    auto components = Json::object();
-    for (const auto & spec : definition.components) {
-        const auto relative = fs::path(spec.name) / spec.config_file;
-        const auto path     = relative.generic_string();
-        check_declaration(index, spec, path);
-        const auto config = read_metadata(source, relative);
-        for (const auto & [field, expected] : spec.required_fields.items()) {
-            if (!config.contains(field) || config.at(field) != expected) {
-                throw std::runtime_error(path + ": expected " + field + " = " + expected.dump());
-            }
-        }
+void inspect_pipeline_metadata(const std::filesystem::path & source, std::ostream & out) {
+    const model::PipelineMetadata metadata(source);
+    auto                          components = Json::object();
+    for (const auto & spec : metadata.spec().components) {
+        metadata.read_component(spec);
+        const auto path = (std::filesystem::path(spec.name) / spec.config_file).generic_string();
         components[spec.name] =
             Json{ { "library", spec.library }, { "class", spec.class_name }, { "config", path } };
     }
-    for (const auto & [name, value] : index.items()) {
-        if (!components.contains(name) && name != "_class_name" && name != "_blocks_class_name" &&
-            name != "_diffusers_version") {
-            throw std::runtime_error("model_index.json: unknown component " + Json(name).dump());
-        }
-    }
-    out << Json{ { "pipeline", pipeline },
+    metadata.reject_unknown_components();
+    out << Json{ { "pipeline", metadata.spec().class_name },
                  { "components", std::move(components) },
                  { "weights_verified", false },
                  { "inference_supported", false } }

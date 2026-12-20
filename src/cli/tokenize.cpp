@@ -2,7 +2,7 @@
 
 #include "arguments.hpp"
 #include "checkpoint_source.hpp"
-#include "tokenizer/tokenizer.hpp"
+#include "tokenizer/tokenizer_registry.hpp"
 
 #include <nlohmann/json.hpp>
 #include <nlohmann/json_fwd.hpp>
@@ -11,9 +11,10 @@
 namespace duckinfer::cli {
 
 void tokenize_text(const TokenizeArguments & arguments, std::ostream & out) {
-    const model::Tokenizer tokenizer(resolve_tokenizer_file(arguments.source));
-    const auto             token_ids    = tokenizer.encode(arguments.text);
-    const auto             decoded_text = tokenizer.decode(token_ids);
+    const auto config       = resolve_tokenization_config(arguments.source);
+    const auto encoder      = model::load_prompt_encoder(config);
+    const auto token_ids    = encoder.encode(arguments.text);
+    const auto decoded_text = encoder.decode(token_ids);
 
     if (arguments.output == TokenizeOutput::DecodedText) {
         out << decoded_text << '\n';
