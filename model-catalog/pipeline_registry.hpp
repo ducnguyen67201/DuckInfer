@@ -14,6 +14,8 @@ struct PipelineComponent {
     std::string_view class_name;
     std::string_view config_file;
     nlohmann::json   required_fields;
+    // Only explicitly registered components support a model.safetensors.index.json weight map.
+    bool             indexed_safetensors = false;
 };
 
 struct PipelineSpec {

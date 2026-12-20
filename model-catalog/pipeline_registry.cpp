@@ -27,7 +27,8 @@ PipelineSpec resolve_pipeline(std::string_view class_name) {
           "Qwen3VLForConditionalGeneration",
           "config.json",
           { { "model_type", "qwen3_vl" },
-            { "architectures", { "Qwen3VLForConditionalGeneration" } } } },
+            { "architectures", { "Qwen3VLForConditionalGeneration" } } },
+          true },
         // The fast tokenizer uses the base tokenizer's serialized class name.
         { "tokenizer",
           "transformers",

@@ -209,6 +209,10 @@ To support another model type, implement its `read_config` and `validate_weights
 
 `Checkpoint` owns the host buffer for one `model.safetensors` file. Tensor views expose names, shapes, and bytes in their stored BF16, FP16, or FP32 type. [Checkpoint loading issue](https://github.com/ducnguyen67201/DuckInfer/issues/11)
 
+[Local H3 inspection](/README.md#inspect-minimax-h3-metadata-offline) can instead build a component [tensor index](/src/model/tensor_index.hpp) from `model.safetensors.index.json` and the shard headers. Each entry records the shard name, dtype, shape, absolute file offset and byte length. The inspector checks membership, ranges and the declared total size when present. It requests only metadata from the files. The byte counters describe application reads of the index and shards, excluding pipeline configs and OS read-ahead.
+
+The index and each shard header are limited to 4 MiB each and 16 MiB combined, including header lengths. The component accepts up to 1,024 regular, local shards and 65,536 tensor names. Use a stable snapshot during inspection. Shard filenames must be simple basenames in the component directory. The CLI rejects symlinks below the snapshot root.
+
 `inspect-checkpoint` accepts an existing directory or a public Hugging Face `owner/model` ID. For a model ID, DuckInfer resolves `main` to a commit on the first run. It checks `config.json` before fetching weights from that same commit. The download is staged and validated before DuckInfer publishes the snapshot. Subsequent runs reuse the selected revision, even if `main` has moved. [Download and cache issue](https://github.com/ducnguyen67201/DuckInfer/issues/17)
 
 The cache defaults to `~/Library/Caches/DuckInfer` on macOS, `$XDG_CACHE_HOME/duckinfer` or `~/.cache/duckinfer` on Linux, and `%LOCALAPPDATA%\DuckInfer\Cache` on Windows. To pass a missing relative local path in `owner/model` form, start it with `./`. [Manage cached models and override the cache location](/README.md#manage-cached-models)

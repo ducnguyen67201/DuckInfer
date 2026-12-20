@@ -179,6 +179,27 @@ def check_pipeline_metadata(binary, fixture, env):
         empty = subprocess.run([*command, ""], cwd=model, env=env, capture_output=True, timeout=5)
         assert read_output(empty, "stderr", 1), empty
 
+        # Only component inspection should require the shard index.
+        component = [binary, "inspect-checkpoint", "--component", "text_encoder"]
+        missing = run_command([*component, model], env)
+        assert b"model.safetensors.index.json" in read_output(missing, "stderr", 1), missing
+        for args in ([], [""], ["--metadata-only"], [model, "extra"]):
+            assert b"Usage:" in read_output(run_command([*component, *args], env), "stderr", 1)
+
+        encoder = model / "text_encoder"
+        shard = "model-00001-of-00001.safetensors"
+        weights = {"weight_map": {"scale": shard}, "metadata": {"total_size": 4}}
+        (encoder / "model.safetensors.index.json").write_text(json.dumps(weights), encoding="utf-8")
+        header = json.dumps({"scale": {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]}}).encode()
+        (encoder / shard).write_bytes(len(header).to_bytes(8, "little") + header + bytes(4))
+        indexed = json.loads(read_machine_output([*component, model], env))
+        assert indexed["component"] == "text_encoder" and indexed["headers_checked"], indexed
+        assert indexed["weight_bytes"] == 4 and indexed["payload_bytes_requested"] == 0, indexed
+        assert not indexed["weights_verified"] and not indexed["inference_supported"], indexed
+        for name in ("transformer", "../text_encoder"):
+            rejected = run_command([binary, "inspect-checkpoint", "--component", name, model], env)
+            assert b"Unsupported weight component" in read_output(rejected, "stderr", 1), rejected
+
 
 def write_cached_model(cache):
     revision = "0123456789abcdef0123456789abcdef01234567"
