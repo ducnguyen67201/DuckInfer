@@ -96,18 +96,20 @@ std::unique_ptr<model::Checkpoint> load_generation_checkpoint(
     return load_checkpoint_source(source, check, download_generation_config);
 }
 
-std::filesystem::path resolve_tokenizer_file(const std::filesystem::path & source) {
+model::ModelConfig resolve_tokenization_config(const std::filesystem::path & source) {
     const auto model_id = hugging_face_model_id(source);
-    if (!model_id) {
-        return source / "tokenizer.json";
+    if (!model_id ||
+        std::filesystem::symlink_status(source).type() != std::filesystem::file_type::not_found) {
+        return model::local_tokenization_config(source);
     }
 
     CheckpointDownloadProgress progress;
-    return model::load_hugging_face_tokenizer(
+    auto                       file = model::load_hugging_face_tokenizer(
         *model_id,
         model::default_checkpoint_cache(),
         download_with_progress(progress)
     );
+    return { std::move(file), model::PLAIN_TEXT, {} };
 }
 
 std::filesystem::path resolve_chat_tokenizer_snapshot(const std::filesystem::path & source) {

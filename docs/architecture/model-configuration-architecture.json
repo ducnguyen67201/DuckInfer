@@ -1,0 +1,317 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "DuckInfer · Model configuration and registries for PR 4",
+    "locale": "en",
+    "output": "model-configuration-architecture.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/ducnguyen67201/DuckInfer.git",
+      "revision": "50cc02fbf0eb193550aa8ba259ea267094d679d4"
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "cli",
+      "type": "frontend",
+      "label": "DuckInfer CLI",
+      "sublabel": "Pick the operation",
+      "tag": "Existing",
+      "emphasis": false,
+      "sources": [
+        {
+          "path": "src/main.cpp",
+          "line": 152,
+          "end_line": 158,
+          "label": "Parse the tokenize command"
+        },
+        {
+          "path": "src/cli/tokenize.cpp",
+          "line": 13,
+          "end_line": 28,
+          "label": "Existing command and output"
+        },
+        {
+          "path": "src/main.cpp",
+          "line": 141,
+          "end_line": 145,
+          "label": "Decoder checkpoint inspection"
+        }
+      ],
+      "explanation": "The command requests an operation. The proposed CLI removes the local H3 switch and leaves model selection to the resolver."
+    },
+    {
+      "id": "inputs",
+      "type": "external",
+      "label": "Model files",
+      "sublabel": "Local root or Hub ID",
+      "tag": "Untrusted",
+      "emphasis": false,
+      "sources": [
+        {
+          "path": "src/cli/checkpoint_source.cpp",
+          "line": 24,
+          "end_line": 30,
+          "label": "Local directory takes precedence"
+        },
+        {
+          "path": "src/cli/checkpoint_source.cpp",
+          "line": 99,
+          "end_line": 111,
+          "label": "Ordinary tokenizer source"
+        },
+        {
+          "path": "src/cli/inspect_checkpoint.cpp",
+          "line": 64,
+          "end_line": 104,
+          "label": "Bounded metadata reader"
+        }
+      ],
+      "explanation": "A local directory wins over an owner/repo name. Only local roots participate in pipeline discovery in PR 4. Existing Hub requests still resolve a single tokenizer file."
+    },
+    {
+      "id": "config",
+      "type": "backend",
+      "label": "ModelConfig",
+      "sublabel": "Invalid index stops here",
+      "tag": "PR 4 · proposed",
+      "emphasis": true,
+      "sources": [
+        {
+          "path": "src/cli/checkpoint_source.cpp",
+          "line": 24,
+          "end_line": 30,
+          "label": "Local directory takes precedence"
+        },
+        {
+          "path": "src/cli/inspect_checkpoint.cpp",
+          "line": 137,
+          "end_line": 150,
+          "label": "Current root and class checks"
+        },
+        {
+          "path": "src/cli/checkpoint_source.cpp",
+          "line": 99,
+          "end_line": 111,
+          "label": "Ordinary tokenizer source"
+        }
+      ],
+      "explanation": "Proposed PR 4 step for tokenization. Read only the metadata needed by the operation. Local model_index.json selects the pipeline registry. Only a missing index allows the local plain route. A Hub ID keeps its current single-file lookup."
+    },
+    {
+      "id": "pipeline",
+      "type": "backend",
+      "label": "Pipeline registry",
+      "sublabel": "Resolve the pipeline class",
+      "tag": "Extend in PR 4",
+      "emphasis": true,
+      "sources": [
+        {
+          "path": "model-catalog/pipeline_registry.cpp",
+          "line": 18,
+          "end_line": 36,
+          "label": "H3 tokenizer declaration"
+        },
+        {
+          "path": "model-catalog/pipeline_registry.hpp",
+          "line": 10,
+          "end_line": 25,
+          "label": "Existing pipeline metadata contract"
+        },
+        {
+          "path": "src/cli/inspect_checkpoint.cpp",
+          "line": 107,
+          "end_line": 132,
+          "label": "Check component declarations"
+        }
+      ],
+      "explanation": "The catalog already names the H3 tokenizer. Add a text profile key and validate only the required components for tokenization. The inspection command still checks the full list."
+    },
+    {
+      "id": "decoder",
+      "type": "backend",
+      "label": "Decoder registry",
+      "sublabel": "config.json · model_type",
+      "tag": "Existing · Qwen2 and Llama",
+      "emphasis": false,
+      "sources": [
+        {
+          "path": "src/model/checkpoint.cpp",
+          "line": 79,
+          "end_line": 98,
+          "label": "Decoder config reader"
+        },
+        {
+          "path": "model-catalog/model_registry.cpp",
+          "line": 50,
+          "end_line": 66,
+          "label": "Decoder family lookup"
+        },
+        {
+          "path": "src/cli/inspect_checkpoint.cpp",
+          "line": 179,
+          "end_line": 190,
+          "label": "Opening a full decoder checkpoint"
+        }
+      ],
+      "explanation": "Decoder loading uses config.json and model_type. The CLI tokenizer can work without decoding or loading a model. A later change can reuse the same configuration interface for serving."
+    },
+    {
+      "id": "text",
+      "type": "backend",
+      "label": "Tokenizer registry",
+      "sublabel": "Loader and prompt policy",
+      "tag": "PR 4 · proposed",
+      "emphasis": true,
+      "sources": [
+        {
+          "path": "src/tokenizer/tokenizer.cpp",
+          "line": 126,
+          "end_line": 158,
+          "label": "Tokenizer lifetime and methods"
+        },
+        {
+          "path": "model-catalog/pipeline_registry.cpp",
+          "line": 18,
+          "end_line": 36,
+          "label": "H3 tokenizer declaration"
+        },
+        {
+          "path": "model-catalog/pipeline_registry.hpp",
+          "line": 10,
+          "end_line": 25,
+          "label": "Existing pipeline metadata contract"
+        }
+      ],
+      "explanation": "Two registered profiles use the same tokenizer engine. Plain text uses a root tokenizer file. H3 uses the nested files, ordered special markers and text-only validation. Both profiles are compiled into DuckInfer."
+    },
+    {
+      "id": "codec",
+      "type": "backend",
+      "label": "Shared tokenizer",
+      "sublabel": "C++ API and Rust codec",
+      "tag": "Existing",
+      "emphasis": false,
+      "sources": [
+        {
+          "path": "src/tokenizer/tokenizer.cpp",
+          "line": 126,
+          "end_line": 158,
+          "label": "Tokenizer lifetime and methods"
+        },
+        {
+          "path": "src/tokenizer/src/lib.rs",
+          "line": 117,
+          "end_line": 155,
+          "label": "Shared Rust tokenizer"
+        }
+      ],
+      "explanation": "The selected loader creates one owned tokenizer. Its prompt handler validates the input before encoding. The same instance decodes the IDs."
+    },
+    {
+      "id": "result",
+      "type": "frontend",
+      "label": "CLI output",
+      "sublabel": "IDs and text or --decode",
+      "tag": "Existing",
+      "emphasis": false,
+      "sources": [
+        {
+          "path": "src/cli/tokenize.cpp",
+          "line": 13,
+          "end_line": 28,
+          "label": "Existing command and output"
+        }
+      ],
+      "explanation": "Keep the JSON fields token_ids and decoded_text. With --decode the CLI prints the decoded text alone."
+    }
+  ],
+  "connections": [
+    {
+      "id": "cli-config",
+      "from": "cli",
+      "to": "config",
+      "label": "tokenize · source",
+      "variant": "emphasis"
+    },
+    {
+      "id": "inputs-config",
+      "from": "inputs",
+      "to": "config",
+      "label": "Source metadata",
+      "variant": "security"
+    },
+    {
+      "id": "config-pipeline",
+      "from": "config",
+      "to": "pipeline",
+      "label": "Local index · _class_name",
+      "variant": "emphasis"
+    },
+    {
+      "id": "config-text",
+      "from": "config",
+      "to": "text",
+      "label": "Index absent or Hub ID",
+      "variant": "default"
+    },
+    {
+      "id": "cli-decoder",
+      "from": "cli",
+      "to": "decoder",
+      "label": "Via Checkpoint",
+      "variant": "default"
+    },
+    {
+      "id": "pipeline-text",
+      "from": "pipeline",
+      "to": "text",
+      "label": "H3 text profile",
+      "variant": "emphasis"
+    },
+    {
+      "id": "text-codec",
+      "from": "text",
+      "to": "codec",
+      "label": "Validated input",
+      "variant": "emphasis"
+    },
+    {
+      "id": "codec-result",
+      "from": "codec",
+      "to": "result",
+      "label": "IDs and text",
+      "variant": "emphasis"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "emerald",
+      "title": "Proposed PR 4",
+      "items": [
+        "Bold boxes change. The CLI needs no H3 flag.",
+        "Only tokenization uses the new route."
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Reject unsafe metadata",
+      "items": [
+        "A bad pipeline index stops loading.",
+        "Only catalog entries select code and paths."
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Existing behavior",
+      "items": [
+        "Decoder loading stays separate.",
+        "Tokenization opens no model weights."
+      ]
+    }
+  ]
+}

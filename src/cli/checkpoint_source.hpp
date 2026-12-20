@@ -2,6 +2,7 @@
 #define DUCKINFER_CLI_CHECKPOINT_SOURCE_HPP
 
 #include "model/checkpoint.hpp"
+#include "model/model_config.hpp"
 
 #include <filesystem>
 #include <memory>
@@ -20,8 +21,8 @@ std::unique_ptr<model::Checkpoint> load_generation_checkpoint(
     const model::CheckpointConfigCheck & check = {}
 );
 
-// Plain tokenization needs tokenizer.json. Chat also needs the snapshot's template settings.
-std::filesystem::path resolve_tokenizer_file(const std::filesystem::path & source);
+// Local pipeline discovery stays offline. Hub IDs still fetch only the root tokenizer.
+model::ModelConfig resolve_tokenization_config(const std::filesystem::path & source);
 
 std::filesystem::path resolve_chat_tokenizer_snapshot(const std::filesystem::path & source);
 

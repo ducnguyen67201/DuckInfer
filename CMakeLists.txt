@@ -35,6 +35,7 @@ add_library(duckinfer_checkpoint STATIC
     src/model/dense_decoder_config.cpp
     src/model/hugging_face_checkpoint.cpp
     src/model/llama/llama_checkpoint.cpp
+    src/model/model_config.cpp
     src/model/qwen2/qwen2_checkpoint.cpp
     src/model/safetensors.cpp
 )
@@ -163,6 +164,13 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_libraries(duckinfer_tokenizer PRIVATE m rt util)
 endif()
 
+# Compose catalog-selected handlers above the independent tokenizer and checkpoint libraries.
+add_library(duckinfer_prompt_encoder STATIC
+    src/tokenizer/h3_prompt.cpp
+    src/tokenizer/tokenizer_registry.cpp
+)
+target_link_libraries(duckinfer_prompt_encoder PUBLIC duckinfer_checkpoint duckinfer_tokenizer)
+
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     include(FetchContent)
     if(POLICY CMP0135)
@@ -222,7 +230,7 @@ target_link_libraries(duckinfer PRIVATE
     duckinfer_https
     duckinfer_decoder_backends
     duckinfer_terminal_color
-    duckinfer_tokenizer
+    duckinfer_prompt_encoder
     nlohmann_json::nlohmann_json
     ${DUCKINFER_LIBUV_TARGET}
 )
@@ -339,7 +347,7 @@ if(BUILD_TESTING)
     set_tests_properties(hugging_face_checkpoint PROPERTIES LABELS integration)
 
     add_executable(duckinfer_tokenizer_test tests/tokenizer_test.cpp)
-    target_link_libraries(duckinfer_tokenizer_test PRIVATE duckinfer_tokenizer nlohmann_json::nlohmann_json)
+    target_link_libraries(duckinfer_tokenizer_test PRIVATE duckinfer_prompt_encoder)
     add_test(NAME tokenizer COMMAND duckinfer_tokenizer_test)
     set_tests_properties(tokenizer PROPERTIES LABELS unit)
 

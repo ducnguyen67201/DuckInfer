@@ -387,7 +387,7 @@ model::DeviceSpec parse_device(std::string_view value) {
 }
 
 std::optional<TokenizeArguments> parse_tokenize_arguments(std::span<const char * const> arguments) {
-    if (arguments.size() != 2 && arguments.size() != 3) {
+    if ((arguments.size() != 2 && arguments.size() != 3) || !is_option_value(arguments.front())) {
         return std::nullopt;
     }
 

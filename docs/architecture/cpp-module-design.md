@@ -227,6 +227,20 @@ Host loading was verified on macOS with Qwen2.5-0.5B-Instruct in BF16 and with F
 
 `tokenize` accepts a directory or a public Hugging Face model ID with a compatible `tokenizer.json`. A Hub tokenizer shares the same revision cache as its checkpoint. DuckInfer backfills missing files from that revision whether the tokenizer or weights were downloaded first. A cached tokenizer also works for model architectures outside the checkpoint registry. [Inspect tokenization](/README.md#inspect-tokenization)
 
+### Model configuration and registries
+
+![The tokenize command resolves the source, selects a text profile and passes validated text to the shared tokenizer. Decoder loading follows a separate path through Checkpoint.](/docs/architecture/model-configuration-architecture.svg)
+
+[Editable diagram source](/docs/architecture/model-configuration-architecture.json) · [Architecture overview](/docs/architecture/README.md)
+
+**Decision and status.** On December 20, 2026, Duc approved phases 4A–4C in the DuckInfer project chat by requesting implementation of the model configuration plan. The bold boxes show the approved changes implemented for standalone tokenization. Serving, decoder loading and deployment remain unchanged.
+
+1. The [source resolver](/src/cli/checkpoint_source.cpp) prefers a local directory, even when its name looks like a Hub ID. A local `model_index.json` selects a [pipeline](/model-catalog/pipeline_registry.cpp) by `_class_name`. Only a missing index allows the plain root `tokenizer.json` path.
+2. [`ModelConfig`](/src/model/model_config.hpp) owns the tokenizer path, text profile and additional markers. Tokenization validates the index and tokenizer component. [Full metadata inspection](/README.md#inspect-minimax-h3-metadata-offline) checks every component.
+3. The [tokenizer registry](/src/tokenizer/tokenizer_registry.hpp) pairs a vocabulary loader with a prompt handler once per load. Pipelines can share a vocabulary and apply different prompt rules. This avoids a CLI flag for each model and keeps tokenizer-only directories usable without a decoder config.
+
+For [H3 text prompts](/README.md#minimax-h3-text-prompts), the [H3 implementation](/src/tokenizer/h3_prompt.cpp) registers the seven missing markers in configuration order, preserves existing token IDs and rejects vision placeholders. It encodes the original text without a chat template. Tokenization stops before the Qwen3-VL encoder and media generation.
+
 ## Tensor storage
 
 `ExecutionBackend` prepares a `BackendTensor` from a checkpoint `TensorView`. The tensor carries its shape, dtype, and logical byte size. `MetalBackend` copies the host bytes into an owned shared Metal buffer on macOS. Readback uses a GPU copy into a second shared buffer and waits for completion before returning the tensor bytes. [`@/src/backend/execution_backend.hpp`](/src/backend/execution_backend.hpp) · [`@/src/backend/metal_backend.cpp`](/src/backend/metal_backend.cpp) · [Issue #12](https://github.com/ducnguyen67201/DuckInfer/issues/12)

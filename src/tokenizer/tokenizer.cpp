@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <ios>
+#include <limits>
 #include <memory>
 #include <span>
 #include <stdexcept>
@@ -30,8 +31,13 @@ struct TokenizerIds {
 
 // Rust owns the returned buffers until their matching release function is called.
 extern "C" {
-TokenizerHandle *
-duckinfer_tokenizer_load(const char * json, std::size_t size, TokenizerBytes * error) noexcept;
+TokenizerHandle * duckinfer_tokenizer_load(
+    const char *     json,
+    std::size_t      size,
+    const char *     specials,
+    std::size_t      specials_size,
+    TokenizerBytes * error
+) noexcept;
 TokenizerIds duckinfer_tokenizer_encode(
     const TokenizerHandle * handle,
     const char *            text,
@@ -94,7 +100,11 @@ template <typename Buffer, void (*Release)(Buffer) noexcept> class TokenizerBuff
 using OwnedTokenizerBytes = TokenizerBuffer<TokenizerBytes, duckinfer_tokenizer_release_bytes>;
 using OwnedTokenizerIds   = TokenizerBuffer<TokenizerIds, duckinfer_tokenizer_release_ids>;
 
-std::string read_tokenizer_file(const std::filesystem::path & path, const std::string & filename) {
+std::string read_tokenizer_file(
+    const std::filesystem::path & path,
+    const std::string &           filename,
+    std::uintmax_t                max_bytes = std::numeric_limits<std::uintmax_t>::max()
+) {
     std::ifstream file(path, std::ios::binary | std::ios::ate);
     if (!file) {
         throw std::runtime_error("Could not open tokenizer file '" + filename + "'");
@@ -103,6 +113,10 @@ std::string read_tokenizer_file(const std::filesystem::path & path, const std::s
     const auto size = static_cast<std::streamoff>(file.tellg());
     if (!std::in_range<std::size_t>(size) || !std::in_range<std::streamsize>(size)) {
         throw std::runtime_error("Invalid size for tokenizer file '" + filename + "'");
+    }
+
+    if (static_cast<std::uintmax_t>(size) > max_bytes) {
+        throw std::runtime_error("Tokenizer file '" + filename + "' exceeds the size limit");
     }
 
     std::string json(static_cast<std::size_t>(size), '\0');
@@ -123,11 +137,24 @@ void check_tokenizer_error(const OwnedTokenizerBytes & error, std::string_view a
 
 }  // namespace
 
-Tokenizer::Tokenizer(const std::filesystem::path & tokenizer_file) {
-    const auto                filename = storage::path_to_utf8(tokenizer_file);
-    const auto                json     = read_tokenizer_file(tokenizer_file, filename);
-    TokenizerBytes            error{};
-    auto *                    handle = duckinfer_tokenizer_load(json.data(), json.size(), &error);
+Tokenizer::Tokenizer(const std::filesystem::path & tokenizer_file) :
+    Tokenizer(tokenizer_file, {}, std::numeric_limits<std::uintmax_t>::max()) {}
+
+Tokenizer::Tokenizer(
+    const std::filesystem::path & tokenizer_file,
+    std::string_view              special_tokens_json,
+    std::uintmax_t                max_bytes
+) {
+    const auto     filename = storage::path_to_utf8(tokenizer_file);
+    const auto     json     = read_tokenizer_file(tokenizer_file, filename, max_bytes);
+    TokenizerBytes error{};
+    auto *         handle = duckinfer_tokenizer_load(
+        json.data(),
+        json.size(),
+        special_tokens_json.data(),
+        special_tokens_json.size(),
+        &error
+    );
     const OwnedTokenizerBytes load_error(error);
     handle_.reset(handle, duckinfer_tokenizer_release);
     check_tokenizer_error(load_error, "Could not load tokenizer file '" + filename + "'");
