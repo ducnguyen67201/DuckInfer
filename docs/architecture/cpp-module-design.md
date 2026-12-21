@@ -28,6 +28,10 @@ The gateway computes usage from the size of the encoded prompt and the generated
 
 The engine owns the prepared decoder for the server’s lifetime. The gateway loads the model’s tokenizer and template once at startup.
 
+#### Planned media handlers
+
+[`ImageHandler`, `VideoHandler` and `AudioHandler`](/src/gateway/media_handlers.hpp) are unregistered placeholders. Each returns HTTP 400 without starting a job or opening a stream. The [proposed model router](https://github.com/ducnguyen67201/DuckInfer/issues/112) should expose a media task only when its pipeline can run.
+
 #### Concurrent HTTP chat streams
 
 ![Approved issue #78 design. Two HTTP clients use one ZeroMQ connection for generation commands, cancellations, and replies. The original engine design rotated individual decode turns across active requests.](/docs/architecture/concurrent-http-chat-architecture.svg)
