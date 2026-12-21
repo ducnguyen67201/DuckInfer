@@ -124,6 +124,7 @@ WeightLease WeightStore::acquire(std::string_view name, const std::stop_token & 
         payload->bytes = std::make_unique_for_overwrite<std::byte[]>(length);
         check_cancelled(stop);
         requested_ += length;
+        // std::istream::read predates std::byte and takes char*, so we cast only the buffer pointer.
         if (!file.read(
                 reinterpret_cast<char *>(payload->bytes.get()),
                 static_cast<std::streamsize>(length)
