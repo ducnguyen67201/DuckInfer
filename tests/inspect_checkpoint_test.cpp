@@ -1,6 +1,7 @@
 #include "cli/inspect_checkpoint.hpp"
 
 #include "checkpoint_fixture.hpp"
+#include "cli/arguments.hpp"
 #include "model/safetensors.hpp"
 #include "model/tensor_index.hpp"
 
@@ -107,7 +108,10 @@ Json write_h3_fixture(const fs::path & root) {
 }
 
 void inspect_encoder(const fs::path & root, std::ostream & out) {
-    duckinfer::cli::inspect_pipeline_component(root, "text_encoder", out);
+    duckinfer::cli::inspect_pipeline_component(
+        { .source = root, .component = "text_encoder" },
+        out
+    );
 }
 
 std::size_t write_shard(const fs::path & path, const std::string & header, std::size_t payload) {

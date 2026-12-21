@@ -79,7 +79,7 @@ std::uint32_t parse_utilization(std::string_view value) {
     return ppm;
 }
 
-std::size_t parse_kv_bytes(std::string_view value) {
+std::size_t parse_mib(std::string_view option, std::string_view value) {
     std::size_t  mib         = 0;
     const auto * begin       = value.data();
     const auto * end         = begin + value.size();
@@ -87,7 +87,7 @@ std::size_t parse_kv_bytes(std::string_view value) {
     if (error != std::errc{} || next != end || mib == 0 ||
         mib > std::numeric_limits<std::size_t>::max() / BYTES_PER_MIB) {
         throw std::invalid_argument(
-            "--cpu-kv-cache-mib expects a positive integer in MiB within the addressable range"
+            std::string(option) + " expects a positive integer in MiB within the addressable range"
         );
     }
     return mib * BYTES_PER_MIB;
@@ -222,7 +222,7 @@ bool consume_memory_option(
     if (option == UTILIZATION_OPTION) {
         memory.utilization_ppm = parse_utilization(arguments[1]);
     } else {
-        memory.kv_bytes = parse_kv_bytes(arguments[1]);
+        memory.kv_bytes = parse_mib(option, arguments[1]);
     }
     arguments = arguments.subspan(2);
     return true;
@@ -253,7 +253,8 @@ void print_usage(std::ostream & out, const Palette & palette) {
         << "  duckinfer " << palette.apply(Style::Accent, "inspect-checkpoint")
         << " --metadata-only <local-directory>\n"
         << "  duckinfer " << palette.apply(Style::Accent, "inspect-checkpoint")
-        << " --component text_encoder <local-directory>\n"
+        << " --component text_encoder [--tensor <name> [--max-tensor-mib <MiB>]] "
+           "<local-directory>\n"
         << "  ";
     print_generate_tokens_syntax(out, palette);
     out << "\n  duckinfer " << palette.apply(Style::Accent, "tokenize")
@@ -386,6 +387,38 @@ model::DeviceSpec parse_device(std::string_view value) {
     }
     device.index = index;
     return device;
+}
+
+std::optional<ComponentArguments> parse_component_arguments(std::span<const char * const> arguments
+) {
+    if (arguments.size() < 2 || !is_option_value(arguments.front()) ||
+        !is_option_value(arguments.back())) {
+        return std::nullopt;
+    }
+    ComponentArguments result{ .source    = arguments.back(),
+                               .component = arguments.front(),
+                               .tensor    = std::nullopt };
+    arguments       = arguments.subspan(1, arguments.size() - 2);
+    bool seen_limit = false;
+    while (!arguments.empty()) {
+        if (arguments.size() < 2 || !is_option_value(arguments[1])) {
+            return std::nullopt;
+        }
+        const std::string_view option = arguments[0];
+        if (option == "--tensor" && !result.tensor) {
+            result.tensor = arguments[1];
+        } else if (option == "--max-tensor-mib" && !seen_limit) {
+            result.max_tensor_bytes = parse_mib(option, arguments[1]);
+            seen_limit              = true;
+        } else {
+            return std::nullopt;
+        }
+        arguments = arguments.subspan(2);
+    }
+    if (seen_limit && !result.tensor) {
+        return std::nullopt;
+    }
+    return result;
 }
 
 std::optional<TokenizeArguments> parse_tokenize_arguments(std::span<const char * const> arguments) {

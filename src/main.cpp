@@ -140,15 +140,16 @@ int main(int argc, char ** argv) {
         }
         if (first_argument == "inspect-checkpoint" && args.size() >= 3 &&
             std::string_view(args[2]) == "--component") {
-            if (args.size() != 5 || !duckinfer::cli::is_option_value(args[3]) ||
-                !duckinfer::cli::is_option_value(args[4])) {
+            const auto command = duckinfer::cli::parse_component_arguments(args.subspan(3));
+            if (!command) {
                 duckinfer::cli::print_usage(std::cerr, diagnostics);
                 return EXIT_FAILURE;
             }
-            duckinfer::cli::inspect_pipeline_component(args[4], args[3], std::cout);
+            duckinfer::cli::inspect_pipeline_component(*command, std::cout);
             return EXIT_SUCCESS;
         }
-        if (first_argument == "inspect-checkpoint" && args.size() == 3) {
+        if (first_argument == "inspect-checkpoint" && args.size() == 3 &&
+            duckinfer::cli::is_option_value(args[2])) {
             duckinfer::cli::inspect_checkpoint(args[2], std::cout);
             return EXIT_SUCCESS;
         }

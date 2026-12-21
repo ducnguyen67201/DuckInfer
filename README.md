@@ -175,6 +175,16 @@ To check the local text encoder shards, add the [weight index](https://huggingfa
 
 The [shard inspector](/docs/architecture/cpp-module-design.md#model-checkpoints) compares the index with every referenced SafeTensors header. It reports tensor and shard counts, byte totals and `payload_bytes_requested: 0`. It does not verify weight values or enable inference. Only `text_encoder` is supported.
 
+To read one tensor, pass its exact name from the weight map.
+
+```sh
+./build/duckinfer inspect-checkpoint --component text_encoder \
+  --tensor model.language_model.layers.12.self_attn.q_proj.weight \
+  --max-tensor-mib 128 ./MiniMax-H3
+```
+
+The inspector checks the payload against the limit (default 128 MiB) before allocation. It reports the shard, byte range, shape, dtype and first, middle and last values. `peak_weight_bytes` covers the tensor payload. `live_weight_bytes` returns to zero when the inspector releases it. This limit is independent of serving memory settings.
+
 ### Generate tokens on CPU
 
 ```sh

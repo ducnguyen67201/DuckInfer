@@ -1,20 +1,20 @@
 #include "inspect_checkpoint.hpp"
 
+#include "arguments.hpp"
 #include "checkpoint_source.hpp"
 #include "model/checkpoint.hpp"
 #include "model/safetensors.hpp"
 #include "model/tensor_index.hpp"
+#include "model/weight_store.hpp"
 #include "pipeline_registry.hpp"
 
 #include <algorithm>
-#include <array>
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
 #include <ios>
 #include <nlohmann/json.hpp>
 #include <nlohmann/json_fwd.hpp>
-#include <optional>
 #include <ostream>
 #include <stdexcept>
 #include <string>
@@ -49,12 +49,13 @@ template <typename Config> Json describe_config(const Config & config) {
 }
 
 Json describe_tensor(const model::TensorView & tensor) {
-    const auto       elements = tensor.bytes.size() / model::tensor_element_size(tensor.dtype);
-    const std::array samples{
-        model::tensor_value(tensor, 0),
-        model::tensor_value(tensor, elements / 2),
-        model::tensor_value(tensor, elements - 1),
-    };
+    const auto elements = tensor.bytes.size() / model::tensor_element_size(tensor.dtype);
+    auto       samples  = Json::array();
+    if (elements != 0) {
+        samples = { model::tensor_value(tensor, 0),
+                    model::tensor_value(tensor, elements / 2),
+                    model::tensor_value(tensor, elements - 1) };
+    }
     return Json{
         { "name", tensor.name },
         { "shape", tensor.shape },
@@ -136,19 +137,7 @@ void check_declaration(
     }
 }
 
-void add_component_index(
-    Json &                      report,
-    const fs::path &            source,
-    const model::PipelineSpec & definition,
-    std::string_view            component
-) {
-    const auto spec =
-        std::ranges::find(definition.components, component, &model::PipelineComponent::name);
-    if (spec == definition.components.end() || !spec->indexed_safetensors) {
-        throw std::runtime_error("Unsupported weight component: " + std::string(component));
-    }
-    const auto index          = model::read_tensor_index(source / spec->name);
-    report["component"]       = spec->name;
+void describe_index(Json & report, const model::TensorIndex & index) {
     report["index_checked"]   = true;
     report["headers_checked"] = true;
     report["shard_count"]     = index.shard_count;
@@ -159,7 +148,47 @@ void add_component_index(
     report["payload_bytes_requested"]  = index.payload_bytes_requested;
 }
 
-Json pipeline_report(const fs::path & source, std::optional<std::string_view> component) {
+void sample_tensor(Json & report, model::WeightStore & store, std::string_view name) {
+    const auto   lease    = store.acquire(name);
+    const auto & view     = lease.view();
+    const auto & entry    = store.index().tensors.at(view.name);
+    auto         tensor   = describe_tensor(view);
+    tensor["shard"]       = entry.shard;
+    tensor["file_offset"] = entry.file_offset;
+    tensor["byte_length"] = entry.length;
+    report["tensor"]      = std::move(tensor);
+}
+
+void add_component_index(
+    Json &                      report,
+    const model::PipelineSpec & definition,
+    const ComponentArguments &  arguments
+) {
+    const auto components = definition.components;
+    const auto spec =
+        std::ranges::find(components, arguments.component, &model::PipelineComponent::name);
+    if (spec == components.end() || !spec->indexed_safetensors) {
+        throw std::runtime_error(
+            "Unsupported weight component: " + std::string(arguments.component)
+        );
+    }
+    report["component"]  = spec->name;
+    const auto directory = arguments.source / spec->name;
+    if (arguments.tensor) {
+        auto store =
+            model::WeightStore::open(directory, arguments.max_tensor_bytes, *arguments.tensor);
+        describe_index(report, store.index());
+        sample_tensor(report, store, *arguments.tensor);
+        report["max_tensor_bytes"]        = arguments.max_tensor_bytes;
+        report["payload_bytes_requested"] = store.payload_bytes_requested();
+        report["peak_weight_bytes"]       = store.peak_bytes();
+        report["live_weight_bytes"]       = store.live_bytes();
+    } else {
+        describe_index(report, model::read_tensor_index(directory));
+    }
+}
+
+Json pipeline_report(const fs::path & source, const ComponentArguments * component) {
     const auto index = read_metadata(source, "model_index.json");
     if (!index.contains("_class_name") || !index.at("_class_name").is_string()) {
         throw std::runtime_error("model_index.json: expected string _class_name");
@@ -198,22 +227,18 @@ Json pipeline_report(const fs::path & source, std::optional<std::string_view> co
                  { "weights_verified", false },
                  { "inference_supported", false } };
     if (component) {
-        add_component_index(report, source, definition, *component);
+        add_component_index(report, definition, *component);
     }
     return report;
 }
 }  // namespace
 
 void inspect_pipeline_metadata(const fs::path & source, std::ostream & out) {
-    out << pipeline_report(source, std::nullopt).dump() << '\n';
+    out << pipeline_report(source, nullptr).dump() << '\n';
 }
 
-void inspect_pipeline_component(
-    const fs::path & source,
-    std::string_view component,
-    std::ostream &   out
-) {
-    out << pipeline_report(source, component).dump() << '\n';
+void inspect_pipeline_component(const ComponentArguments & arguments, std::ostream & out) {
+    out << pipeline_report(arguments.source, &arguments).dump() << '\n';
 }
 
 void inspect_checkpoint(const std::filesystem::path & source, std::ostream & out) {

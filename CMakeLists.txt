@@ -38,6 +38,7 @@ add_library(duckinfer_checkpoint STATIC
     src/model/qwen2/qwen2_checkpoint.cpp
     src/model/safetensors.cpp
     src/model/tensor_index.cpp
+    src/model/weight_store.cpp
 )
 target_include_directories(duckinfer_checkpoint PUBLIC src model-catalog)
 target_link_libraries(duckinfer_checkpoint PUBLIC nlohmann_json::nlohmann_json PRIVATE duckinfer_storage)
@@ -321,6 +322,11 @@ if(BUILD_TESTING)
     target_link_libraries(duckinfer_cpu_normalization_test PRIVATE duckinfer_cpu_decoder)
     add_test(NAME cpu_normalization COMMAND duckinfer_cpu_normalization_test)
     set_tests_properties(cpu_normalization PROPERTIES LABELS unit)
+
+    add_executable(duckinfer_weight_store_test tests/weight_store_test.cpp)
+    target_link_libraries(duckinfer_weight_store_test PRIVATE duckinfer_checkpoint)
+    add_test(NAME weight_store COMMAND duckinfer_weight_store_test)
+    set_tests_properties(weight_store PROPERTIES LABELS unit)
 
     add_executable(duckinfer_inspect_checkpoint_test
         tests/inspect_checkpoint_test.cpp
