@@ -5,11 +5,13 @@
 #include "cli/arguments.hpp"
 #include "model/cpu/memory_options.hpp"
 #include "model/device.hpp"
+#include "model/weight_format.hpp"
+#include "served_model.hpp"
 
 #include <uv.h>
 
-#include <algorithm>
 #include <array>
+#include <atomic>
 #include <csignal>
 #include <cstddef>
 #include <cstdint>
@@ -28,6 +30,7 @@ namespace {
 
 constexpr std::uint64_t    STARTUP_TIMEOUT_MS       = 5'000;
 constexpr std::uint64_t    MODEL_STARTUP_TIMEOUT_MS = 30ULL * 60 * 1'000;
+constexpr std::size_t      MAX_ENDPOINT_BYTES       = 128;
 constexpr std::string_view READY_PREFIX             = "Engine ready ";
 constexpr std::string_view LOOPBACK_PREFIX          = "tcp://127.0.0.1:";
 
@@ -105,6 +108,8 @@ class EngineProcess::Impl {
         watch_startup_signal(interrupt_, SIGINT);
         watch_startup_signal(terminate_, SIGTERM);
 
+        expect_model_ = model_source.has_value();
+
         // Start the engine in a separate process with the requested --device.
         // The engine resolves auto after reading the model's config.
         spawn(model_source, device, log_kv_cache, verbose, memory, format);
@@ -130,9 +135,14 @@ class EngineProcess::Impl {
         if (uv_is_active(reinterpret_cast<uv_handle_t *>(&child_)) == 0) {
             throw std::runtime_error("The engine process exited before startup completed");
         }
-        endpoint_ =
-            parse_ready_endpoint(std::string_view(readiness_line_.data(), readiness_length_));
+        const std::string_view record(readiness_.data(), readiness_length_);
+        endpoint_ = parse_ready_endpoint(record.substr(0, endpoint_length_));
         if (model_source) {
+            auto identity = record.substr(endpoint_length_ + 1);
+            if (identity.ends_with('\r')) {
+                identity.remove_suffix(1);
+            }
+            served_model_ = ServedModel::decode(identity, *model_source);
             const terminal_color::Palette diagnostics(stderr);
             std::cerr << diagnostics.apply(terminal_color::Style::Accent, "Engine PID:") << ' '
                       << child_.pid << '\n';
@@ -141,12 +151,17 @@ class EngineProcess::Impl {
         uv_close(reinterpret_cast<uv_handle_t *>(&startup_timer_), nullptr);
         uv_close(reinterpret_cast<uv_handle_t *>(&interrupt_), nullptr);
         uv_close(reinterpret_cast<uv_handle_t *>(&terminate_), nullptr);
+        running_     = true;
         loop_thread_ = std::thread([this] {
             uv_run(&loop_, UV_RUN_DEFAULT);
         });
     }
 
+    bool running() const { return running_.load(); }
+
     const std::string & endpoint() const { return endpoint_; }
+
+    const std::optional<ServedModel> & served_model() const { return served_model_; }
 
   private:
     void watch_startup_signal(uv_signal_t & watcher, int signal) {
@@ -235,22 +250,34 @@ class EngineProcess::Impl {
             uv_close(reinterpret_cast<uv_handle_t *>(stream), nullptr);
             self.finish_startup("The engine output closed before it reported readiness");
         } else if (length > 0 && !self.startup_complete_) {
-            self.receive_readiness(std::string_view(buffer->base, static_cast<std::size_t>(length))
-            );
+            const auto count = static_cast<std::size_t>(length);
+            self.receive_readiness({ buffer->base, count });
         }
     }
 
+    // A pipe read can split either line or deliver both together. Parse the
+    // bounded record after uv_run returns so exceptions never cross libuv.
     void receive_readiness(std::string_view chunk) {
-        const auto newline  = chunk.find('\n');
-        const auto fragment = chunk.substr(0, newline);
-        if (fragment.size() > readiness_line_.size() - readiness_length_) {
-            finish_startup("The engine readiness line exceeded the size limit");
-            return;
-        }
-        std::copy(fragment.begin(), fragment.end(), readiness_line_.data() + readiness_length_);
-        readiness_length_ += fragment.size();
-        if (newline != std::string_view::npos) {
-            finish_startup({});
+        for (const char byte : chunk) {
+            if (byte == '\n') {
+                if (!endpoint_received_) {
+                    endpoint_length_   = readiness_length_;
+                    endpoint_received_ = true;
+                } else {
+                    finish_startup({});
+                    return;
+                }
+                if (!expect_model_) {
+                    finish_startup({});
+                    return;
+                }
+            }
+            if ((!endpoint_received_ && readiness_length_ == MAX_ENDPOINT_BYTES) ||
+                readiness_length_ == readiness_.size()) {
+                finish_startup("The engine readiness record exceeded the size limit");
+                return;
+            }
+            readiness_[readiness_length_++] = byte;
         }
     }
 
@@ -265,7 +292,8 @@ class EngineProcess::Impl {
     }
 
     static void on_exit(uv_process_t * process, std::int64_t exit_status, int signal) {
-        auto & self = *static_cast<Impl *>(process->data);
+        auto & self   = *static_cast<Impl *>(process->data);
+        self.running_ = false;
         uv_close(reinterpret_cast<uv_handle_t *>(process), nullptr);
         const bool exited_successfully = exit_status == 0 && signal == 0;
         self.finish_startup(
@@ -309,12 +337,20 @@ class EngineProcess::Impl {
     uv_async_t            stop_{};
     uv_process_t          child_{};
     std::thread           loop_thread_;
+    std::atomic_bool      running_{ false };
     std::array<char, 256> output_buffer_{};
-    std::array<char, 128> readiness_line_{};
-    std::size_t           readiness_length_ = 0;
-    bool                  startup_complete_ = false;
-    std::string_view      startup_error_;
-    std::string           endpoint_;
+
+    // Allow a separator after the address and a trailing CR on Windows.
+    std::array<char, MAX_ENDPOINT_BYTES + ServedModel::MAX_RECORD_BYTES + 2> readiness_{};
+
+    std::size_t                endpoint_length_   = 0;
+    bool                       endpoint_received_ = false;
+    bool                       expect_model_      = false;
+    std::optional<ServedModel> served_model_;
+    std::size_t                readiness_length_ = 0;
+    bool                       startup_complete_ = false;
+    std::string_view           startup_error_;
+    std::string                endpoint_;
 };
 
 void EngineProcess::initialize(int argc, char ** argv) {
@@ -337,6 +373,14 @@ EngineProcess::~EngineProcess() = default;
 
 const std::string & EngineProcess::endpoint() const {
     return impl_->endpoint();
+}
+
+bool EngineProcess::running() const {
+    return impl_->running();
+}
+
+const std::optional<ServedModel> & EngineProcess::served_model() const {
+    return impl_->served_model();
 }
 
 }  // namespace duckinfer

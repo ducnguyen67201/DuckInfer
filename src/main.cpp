@@ -2,6 +2,7 @@
 #include "cli/checkpoint_source.hpp"
 #include "cli/generate_tokens.hpp"
 #include "cli/inspect_checkpoint.hpp"
+#include "cli/kv_cache_log.hpp"
 #include "cli/models.hpp"
 #include "cli/tokenize.hpp"
 #include "engine/engine.hpp"
@@ -9,16 +10,23 @@
 #include "gateway/chat_completions_handler.hpp"
 #include "gateway/gateway.hpp"
 #include "model/device.hpp"
+#include "model/family_config.hpp"
+#include "model/generation_task.hpp"
+#include "model/weight_format.hpp"
+#include "model_registry.hpp"
 #include "server/engine_process.hpp"
+#include "server/served_model.hpp"
 #include "terminal_color.hpp"
 
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <filesystem>
 #include <iostream>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -34,7 +42,7 @@ namespace {
 using duckinfer::terminal_color::Palette;
 using duckinfer::terminal_color::Style;
 
-std::optional<duckinfer::ModelRunner> prepare_model(
+std::optional<duckinfer::Engine::LoadedModel> prepare_model(
     const std::optional<std::string> & model,
     duckinfer::model::DeviceSpec       device,
     duckinfer::model::WeightFormat     format
@@ -48,9 +56,10 @@ std::optional<duckinfer::ModelRunner> prepare_model(
     const auto check_config    = [&](const duckinfer::model::FamilyConfig & config) {
         selected_device = duckinfer::resolve_decoder_device(config, device, format);
     };
-    const auto checkpoint = duckinfer::cli::load_generation_checkpoint(*model, check_config);
+    const auto   snapshot   = duckinfer::cli::load_generation_checkpoint(*model, check_config);
+    const auto & checkpoint = snapshot.checkpoint;
 #ifdef DUCKINFER_HAS_METAL
-    auto runner = [&]() {
+    auto runner = [&] {
         if (format != duckinfer::model::WeightFormat::Fp32) {
             return duckinfer::ModelRunner(*checkpoint, selected_device, format);
         }
@@ -75,7 +84,14 @@ std::optional<duckinfer::ModelRunner> prepare_model(
         std::cerr << "Weight quantization: " << duckinfer::model::weight_format_name(format)
                   << '\n';
     }
-    return runner;
+    return duckinfer::Engine::LoadedModel{
+        std::move(runner),
+        {
+            *model,
+            std::string(checkpoint->model_type()),
+            std::filesystem::canonical(snapshot.snapshot_path),
+        },
+    };
 }
 
 void run_engine(const duckinfer::cli::EngineArguments & command) {
@@ -98,18 +114,27 @@ void run_engine(const duckinfer::cli::EngineArguments & command) {
 }
 
 std::optional<duckinfer::ChatCompletionsHandler>
-prepare_chat_handler(const std::optional<std::string> & model, const Palette & diagnostics) {
+prepare_chat(const std::optional<duckinfer::ServedModel> & model, const Palette & diagnostics) {
     if (!model) {
         return std::nullopt;
     }
+    const auto & family = duckinfer::model::resolve_checkpoint_handler(model->family);
+    if (!family.supports(duckinfer::model::GenerationTask::Chat)) {
+        throw std::invalid_argument("The loaded model family does not support chat");
+    }
+
     try {
-        const auto snapshot = duckinfer::cli::resolve_chat_tokenizer_snapshot(*model);
-        return duckinfer::ChatCompletionsHandler(*model, snapshot);
+        const auto snapshot =
+            duckinfer::cli::resolve_chat_tokenizer_snapshot(model->public_id, model->snapshot);
+        return duckinfer::ChatCompletionsHandler(snapshot);
+    } catch (const std::invalid_argument &) {
+        // Refuse a mismatched binding even when chat could otherwise be disabled.
+        throw;
     } catch (const std::exception & error) {
         std::cerr << diagnostics.apply(Style::Warning, "HTTP chat unavailable:") << ' '
                   << error.what() << '\n';
-        return std::nullopt;
     }
+    return std::nullopt;
 }
 
 }  // namespace
@@ -181,10 +206,8 @@ int main(int argc, char ** argv) {
                 serve_options->memory,
                 serve_options->format
             );
-            const duckinfer::Gateway                         gateway(engine.endpoint());
-            std::optional<duckinfer::ChatCompletionsHandler> chat_handler =
-                prepare_chat_handler(serve_options->model, diagnostics);
-            gateway.serve(serve_options->port, chat_handler);
+            auto chat = prepare_chat(engine.served_model(), diagnostics);
+            duckinfer::Gateway::serve(serve_options->port, engine, chat);
             return EXIT_SUCCESS;
         }
         if (first_argument == "engine") {

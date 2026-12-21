@@ -55,10 +55,12 @@ std::filesystem::path load_hugging_face_tokenizer(
 );
 
 // Chat needs the directory containing both tokenizer.json and tokenizer_config.json.
+// Supply the engine's snapshot to keep both files on its loaded revision even if main moves.
 std::filesystem::path load_hugging_face_chat_tokenizer_snapshot(
     std::string_view              repo_id,
     const std::filesystem::path & cache_root,
-    const CheckpointDownload &    download
+    const CheckpointDownload &    download,
+    const std::filesystem::path & pinned_snapshot = {}
 );
 
 }  // namespace duckinfer::model

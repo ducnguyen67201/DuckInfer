@@ -4,6 +4,7 @@
 #include "cli/kv_cache_log.hpp"
 #include "model/cpu/memory_options.hpp"
 #include "model_runner.hpp"
+#include "server/served_model.hpp"
 
 #include <cstddef>
 #include <optional>
@@ -48,7 +49,7 @@ class EngineEndpoint {
     zmq::socket_t  socket_{ context_, zmq::socket_type::router };
 };
 
-// Keeps the endpoint and optional model runner alive for the engine process.
+// Runs a standalone endpoint or a supervised engine with an optional loaded model.
 class Engine {
   public:
     explicit Engine(const std::string & endpoint);
@@ -56,18 +57,21 @@ class Engine {
     // Standalone mode listens at the supplied endpoint and serves fixed replies.
     void run(bool print_submit = false);
 
+    // Keep the identity from the same checkpoint used to construct the runner.
+    struct LoadedModel {
+        ModelRunner runner;
+        ServedModel identity;
+    };
+
     // The gateway starts this mode. Configure KV memory before announcing the bound address.
     static void run_supervised(
-        std::optional<ModelRunner> model_runner  = std::nullopt,
+        std::optional<LoadedModel> model         = std::nullopt,
         KVCacheLogging             cache_logging = KVCacheLogging::Off,
         model::cpu::MemoryOptions  memory        = {}
     );
 
   private:
-    explicit Engine(std::optional<ModelRunner> model_runner);
-
-    EngineEndpoint             engine_endpoint_;
-    std::optional<ModelRunner> model_runner_;
+    EngineEndpoint engine_endpoint_;
 };
 
 }  // namespace duckinfer

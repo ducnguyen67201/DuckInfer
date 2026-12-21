@@ -62,6 +62,12 @@ model_directory(const std::filesystem::path & cache_root, std::string_view model
 std::optional<std::filesystem::path> cached_snapshot_path(
     const std::filesystem::path & model_directory
 );
+// Check the loaded revision against the repository's cache directory without consulting main.
+void validate_pinned_snapshot(
+    const std::filesystem::path & cache_root,
+    std::string_view              model_id,
+    const std::filesystem::path & snapshot
+);
 std::filesystem::path
 prepare_snapshot_directory(const std::filesystem::path & staging, std::string_view revision);
 

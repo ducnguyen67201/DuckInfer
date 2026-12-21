@@ -3,6 +3,7 @@
 #include "gateway/gateway_endpoint.hpp"
 #include "gateway/generation_request.hpp"
 #include "gateway/media_handlers.hpp"
+#include "gateway/model_router.hpp"
 #include "protocol/messages.hpp"
 #include "sampling/sampling_config.hpp"
 #include "transport/http_message.hpp"
@@ -60,10 +61,12 @@ constexpr std::string_view TINY_REQUEST = R"json({
 HttpResponse reply_now(
     ChatCompletionsHandler &                 chat,
     std::string_view                         body,
-    const ChatCompletionsHandler::Generate & generate
+    const ChatCompletionsHandler::Generate & generate,
+    std::string                              public_id = "test-model"
 ) {
-    std::optional<HttpResponse> response;
-    chat.reply(body, generate, [&response](HttpResponse reply) {
+    std::optional<HttpResponse>  response;
+    const duckinfer::ModelRouter router({ chat.bind(std::move(public_id), generate) });
+    router.reply(body, [&response](HttpResponse reply) {
         expect(!response, "Chat sent multiple responses");
         response = std::move(reply);
     });
@@ -136,7 +139,7 @@ void test_media_placeholders() {
 void test_chat_completions(const std::filesystem::path & fixture) {
     write_tiny_chat_tokenizer(fixture);
     unsigned int                           calls = 0;
-    ChatCompletionsHandler                 chat("test-model", fixture);
+    ChatCompletionsHandler                 chat(fixture);
     const ChatCompletionsHandler::Generate generate =
         [&calls](
             const std::vector<std::uint32_t> &                 ids,
@@ -286,7 +289,7 @@ void test_chat_completions(const std::filesystem::path & fixture) {
 void serve_gated_chat_stream(const std::filesystem::path & fixture) {
     write_tiny_chat_tokenizer(fixture);
     boost::asio::io_context                                io;
-    ChatCompletionsHandler                                 chat("test-model", fixture);
+    ChatCompletionsHandler                                 chat(fixture);
     std::optional<ChatCompletionsHandler::StreamCallbacks> pending;
     const ChatCompletionsHandler::StreamGenerate           generate =
         [&pending](
@@ -306,7 +309,8 @@ void serve_gated_chat_stream(const std::filesystem::path & fixture) {
             return true;
         };
 
-    GatewayEndpoint endpoint(
+    const duckinfer::ModelRouter router({ chat.bind("test-model", {}, generate) });
+    GatewayEndpoint              endpoint(
         io,
         0,
         [](auto, auto) {
@@ -342,7 +346,7 @@ void serve_gated_chat_stream(const std::filesystem::path & fixture) {
                 respond({ HttpStatus::Ok, "{}" });
                 return;
             }
-            chat.reply(body, {}, std::move(respond), generate, std::move(stream));
+            router.reply(body, std::move(respond), std::move(stream));
         }
     );
     endpoint.start();
@@ -380,7 +384,7 @@ void test_mistral_boundary_tokens(const std::filesystem::path & fixture) {
     write_file(fixture / "tokenizer_config.json", config.dump());
 
     std::vector<std::uint32_t>             received;
-    ChatCompletionsHandler                 chat("mistral-test", fixture);
+    ChatCompletionsHandler                 chat(fixture);
     const ChatCompletionsHandler::Generate generate =
         [&received](
             std::vector<std::uint32_t> ids,
@@ -399,7 +403,7 @@ void test_mistral_boundary_tokens(const std::filesystem::path & fixture) {
     })json";
     constexpr std::array<std::uint32_t, 4> SINGLE_TURN_IDS{ 1, 3, 5, 4 };
     expect(
-        reply_now(chat, SINGLE_TURN, generate).status == HttpStatus::Ok,
+        reply_now(chat, SINGLE_TURN, generate, "mistral-test").status == HttpStatus::Ok,
         "The single-turn Mistral request failed"
     );
     expect(
@@ -417,7 +421,7 @@ void test_mistral_boundary_tokens(const std::filesystem::path & fixture) {
     })json";
     constexpr std::array<std::uint32_t, 9> MULTI_TURN_IDS{ 1, 3, 5, 4, 6, 2, 3, 7, 4 };
     expect(
-        reply_now(chat, MULTI_TURN, generate).status == HttpStatus::Ok,
+        reply_now(chat, MULTI_TURN, generate, "mistral-test").status == HttpStatus::Ok,
         "The multi-turn Mistral request failed"
     );
     expect(
@@ -437,7 +441,7 @@ void test_qwen_reference(const std::filesystem::path & fixture) {
         ]
     })json";
     bool                                   matched = false;
-    ChatCompletionsHandler                 chat(REPO_ID, fixture);
+    ChatCompletionsHandler                 chat(fixture);
     const ChatCompletionsHandler::Generate generate =
         [&matched](
             const std::vector<std::uint32_t> & ids,
@@ -457,7 +461,7 @@ void test_qwen_reference(const std::filesystem::path & fixture) {
             return true;
         };
     expect(
-        reply_now(chat, REQUEST, generate).status == HttpStatus::Ok && matched,
+        reply_now(chat, REQUEST, generate, REPO_ID).status == HttpStatus::Ok && matched,
         "Qwen chat input differs from the pinned Hugging Face IDs"
     );
     std::cout << "Matched 45 Qwen chat token IDs against the pinned Hugging Face reference\n";

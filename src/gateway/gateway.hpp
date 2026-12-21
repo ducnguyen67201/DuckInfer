@@ -14,6 +14,8 @@ struct Submit;
 
 namespace duckinfer {
 
+class EngineProcess;
+
 // Connects WebSocket prompts and HTTP chat requests to one local engine.
 class Gateway {
   public:
@@ -21,8 +23,12 @@ class Gateway {
 
     // Send one text request and wait for all of its reply events.
     std::string run(const protocol::Submit & request, std::chrono::milliseconds timeout) const;
-    // Borrows the handler until the server stops. An empty handler leaves chat unavailable.
-    void serve(std::uint16_t port, std::optional<ChatCompletionsHandler> & chat_handler) const;
+    // Borrow the supervised engine and its tokenizer until the server stops.
+    static void serve(
+        std::uint16_t                           port,
+        const EngineProcess &                   engine,
+        std::optional<ChatCompletionsHandler> & chat
+    );
 
   private:
     std::string engine_endpoint_;

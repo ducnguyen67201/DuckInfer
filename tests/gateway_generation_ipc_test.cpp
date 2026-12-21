@@ -9,6 +9,7 @@
 #include "model/device.hpp"
 #include "protocol/messages.hpp"
 #include "server/engine_process.hpp"
+#include "server/served_model.hpp"
 
 #include <zmq.h>
 
@@ -297,10 +298,45 @@ void test_cancelled_streams_free_queue_capacity(EngineWorker & worker) {
     );
 }
 
+void test_startup_record(const std::filesystem::path & fixture) {
+    const duckinfer::ServedModel identity{
+        "test/model",
+        "qwen2",
+        std::filesystem::canonical(fixture),
+    };
+    const auto reject = [](std::string_view record) {
+        try {
+            static_cast<void>(duckinfer::ServedModel::decode(record, "test/model"));
+        } catch (const std::runtime_error &) {
+            return;
+        }
+        throw std::runtime_error("Invalid startup identity was accepted");
+    };
+
+    auto metadata       = duckinfer::test::Json::parse(identity.encode());
+    metadata["version"] = 2;
+    reject(metadata.dump());
+    metadata["version"] = 1;
+    metadata["model"]   = "another/model";
+    reject(metadata.dump());
+    metadata["model"]    = identity.public_id;
+    metadata["snapshot"] = "../other";
+    reject(metadata.dump());
+    reject(std::string(duckinfer::ServedModel::MAX_RECORD_BYTES + 1, 'x'));
+    reject("{");
+}
+
 void test_gateway_results(std::string checkpoint_source) {
-    const EngineProcess engine(std::move(checkpoint_source));
-    EngineClient        direct(engine.endpoint());
-    EngineWorker        worker(
+    const EngineProcess engine(checkpoint_source);
+    const auto &        identity = engine.served_model();
+    expect(
+        engine.running() && identity && identity->public_id == checkpoint_source &&
+            identity->family == "qwen2" &&
+            identity->snapshot == std::filesystem::canonical(checkpoint_source),
+        "The engine did not identify the loaded model and snapshot"
+    );
+    EngineClient direct(engine.endpoint());
+    EngineWorker worker(
         engine.endpoint(),
         [](const protocol::Event &) {
         },
@@ -372,7 +408,14 @@ int main(int argc, char ** argv) {
                 const duckinfer::model::Checkpoint checkpoint{ std::filesystem::path(*options->model
                                                                ),
                                                                duckinfer::require_cpu_support };
-                return duckinfer::ModelRunner(checkpoint, options->device);
+                return duckinfer::Engine::LoadedModel{
+                    duckinfer::ModelRunner(checkpoint, options->device),
+                    {
+                        *options->model,
+                        std::string(checkpoint.model_type()),
+                        std::filesystem::canonical(*options->model),
+                    },
+                };
             }();
             duckinfer::Engine::run_supervised(
                 std::move(runner),
@@ -385,6 +428,7 @@ int main(int argc, char ** argv) {
             throw std::invalid_argument("Expected a local checkpoint fixture");
         }
         duckinfer::EngineProcess::initialize(argc, argv);
+        test_startup_record(args[1]);
         test_interleaved_prefill(args[1]);
         test_gateway_results(args[1]);
         return EXIT_SUCCESS;

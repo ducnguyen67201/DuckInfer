@@ -582,8 +582,6 @@ void EngineEndpoint::serve_socket(
 
 Engine::Engine(const std::string & endpoint) : engine_endpoint_(endpoint) {}
 
-Engine::Engine(std::optional<ModelRunner> model_runner) : model_runner_(std::move(model_runner)) {}
-
 void Engine::run(bool print_submit) {
     const Palette output(stdout);
     std::cout << output.apply(Style::Success, "Engine ready") << '\n' << std::flush;
@@ -591,13 +589,13 @@ void Engine::run(bool print_submit) {
 }
 
 void Engine::run_supervised(
-    std::optional<ModelRunner> model_runner,
+    std::optional<LoadedModel> model,
     KVCacheLogging             cache_logging,
     model::cpu::MemoryOptions  memory
 ) {
-    Engine     engine(std::move(model_runner));
-    auto *     runner = engine.model_runner_ ? &*engine.model_runner_ : nullptr;
-    const auto chunk_tokens =
+    EngineEndpoint endpoint;
+    auto *         runner = model ? &model->runner : nullptr;
+    const auto     chunk_tokens =
         runner != nullptr && runner->uses_cpu_decoder() ? cpu_prefill_chunk_tokens() : 0;
     if (runner != nullptr) {
         const auto plan = runner->configure_kv_memory(memory, kv_prefix_cache_bytes(), true);
@@ -612,8 +610,13 @@ void Engine::run_supervised(
                   << ModelRunner::EMBEDDING_WEIGHT_NAME << " (" << weights.byte_size() << " bytes, "
                   << model::safetensors_dtype_name(weights.dtype()) << ")\n";
     }
-    std::cout << "Engine ready " << engine.engine_endpoint_.bound_address() << '\n' << std::flush;
-    engine.engine_endpoint_.serve(FIXED_REPLY, runner, false, cache_logging, chunk_tokens);
+    // The first line stays compatible with the address-only demo server.
+    std::cout << "Engine ready " << endpoint.bound_address() << '\n';
+    if (model) {
+        std::cout << model->identity.encode() << '\n';
+    }
+    std::cout << std::flush;
+    endpoint.serve(FIXED_REPLY, runner, false, cache_logging, chunk_tokens);
 }
 
 }  // namespace duckinfer

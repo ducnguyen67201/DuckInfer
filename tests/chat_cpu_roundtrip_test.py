@@ -111,7 +111,34 @@ def read_through_first_text(response):
             return prefix
 
 
+def check_rejected_routes(port, model):
+    video = {"model": str(model), "task": "generate_video", "input": {"text": "Hello"}, "stream": True}
+    for request, field in (
+        (video, "task"),
+        (dict(video, model="MiniMaxAI/MiniMax-H3"), "model"),
+        (chat_body("unserved", "Hello", 1), "model"),
+    ):
+        with post_chat(port, request) as response:
+            assert response.status == HTTPStatus.BAD_REQUEST, (request, response.status)
+            assert response.getheader("Content-Type") == "application/json", response.headers
+            error = json.load(response)["error"]
+            assert error["type"] == "invalid_request_error" and field in error["message"], error
+
+
+def check_missing_tokenizer(port, model):
+    status, reply = complete(port, model, "Hello", 1, stream=True)
+    assert status == HTTPStatus.SERVICE_UNAVAILABLE and reply["error"]["type"] == "server_error", reply
+    # A known route checks availability before the handler validates chat options.
+    status, reply = complete(port, model, "Hello", 1, tools=[])
+    assert status == HTTPStatus.SERVICE_UNAVAILABLE, reply
+    # Only the configured chat route is unavailable. Invalid routes must still return 400.
+    check_rejected_routes(port, model)
+
+
 def check_unified_generation(port, model):
+    check_rejected_routes(port, model)
+    status, reply = complete(port, model, "Hello", 1, tools=[])
+    assert status == HTTPStatus.BAD_REQUEST and "tools" in reply["error"]["message"], reply
     flat = chat_body(model, "Hello", 2, temperature=0)
     status, expected = complete(port, model, "Hello", 2, temperature=0)
     assert status == HTTPStatus.OK, expected
@@ -441,6 +468,24 @@ def write_chat_model(fixture_writer, model, *, unknown_piece="[UNK]"):
     }), encoding="utf-8")
 
 
+def check_cached_route(binary, fixture_writer, cache):
+    # The HTTP client uses a Hub ID even though the engine opens a local revision.
+    model = "test-owner/tiny-qwen"
+    repo = cache / "models--test-owner--tiny-qwen"
+    revision = "a" * 40
+    snapshot = repo / "snapshots" / revision
+    snapshot.mkdir(parents=True)
+    write_chat_model(fixture_writer, snapshot)
+    (repo / "main").write_text(revision, encoding="ascii")
+    (snapshot / ".generation_config_missing").touch()
+
+    before = set(cache.rglob("*"))
+    logs = check_server(binary, model, check_unified_generation, device="cpu",
+                        env={**os.environ, "DUCKINFER_CACHE_DIR": str(cache)})
+    assert sum("Chat admitted" in line for line in logs) == 5, logs
+    assert set(cache.rglob("*")) == before, "Serving requests created unexpected model cache entries"
+
+
 def check_prefix_cache(binary, fixture_writer, model, device, *, extended=False):
     model.mkdir()
     write_chat_model(fixture_writer, model, unknown_piece=ESCAPED_TOKEN_PIECE if extended else "[UNK]")
@@ -651,9 +696,13 @@ def main():
         for mode in ("fp16", "bf16", "int8", "w8a16", "w8a8", "int4", "w4a16", "w4a8", "fp8", "fp64"):
             logs = check_server(args.binary, model, memory_options=("--quantization", mode))
             assert any(f"Weight quantization: {mode}" in line for line in logs), logs
-        logs = check_server(args.binary, model, check_unified_generation)
+        # Force the startup record across multiple 256-byte reads without changing the snapshot.
+        long_model_id = str(model) + "/." * 128
+        logs = check_server(args.binary, long_model_id, check_unified_generation)
         routes = [line for line in logs if "POST http://" in line]
         assert len(routes) == 1 and "/v1/chat/completions" in routes[0], routes
+        # Only the four valid JSON chats and one valid stream should reach the engine.
+        assert sum("Chat admitted" in line for line in logs) == 5, logs
         check_memory_colors(args.binary, model)
         disabled_logs = check_server(
             args.binary, model, env={**os.environ, PREFIX_CACHE_MIB: "0"}, device="cpu", verbose=True,
@@ -663,6 +712,12 @@ def main():
         assert sum("phase=prefilled" in line for line in disabled_logs) == 5, disabled_logs
         ram_logs = [line for line in disabled_logs if "CPU RAM request_id=" in line]
         assert len(ram_logs) == 5 and all("prefix_kv=disabled hit_pct=n/a" in line for line in ram_logs), ram_logs
+
+        (model / "tokenizer.json").unlink()
+        logs = check_server(args.binary, model, check_missing_tokenizer)
+        assert not any("Chat admitted" in line for line in logs), logs
+
+        check_cached_route(args.binary, args.fixture_writer, model / "cache")
         check_prefix_cache(args.binary, args.fixture_writer, prefix_model, "cpu", extended=True)
 
         gated_fixture = model / "gated"

@@ -2,10 +2,11 @@
 #define DUCKINFER_GATEWAY_CHAT_COMPLETIONS_HANDLER_HPP
 
 #include "gateway_endpoint.hpp"
+#include "generation_request.hpp"
+#include "model_router.hpp"
 #include "protocol/messages.hpp"
 #include "sampling/sampling_config.hpp"
 #include "tokenizer/tokenizer.hpp"
-#include "transport/http_message.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -13,7 +14,6 @@
 #include <functional>
 #include <memory>
 #include <string>
-#include <string_view>
 #include <vector>
 
 namespace duckinfer {
@@ -36,20 +36,20 @@ class ChatCompletionsHandler {
     using StreamGenerate = std::function<
         bool(std::vector<std::uint32_t>, std::uint32_t, SamplingConfig, StreamCallbacks)>;
 
-    ChatCompletionsHandler(std::string model_id, const std::filesystem::path & tokenizer_snapshot);
+    explicit ChatCompletionsHandler(const std::filesystem::path & tokenizer_snapshot);
 
-    // Parses the borrowed body now. Queued work can complete after reply() returns.
-    void reply(
-        std::string_view            body,
-        const Generate &            generate,
-        GatewayEndpoint::HttpReply  respond,
-        const StreamGenerate &      stream_generate = {},
-        GatewayEndpoint::HttpStream stream          = {}
-    );
-    static HttpResponse unavailable();
+    // The route borrows this handler. Both callbacks must target the same worker.
+    ServedRoute
+    bind(std::string public_id, Generate generate, StreamGenerate stream_generate = {}) &;
 
   private:
-    std::string                             model_id_;
+    void reply(
+        GenerationRequest           incoming,
+        const Generate &            generate,
+        GatewayEndpoint::HttpReply  respond,
+        const StreamGenerate &      stream_generate,
+        GatewayEndpoint::HttpStream stream
+    );
     model::ChatTemplate                     chat_template_;
     std::shared_ptr<const model::Tokenizer> tokenizer_;
     std::uint64_t                           next_completion_id_ = 1;
