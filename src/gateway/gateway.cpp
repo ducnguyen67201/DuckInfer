@@ -7,8 +7,11 @@
 #include "engine_client.hpp"
 #include "engine_worker.hpp"
 #include "gateway_endpoint.hpp"
+#include "model/generation_task.hpp"
+#include "model_router.hpp"
 #include "request_stream_router.hpp"
 #include "sampling/sampling_config.hpp"
+#include "server/engine_process.hpp"
 
 #include <uv.h>
 
@@ -87,9 +90,9 @@ std::string encode_event(const ClientRequestId & request_id, const protocol::Eve
 class GatewayServer {
   public:
     GatewayServer(
-        const std::string &                     engine_endpoint,
+        const EngineProcess &                   engine,
         std::uint16_t                           port,
-        std::optional<ChatCompletionsHandler> & chat_handler
+        std::optional<ChatCompletionsHandler> & chat
     ) :
         endpoint_(
             io_,
@@ -100,53 +103,17 @@ class GatewayServer {
             [this](ConnectionId connection) {
                 engine_worker_.discard(routes_.disconnect(connection));
             },
-            [this, &chat_handler](
+            [this](
                 std::string_view            body,
                 GatewayEndpoint::HttpReply  respond,
                 GatewayEndpoint::HttpStream stream
             ) {
-                if (!chat_handler.has_value()) {
-                    respond(ChatCompletionsHandler::unavailable());
-                    return;
-                }
-                chat_handler->reply(
-                    body,
-                    [this](
-                        std::vector<std::uint32_t>      token_ids,
-                        std::uint32_t                   max_new_tokens,
-                        SamplingConfig                  sampling,
-                        EngineWorker::GenerationHandler deliver
-                    ) {
-                        return enqueue_chat(
-                            std::move(token_ids),
-                            max_new_tokens,
-                            sampling,
-                            std::move(deliver)
-                        );
-                    },
-                    std::move(respond),
-                    [this](
-                        std::vector<std::uint32_t>              token_ids,
-                        std::uint32_t                           max_new_tokens,
-                        SamplingConfig                          sampling,
-                        ChatCompletionsHandler::StreamCallbacks stream_callbacks
-                    ) {
-                        return enqueue_chat(
-                            std::move(token_ids),
-                            max_new_tokens,
-                            sampling,
-                            std::move(stream_callbacks.finish),
-                            std::move(stream_callbacks.token),
-                            std::move(stream_callbacks.cancelled)
-                        );
-                    },
-                    std::move(stream)
-                );
+                model_router_.reply(body, std::move(respond), std::move(stream));
             }
         ),
         signals_(io_, SIGINT, SIGTERM),
         engine_worker_(
-            engine_endpoint,
+            engine.endpoint(),
             [this](protocol::Event event) {
                 boost::asio::post(io_, [this, event = std::move(event)] {
                     deliver_event(event);
@@ -160,7 +127,8 @@ class GatewayServer {
                     }
                 );
             }
-        ) {}
+        ),
+        model_router_(build_router(engine, chat)) {}
 
     void run() {
         signals_.async_wait([this](const auto & error, int) {
@@ -181,6 +149,53 @@ class GatewayServer {
     }
 
   private:
+    ModelRouter
+    build_router(const EngineProcess & engine, std::optional<ChatCompletionsHandler> & chat) {
+        const auto & model = engine.served_model();
+        if (!model) {
+            return ModelRouter({});
+        }
+        if (!chat) {
+            return ModelRouter({ { model->public_id, model::GenerationTask::Chat, {} } });
+        }
+
+        auto route = chat->bind(
+            model->public_id,
+            [this](
+                std::vector<std::uint32_t>      token_ids,
+                std::uint32_t                   max_new_tokens,
+                SamplingConfig                  sampling,
+                EngineWorker::GenerationHandler deliver
+            ) {
+                return enqueue_chat(
+                    std::move(token_ids),
+                    max_new_tokens,
+                    sampling,
+                    std::move(deliver)
+                );
+            },
+            [this](
+                std::vector<std::uint32_t>              token_ids,
+                std::uint32_t                           max_new_tokens,
+                SamplingConfig                          sampling,
+                ChatCompletionsHandler::StreamCallbacks stream_callbacks
+            ) {
+                return enqueue_chat(
+                    std::move(token_ids),
+                    max_new_tokens,
+                    sampling,
+                    std::move(stream_callbacks.finish),
+                    std::move(stream_callbacks.token),
+                    std::move(stream_callbacks.cancelled)
+                );
+            }
+        );
+        route.available = [&engine] {
+            return engine.running();
+        };
+        return ModelRouter({ std::move(route) });
+    }
+
     bool enqueue_chat(
         std::vector<std::uint32_t>              token_ids,
         std::uint32_t                           max_new_tokens,
@@ -287,6 +302,7 @@ class GatewayServer {
     boost::asio::signal_set signals_;
     std::uint64_t           next_chat_id_ = 1;
     EngineWorker            engine_worker_;
+    const ModelRouter       model_router_;
 };
 
 }  // namespace
@@ -301,9 +317,12 @@ std::string Gateway::run(const protocol::Submit & request, std::chrono::millisec
     return client.submit(request, timeout);
 }
 
-void Gateway::serve(std::uint16_t port, std::optional<ChatCompletionsHandler> & chat_handler)
-    const {
-    GatewayServer server(engine_endpoint_, port, chat_handler);
+void Gateway::serve(
+    std::uint16_t                           port,
+    const EngineProcess &                   engine,
+    std::optional<ChatCompletionsHandler> & chat
+) {
+    GatewayServer server(engine, port, chat);
     server.run();
 }
 

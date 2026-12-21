@@ -3,6 +3,8 @@
 #include "gateway_endpoint.hpp"
 #include "generation_request.hpp"
 #include "model/checkpoint_cache.hpp"
+#include "model/generation_task.hpp"
+#include "model_router.hpp"
 #include "protocol/messages.hpp"
 #include "sampling/sampling_config.hpp"
 #include "sampling/sampling_json.hpp"
@@ -119,13 +121,7 @@ bool read_include_usage(const Json & request, bool stream) {
     return options->value("include_usage", false);
 }
 
-ChatRequest prepare_chat_request(GenerationRequest request, std::string_view served_model) {
-    if (request.model != served_model) {
-        throw std::invalid_argument("The requested model does not match the served model");
-    }
-    if (request.task != "chat") {
-        throw std::invalid_argument("Unsupported task for this model. Expected chat");
-    }
+ChatRequest prepare_chat_request(GenerationRequest & request) {
     auto & input = request.input;
     if (input.size() != 1 || (!input.contains("text") && !input.contains("messages"))) {
         throw std::invalid_argument("Chat input requires exactly one of text or messages");
@@ -367,18 +363,38 @@ class ChatCompletionStream : public std::enable_shared_from_this<ChatCompletionS
 
 }  // namespace
 
-ChatCompletionsHandler::ChatCompletionsHandler(
-    std::string                   model_id,
-    const std::filesystem::path & tokenizer_snapshot
-) :
-    model_id_(std::move(model_id)),
+ChatCompletionsHandler::ChatCompletionsHandler(const std::filesystem::path & tokenizer_snapshot) :
     chat_template_(tokenizer_snapshot / model::checkpoint_cache::TOKENIZER_CONFIG_FILENAME),
     tokenizer_(std::make_shared<model::Tokenizer>(
         tokenizer_snapshot / model::checkpoint_cache::TOKENIZER_FILENAME
     )) {}
 
+ServedRoute ChatCompletionsHandler::bind(
+    std::string    public_id,
+    Generate       generate,
+    StreamGenerate stream_generate
+) & {
+    return {
+        std::move(public_id),
+        model::GenerationTask::Chat,
+        [this, generate = std::move(generate), stream_generate = std::move(stream_generate)](
+            GenerationRequest           request,
+            GatewayEndpoint::HttpReply  respond,
+            GatewayEndpoint::HttpStream stream
+        ) {
+            reply(
+                std::move(request),
+                generate,
+                std::move(respond),
+                stream_generate,
+                std::move(stream)
+            );
+        },
+    };
+}
+
 void ChatCompletionsHandler::reply(
-    std::string_view            body,
+    GenerationRequest           incoming,
     const Generate &            generate,
     GatewayEndpoint::HttpReply  respond,
     const StreamGenerate &      stream_generate,
@@ -386,33 +402,35 @@ void ChatCompletionsHandler::reply(
 ) {
     ChatRequest request;
     try {
-        request = prepare_chat_request(parse_generation_request(body), model_id_);
+        request = prepare_chat_request(incoming);
     } catch (const std::invalid_argument & error) {
         respond(http_error_response(HttpStatus::BadRequest, error.what()));
         return;
     }
 
+    if (request.stream && (!stream_generate || !stream.write || !stream.finish ||
+                           !stream.cancelled || !stream.watch_disconnect)) {
+        respond(http_error_response(HttpStatus::ServiceUnavailable, "Streaming chat is unavailable")
+        );
+        return;
+    }
+    if (!request.stream && !generate) {
+        respond(http_error_response(HttpStatus::ServiceUnavailable, "Chat is unavailable"));
+        return;
+    }
     const auto finish = std::make_shared<const GatewayEndpoint::HttpReply>(std::move(respond));
     try {
         const auto prompt             = chat_template_.render(request.messages.dump());
         auto       token_ids          = tokenizer_->encode(prompt);
         const auto prompt_token_count = token_ids.size();
         if (request.stream) {
-            if (!stream_generate || !stream.write || !stream.finish || !stream.cancelled ||
-                !stream.watch_disconnect) {
-                (*finish)(http_error_response(
-                    HttpStatus::ServiceUnavailable,
-                    "Streaming chat is unavailable"
-                ));
-                return;
-            }
             const auto usage_prompt_token_count =
                 request.include_usage ? std::optional{ prompt_token_count } : std::nullopt;
             const auto completion = std::make_shared<ChatCompletionStream>(
                 *finish,
                 std::move(stream),
                 tokenizer_->start_decode_stream(),
-                model_id_,
+                std::move(incoming.model),
                 next_completion_id_++,
                 usage_prompt_token_count
             );
@@ -424,7 +442,7 @@ void ChatCompletionsHandler::reply(
         GenerationCallback on_complete =
             [finish,
              tokenizer = tokenizer_,
-             model_id  = model_id_,
+             model_id  = std::move(incoming.model),
              completion_id,
              prompt_token_count](const protocol::GenerationResult & result) {
                 auto response = completion_response(
@@ -451,13 +469,6 @@ void ChatCompletionsHandler::reply(
         return;
     }
     (*finish)(unavailable_queue());
-}
-
-HttpResponse ChatCompletionsHandler::unavailable() {
-    return http_error_response(
-        HttpStatus::ServiceUnavailable,
-        "Chat completions require a served model with a chat tokenizer"
-    );
 }
 
 }  // namespace duckinfer

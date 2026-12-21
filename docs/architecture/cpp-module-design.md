@@ -18,19 +18,23 @@ The arrows show the intended dependencies within each process. The [concurrent s
 
 The [HTTP generation endpoint](/README.md#http-chat-completions) accepts chat history or an explicit task on the same URL. The [request parser](/src/gateway/generation_request.cpp) reads the body once into a [`GenerationRequest`](/src/gateway/generation_request.hpp) that owns the model ID, task, input, options and streaming flag. It moves top-level `messages` into `input.messages` and groups the remaining generation parameters under `options`. Mixed formats fail before tokenization.
 
+**December 21, 2026 · [Model routing #112](https://github.com/ducnguyen67201/DuckInfer/issues/112).** The [model registry](/model-catalog/model_registry.cpp) declares which tasks each family can run. The default is an empty list. Qwen2 and Llama declare `chat`. The [gateway](/src/gateway/gateway.cpp) binds the configured model ID, task, handler and worker at startup. This keeps unsupported requests out of chat code and prevents a request from triggering a model download.
+
+[`ModelRouter`](/src/gateway/model_router.cpp) looks up the exact `(model, task)` pair before tokenization. A messages request without a task defaults to `chat`. Startup rejects duplicate pairs. Unknown pairs return HTTP 400. A configured route with a missing tokenizer, stopped engine or full queue returns HTTP 503. The diagram below follows a successful chat request.
+
 ![The gateway tokenizes an HTTP chat request, sends prompt IDs to the engine over ZeroMQ, and returns decoded text as one JSON reply or as server-sent events.](/docs/architecture/http-chat-generation.svg)
 
-[`ChatCompletionsHandler`](/src/gateway/chat_completions_handler.hpp) checks the requested model against the one configured at startup and accepts only `chat`. It turns `input.text` into a user message, validates the history and options, renders the model’s `chat_template`, and encodes the prompt. The gateway assigns an internal request ID, such as `chat-1`, and submits it with the prompt token IDs and output token budget over loopback ZMQ. The worker posts events to the gateway I/O thread. The handler formats the JSON reply or SSE events for `GatewayEndpoint` to write to the client. The diagram’s source links point to the implementation before the handler files were renamed. [Editable request flow](/docs/architecture/http-chat-generation.json) · [HTTP entry point #34](https://github.com/ducnguyen67201/DuckInfer/issues/34)
+[`ChatCompletionsHandler`](/src/gateway/chat_completions_handler.hpp) turns `input.text` into a user message, validates the history and options, renders the model’s `chat_template`, and encodes the prompt. The gateway assigns an internal request ID, such as `chat-1`, and submits it with the prompt token IDs and output token budget over loopback ZMQ. The worker posts events to the gateway I/O thread. The handler formats the JSON reply or SSE events for `GatewayEndpoint` to write to the client. The diagram’s source links point to the implementation before the handler files were renamed. [Editable request flow](/docs/architecture/http-chat-generation.json) · [HTTP entry point #34](https://github.com/ducnguyen67201/DuckInfer/issues/34)
 
 For `stream: true`, the gateway detokenizes each update with the request’s decoder state, which buffers partial UTF-8 characters. It sends `text/event-stream` on the original HTTP connection. Each completion chunk uses the same public completion ID and creation time. [HTTP streaming issue #65](https://github.com/ducnguyen67201/DuckInfer/issues/65)
 
 The gateway computes usage from the size of the encoded prompt and the generated token IDs in the final engine reply. JSON replies always include these totals on success. Streams send them when the client requests `stream_options.include_usage`. [Request options and usage fields](/README.md#http-chat-completions)
 
-The engine owns the prepared decoder for the server’s lifetime. The gateway loads the model’s tokenizer and template once at startup.
+The [router tests](/tests/model_router_test.cpp) use two fake workers to check selection, replies and cancellation. Both request formats, JSON and SSE passed with the cached Qwen2.5-0.5B-Instruct checkpoint on macOS arm64 CPU. Linux, Windows and CUDA verification for routing is pending.
 
 #### Planned media handlers
 
-[`ImageHandler`, `VideoHandler` and `AudioHandler`](/src/gateway/media_handlers.hpp) are unregistered placeholders. Each returns HTTP 400 without starting a job or opening a stream. The [proposed model router](https://github.com/ducnguyen67201/DuckInfer/issues/112) should expose a media task only when its pipeline can run.
+[`ImageHandler`, `VideoHandler` and `AudioHandler`](/src/gateway/media_handlers.hpp) are unregistered placeholders. The router rejects media requests before calling a handler. DuckInfer can inspect MiniMax H3 metadata but cannot run its pipeline.
 
 #### Concurrent HTTP chat streams
 
@@ -247,7 +251,9 @@ Host loading was verified on macOS with Qwen2.5-0.5B-Instruct in BF16 and with F
 
 ## Cross-platform local startup
 
-The launcher starts the engine with a system-assigned loopback ZeroMQ port. When a model is selected, startup waits for device validation and model preparation. After the engine reports readiness, the launcher passes its resolved address to the gateway. It terminates and reaps the child on shutdown. [`@/src/server/engine_process.cpp`](/src/server/engine_process.cpp)
+The launcher starts the engine with a system-assigned loopback ZeroMQ port. The engine reports its address over a private startup pipe after device validation and model preparation. With `--model`, a second line carries a bounded, versioned [model identity](/src/server/served_model.hpp) with the public ID, validated family and resolved snapshot directory. The [launcher](/src/server/engine_process.cpp) checks that the ID matches the launch argument and reaps the child on shutdown.
+
+The engine owns the decoder. The gateway loads the tokenizer and chat template once from the [same snapshot](/src/cli/checkpoint_source.cpp), even if another process changes the cached Hub revision during startup. A mismatched directory fails startup. If the supervisor observes the engine exit, the router marks new chat requests unavailable.
 
 The default transport uses loopback TCP on macOS, Linux, and Windows. This avoids creating a temporary socket directory and lets the OS choose a free port. Direct filesystem-backed IPC remains available on ZeroMQ builds that support it. [Issue #4](https://github.com/ducnguyen67201/DuckInfer/issues/4) · [ZeroMQ local TCP addresses](https://libzmq.readthedocs.io/en/latest/zmq_tcp.html#assigning-a-local-address-to-a-socket)
 

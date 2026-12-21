@@ -2,6 +2,7 @@
 
 #include "checkpoint_fixture.hpp"
 #include "cli/arguments.hpp"
+#include "cli/checkpoint_source.hpp"
 #include "model/safetensors.hpp"
 #include "model/tensor_index.hpp"
 
@@ -251,6 +252,23 @@ void test_sharded_encoder() {
     }
 }
 
+void test_local_chat_snapshot() {
+    using duckinfer::cli::resolve_chat_tokenizer_snapshot;
+    const TemporaryDirectory loaded;
+    const TemporaryDirectory other;
+    const auto               pinned = fs::canonical(loaded.path());
+    expect(
+        resolve_chat_tokenizer_snapshot(loaded.path() / ".", pinned) == pinned,
+        "An equivalent local path must resolve to the loaded snapshot"
+    );
+    try {
+        static_cast<void>(resolve_chat_tokenizer_snapshot(other.path(), pinned));
+    } catch (const std::invalid_argument &) {
+        return;
+    }
+    throw std::runtime_error("Accepted a tokenizer from a different local checkpoint");
+}
+
 void test_pipeline_report() {
     const TemporaryDirectory snapshot;
     const auto &             root = snapshot.path();
@@ -429,6 +447,7 @@ int main(int argc, char ** argv) {
             write_h3_fixture(argv[2]);
             return EXIT_SUCCESS;
         }
+        test_local_chat_snapshot();
         test_pipeline_report();
         test_shard_metadata_limits();
         test_sharded_encoder();

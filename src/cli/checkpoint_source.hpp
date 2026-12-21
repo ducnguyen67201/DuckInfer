@@ -2,6 +2,7 @@
 #define DUCKINFER_CLI_CHECKPOINT_SOURCE_HPP
 
 #include "model/checkpoint.hpp"
+#include "model/hugging_face_checkpoint.hpp"
 
 #include <filesystem>
 #include <memory>
@@ -15,7 +16,7 @@ std::unique_ptr<model::Checkpoint> load_checkpoint(
     const model::CheckpointConfigCheck & check = {}
 );
 
-std::unique_ptr<model::Checkpoint> load_generation_checkpoint(
+model::CheckpointSnapshot load_generation_checkpoint(
     const std::filesystem::path &        source,
     const model::CheckpointConfigCheck & check = {}
 );
@@ -23,7 +24,11 @@ std::unique_ptr<model::Checkpoint> load_generation_checkpoint(
 // Plain tokenization needs tokenizer.json. Chat also needs the snapshot's template settings.
 std::filesystem::path resolve_tokenizer_file(const std::filesystem::path & source);
 
-std::filesystem::path resolve_chat_tokenizer_snapshot(const std::filesystem::path & source);
+// Always use the revision the engine loaded, even if the Hub cache advances.
+std::filesystem::path resolve_chat_tokenizer_snapshot(
+    const std::filesystem::path & source,
+    const std::filesystem::path & pinned_snapshot
+);
 
 }  // namespace duckinfer::cli
 

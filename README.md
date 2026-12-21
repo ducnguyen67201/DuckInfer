@@ -81,7 +81,7 @@ Enter the same model ID or path passed to `--model` and send a message. Use **Ne
 
 ### HTTP chat completions
 
-Use `POST /v1/chat/completions` for all HTTP generation requests. Set `model` to the ID or path passed to `serve --model`. The server runs one chat model at a time. Changing the request cannot load another model.
+Use `POST /v1/chat/completions` for all HTTP generation requests. Set `model` to the exact ID or path passed to `serve --model`, including case. Each server hosts one chat model. A request cannot load or download another model.
 
 Send `messages` with generation options at the top level. The task defaults to `chat`.
 
@@ -99,7 +99,9 @@ curl -sS http://127.0.0.1:8080/v1/chat/completions \
   -d '{"model":"Qwen/Qwen2.5-0.5B-Instruct","task":"chat","input":{"text":"What is 2 + 2?"},"options":{"max_tokens":8}}'
 ```
 
-With `input`, specify exactly one of `input.text` for a single user message or `input.messages` for chat history. Put `max_tokens`, [sampling fields](#token-sampling) and `stream_options` under `options`. Keep `stream` at the top level in both formats. Mixing the formats returns HTTP 400. Only text chat is available. The gateway rejects unsupported models, media tasks and tools before generation.
+With `input`, specify exactly one of `input.text` for a single user message or `input.messages` for chat history. Put `max_tokens`, [sampling fields](#token-sampling) and `stream_options` under `options`. Keep `stream` at the top level in both formats.
+
+The gateway rejects mixed formats, unknown models and media tasks with HTTP 400. For a matching chat request, it checks tokenizer and engine availability before validating chat options. An unavailable service or full queue returns HTTP 503. Unsupported chat options such as `tools` return HTTP 400 when chat is available.
 
 The gateway applies the model’s chat template, encodes the prompt, and sends token IDs to the engine. The response contains generated text in `choices[0].message.content`. Omit `stream` or set it to `false` for a single response. The optional `max_tokens` field defaults to 16 and accepts 1 through 128. [HTTP request flow](/docs/architecture/cpp-module-design.md#http-chat-generation)
 

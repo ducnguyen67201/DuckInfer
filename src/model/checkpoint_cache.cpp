@@ -289,6 +289,24 @@ std::optional<fs::path> cached_snapshot_path(const fs::path & model_directory) {
     return model_directory / SNAPSHOTS_DIRECTORY / revision;
 }
 
+void validate_pinned_snapshot(
+    const fs::path & cache_root,
+    std::string_view model_id,
+    const fs::path & snapshot
+) {
+    try {
+        const auto revision = storage::path_to_utf8(snapshot.filename());
+        const auto expected = model_directory(fs::canonical(cache_root), model_id) /
+                              SNAPSHOTS_DIRECTORY / checked_revision(revision);
+        if (fs::canonical(snapshot) == expected && fs::is_directory(snapshot)) {
+            return;
+        }
+    } catch (const std::runtime_error & error) {
+        throw std::invalid_argument(std::string("Invalid pinned snapshot: ") + error.what());
+    }
+    throw std::invalid_argument("Pinned snapshot does not match the model cache directory");
+}
+
 fs::path prepare_snapshot_directory(const fs::path & staging, std::string_view revision) {
     auto snapshot = staging / SNAPSHOTS_DIRECTORY / checked_revision(revision);
     fs::create_directories(snapshot);

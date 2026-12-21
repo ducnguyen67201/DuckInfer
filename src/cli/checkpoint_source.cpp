@@ -14,9 +14,9 @@
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
-#include <utility>
 
 namespace duckinfer::cli {
 namespace {
@@ -54,16 +54,17 @@ model::OptionalDownloadStatus download_generation_config(
     return model::OptionalDownloadStatus::Unavailable;
 }
 
-std::unique_ptr<model::Checkpoint> load_checkpoint_source(
+model::CheckpointSnapshot load_checkpoint_source(
     const std::filesystem::path &             source,
     const model::CheckpointConfigCheck &      check,
     const model::OptionalCheckpointDownload & optional_download
 ) {
     const auto model_id = hugging_face_model_id(source);
     if (!model_id) {
-        const auto mode = optional_download ? model::GenerationDefaultsMode::Read :
-                                              model::GenerationDefaultsMode::Skip;
-        return std::make_unique<model::Checkpoint>(source, check, mode);
+        const auto mode      = optional_download ? model::GenerationDefaultsMode::Read :
+                                                   model::GenerationDefaultsMode::Skip;
+        const auto directory = std::filesystem::canonical(source);
+        return { std::make_unique<model::Checkpoint>(directory, check, mode), directory };
     }
 
     CheckpointDownloadProgress progress;
@@ -79,17 +80,17 @@ std::unique_ptr<model::Checkpoint> load_checkpoint_source(
         std::cerr << palette.apply(terminal_color::Style::Success, "Checkpoint cached at") << ' '
                   << storage::path_to_utf8(snapshot.snapshot_path) << '\n';
     }
-    return std::move(snapshot.checkpoint);
+    return snapshot;
 }
 
 }  // namespace
 
 std::unique_ptr<model::Checkpoint>
 load_checkpoint(const std::filesystem::path & source, const model::CheckpointConfigCheck & check) {
-    return load_checkpoint_source(source, check, {});
+    return load_checkpoint_source(source, check, {}).checkpoint;
 }
 
-std::unique_ptr<model::Checkpoint> load_generation_checkpoint(
+model::CheckpointSnapshot load_generation_checkpoint(
     const std::filesystem::path &        source,
     const model::CheckpointConfigCheck & check
 ) {
@@ -110,17 +111,24 @@ std::filesystem::path resolve_tokenizer_file(const std::filesystem::path & sourc
     );
 }
 
-std::filesystem::path resolve_chat_tokenizer_snapshot(const std::filesystem::path & source) {
+std::filesystem::path resolve_chat_tokenizer_snapshot(
+    const std::filesystem::path & source,
+    const std::filesystem::path & pinned_snapshot
+) {
     const auto model_id = hugging_face_model_id(source);
     if (!model_id) {
-        return source;
+        if (std::filesystem::canonical(source) != pinned_snapshot) {
+            throw std::invalid_argument("Chat tokenizer and engine snapshots differ");
+        }
+        return pinned_snapshot;
     }
 
     CheckpointDownloadProgress progress;
     return model::load_hugging_face_chat_tokenizer_snapshot(
         *model_id,
         model::default_checkpoint_cache(),
-        download_with_progress(progress)
+        download_with_progress(progress),
+        pinned_snapshot
     );
 }
 

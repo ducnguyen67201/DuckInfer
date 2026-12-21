@@ -282,10 +282,18 @@ fs::path load_hugging_face_tokenizer(
 fs::path load_hugging_face_chat_tokenizer_snapshot(
     std::string_view           repo_id,
     const fs::path &           cache_root,
-    const CheckpointDownload & download
+    const CheckpointDownload & download,
+    const fs::path &           pinned_snapshot
 ) {
-    const auto snapshot = load_hugging_face_tokenizer(repo_id, cache_root, download).parent_path();
-    const auto config   = snapshot / cache::TOKENIZER_CONFIG_FILENAME;
+    fs::path snapshot;
+    if (pinned_snapshot.empty()) {
+        snapshot = load_hugging_face_tokenizer(repo_id, cache_root, download).parent_path();
+    } else {
+        cache::validate_pinned_snapshot(cache_root, repo_id, pinned_snapshot);
+        snapshot = pinned_snapshot;
+        ensure_tokenizer_file(repo_id, cache_root, download, snapshot);
+    }
+    const auto config = snapshot / cache::TOKENIZER_CONFIG_FILENAME;
     if (fs::is_regular_file(fs::symlink_status(config))) {
         return snapshot;
     }

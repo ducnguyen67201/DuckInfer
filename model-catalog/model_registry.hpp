@@ -2,6 +2,7 @@
 #define DUCKINFER_MODEL_MODEL_REGISTRY_HPP
 
 #include "model/family_config.hpp"
+#include "model/generation_task.hpp"
 #include "model/safetensors.hpp"
 
 #include <nlohmann/json_fwd.hpp>
@@ -14,6 +15,11 @@ namespace duckinfer::model {
 struct CheckpointHandler {
     FamilyConfig (*read_config)(const nlohmann::json & config);
     void (*validate_weights)(const FamilyConfig & config, std::span<const TensorView> weights);
+
+    // Task lists live in the static registry. Families opt into serving explicitly.
+    std::span<const GenerationTask> tasks{};
+
+    bool supports(GenerationTask task) const;
 };
 
 // Look up config.json's model_type in the built-in registry. Unknown types throw.

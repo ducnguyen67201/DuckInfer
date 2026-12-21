@@ -252,6 +252,50 @@ void test_cold_then_warm_chat_tokenizer_snapshot(const fs::path & cache) {
     expect_requests(requests, {});
 }
 
+void test_pinned_chat_tokenizer(const fs::path & cache) {
+    std::vector<std::string> requests;
+    const auto               download   = fake_download(requests);
+    const auto               checkpoint = load_hugging_face_checkpoint(REPO_ID, cache, download);
+    const auto &             pinned     = checkpoint.snapshot_path;
+    const auto model = duckinfer::model::checkpoint_cache::model_directory(cache, REPO_ID);
+
+    // Another process changes main after the engine has loaded its weights.
+    const std::string newer_revision(40, 'b');
+    write_file(model / "main", newer_revision);
+    requests.clear();
+    const auto snapshot =
+        load_hugging_face_chat_tokenizer_snapshot(REPO_ID, cache, download, pinned);
+    expect_requests(requests, { TOKENIZER_URL, TOKENIZER_CONFIG_URL });
+    expect(
+        snapshot == pinned && read_file(model / "main") == newer_revision,
+        "Loading pinned chat assets changed the active revision or the engine snapshot"
+    );
+    expect(
+        read_file(pinned / "tokenizer.json") == TOKENIZER_JSON &&
+            read_file(pinned / "tokenizer_config.json") == TOKENIZER_CONFIG_JSON,
+        "Chat assets did not land in the loaded checkpoint revision"
+    );
+
+    requests.clear();
+    const auto reject = [&](const fs::path & path) {
+        try {
+            static_cast<void>(
+                load_hugging_face_chat_tokenizer_snapshot(REPO_ID, cache, download, path)
+            );
+        } catch (const std::invalid_argument &) {
+            expect_requests(requests, {});
+            return;
+        }
+        throw std::runtime_error("Accepted a mismatched chat snapshot");
+    };
+    const auto other = cache / "models--test-owner--other" / "snapshots" / REVISION;
+    fs::create_directories(other);
+    reject(other);
+    const auto malformed = pinned.parent_path() / "not-a-revision";
+    fs::create_directories(malformed);
+    reject(malformed);
+}
+
 void test_chat_template_backfill(const fs::path & cache) {
     std::vector<std::string> requests;
     const auto               download  = fake_download(requests);
@@ -298,6 +342,7 @@ int main() {
         test_interrupted_tokenizer_download(directory.path() / "interrupted");
         test_malformed_tokenizer_download(directory.path() / "malformed");
         test_cold_then_warm_chat_tokenizer_snapshot(directory.path() / "cold-chat");
+        test_pinned_chat_tokenizer(directory.path() / "pinned-chat");
         test_chat_template_backfill(directory.path() / "chat-backfill");
         return EXIT_SUCCESS;
     } catch (const std::exception & error) {

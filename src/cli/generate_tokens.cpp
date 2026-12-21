@@ -199,7 +199,7 @@ bool generate_tokens(std::span<const char * const> arguments, std::ostream & out
         selected_device = resolve_decoder_device(config, options.device, options.format);
     };
     auto checkpoint =
-        load_generation_checkpoint(std::filesystem::path{ arguments[0] }, check_config);
+        load_generation_checkpoint(std::filesystem::path{ arguments[0] }, check_config).checkpoint;
     ModelRunner runner(*checkpoint, selected_device, options.format);
     checkpoint.reset();
     if (const auto plan = runner.configure_kv_memory(options.memory, 0, false)) {

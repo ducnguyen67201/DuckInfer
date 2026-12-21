@@ -4,6 +4,7 @@
 #include "model/cpu/memory_options.hpp"
 #include "model/device.hpp"
 #include "model/weight_format.hpp"
+#include "served_model.hpp"
 
 #include <memory>
 #include <optional>
@@ -29,7 +30,10 @@ class EngineProcess {
     ~EngineProcess();
 
     // Copy the address if it must outlive this EngineProcess.
-    const std::string & endpoint() const;
+    const std::string &                endpoint() const;
+    const std::optional<ServedModel> & served_model() const;
+    // False once the supervisor has observed the child exit.
+    bool                               running() const;
 
   private:
     class Impl;

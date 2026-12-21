@@ -206,11 +206,13 @@ add_executable(duckinfer
     src/gateway/gateway.cpp
     src/gateway/chat_completions_handler.cpp
     src/gateway/generation_request.cpp
+    src/gateway/model_router.cpp
     src/gateway/engine_client.cpp
     src/gateway/engine_worker.cpp
     src/gateway/request_stream_router.cpp
     src/gateway/gateway_endpoint.cpp
     src/server/engine_process.cpp
+    src/server/served_model.cpp
     src/engine/engine.cpp
     src/engine/model_runner.cpp
     src/engine/scheduler.cpp
@@ -356,10 +358,23 @@ if(BUILD_TESTING)
     add_test(NAME tokenizer_source COMMAND duckinfer_tokenizer_source_test)
     set_tests_properties(tokenizer_source PROPERTIES LABELS integration)
 
+    add_executable(duckinfer_model_router_test
+        tests/model_router_test.cpp
+        src/gateway/generation_request.cpp
+        src/gateway/model_router.cpp
+        src/transport/http_message.cpp
+    )
+    target_include_directories(duckinfer_model_router_test PRIVATE src)
+    target_link_libraries(duckinfer_model_router_test PRIVATE nlohmann_json::nlohmann_json)
+    target_compile_features(duckinfer_model_router_test PRIVATE cxx_std_20)
+    add_test(NAME model_router COMMAND duckinfer_model_router_test)
+    set_tests_properties(model_router PROPERTIES LABELS unit)
+
     add_executable(duckinfer_chat_completions_test
         tests/chat_completions_test.cpp
         src/gateway/chat_completions_handler.cpp
         src/gateway/generation_request.cpp
+        src/gateway/model_router.cpp
         src/gateway/gateway_endpoint.cpp
         src/protocol/messages.cpp
         src/transport/http_message.cpp
@@ -396,6 +411,7 @@ if(BUILD_TESTING)
         src/gateway/engine_worker.cpp
         src/protocol/messages.cpp
         src/server/engine_process.cpp
+        src/server/served_model.cpp
         src/transport/ipc_address.cpp
     )
     target_link_libraries(duckinfer_gateway_generation_ipc_test PRIVATE
