@@ -1,6 +1,7 @@
 #include "chat_completions_handler.hpp"
 
 #include "gateway_endpoint.hpp"
+#include "generation_request.hpp"
 #include "model/checkpoint_cache.hpp"
 #include "protocol/messages.hpp"
 #include "sampling/sampling_config.hpp"
@@ -23,6 +24,7 @@
 #include <string_view>
 #include <utility>
 #include <variant>
+#include <vector>
 
 namespace duckinfer {
 namespace {
@@ -32,7 +34,6 @@ using Json = nlohmann::json;
 constexpr std::uint32_t DEFAULT_GENERATION_TOKENS = 16;
 
 struct ChatRequest {
-    std::string    model_id;
     Json           messages;
     std::uint32_t  max_tokens;
     SamplingConfig sampling;
@@ -118,41 +119,45 @@ bool read_include_usage(const Json & request, bool stream) {
     return options->value("include_usage", false);
 }
 
-ChatRequest parse_chat_request(std::string_view body) {
-    auto request = Json::parse(body, nullptr, false);
-    if (!request.is_object() || body.find('\0') != std::string_view::npos) {
-        throw std::invalid_argument("Expected a JSON object");
+ChatRequest prepare_chat_request(GenerationRequest request, std::string_view served_model) {
+    if (request.model != served_model) {
+        throw std::invalid_argument("The requested model does not match the served model");
     }
-    const auto model_id = text_field(request, "model");
-    const auto messages = request.find("messages");
-    if (messages == request.end() || !messages->is_array() || messages->empty()) {
+    if (request.task != "chat") {
+        throw std::invalid_argument("Unsupported task for this model. Expected chat");
+    }
+    auto & input = request.input;
+    if (input.size() != 1 || (!input.contains("text") && !input.contains("messages"))) {
+        throw std::invalid_argument("Chat input requires exactly one of text or messages");
+    }
+    Json messages;
+    if (input.contains("text")) {
+        messages =
+            Json::array({ { { "role", "user" }, { "content", text_field(input, "text") } } });
+    } else {
+        messages = std::move(input["messages"]);
+    }
+    if (!messages.is_array() || messages.empty()) {
         throw std::invalid_argument("Expected a non-empty messages array");
     }
-    const auto stream_field = request.find("stream");
-    if (stream_field != request.end() && !stream_field->is_boolean()) {
-        throw std::invalid_argument("stream must be a boolean");
-    }
-    const bool stream          = stream_field != request.end() && stream_field->get<bool>();
-    auto       sampling_fields = Json::object();
-    for (const auto & field : request.items()) {
+    auto sampling_fields = Json::object();
+    for (const auto & field : request.options.items()) {
         const auto & name = field.key();
         if (sampling_json::is_field(name)) {
             sampling_fields[name] = field.value();
-        } else if (name != "model" && name != "messages" && name != "stream" &&
-                   name != "max_tokens" && name != "stream_options") {
+        } else if (name != "max_tokens" && name != "stream_options") {
             throw std::invalid_argument("Unsupported chat request field: " + name);
         }
     }
-    for (const auto & message : *messages) {
+    for (const auto & message : messages) {
         validate_chat_message(message);
     }
     return {
-        .model_id      = std::string(model_id),
-        .messages      = std::move(*messages),
-        .max_tokens    = read_max_tokens(request),
+        .messages      = std::move(messages),
+        .max_tokens    = read_max_tokens(request.options),
         .sampling      = sampling_json::parse(sampling_fields),
-        .stream        = stream,
-        .include_usage = read_include_usage(request, stream),
+        .stream        = request.stream,
+        .include_usage = read_include_usage(request.options, request.stream),
     };
 }
 
@@ -381,16 +386,9 @@ void ChatCompletionsHandler::reply(
 ) {
     ChatRequest request;
     try {
-        request = parse_chat_request(body);
+        request = prepare_chat_request(parse_generation_request(body), model_id_);
     } catch (const std::invalid_argument & error) {
         respond(http_error_response(HttpStatus::BadRequest, error.what()));
-        return;
-    }
-    if (request.model_id != model_id_) {
-        respond(http_error_response(
-            HttpStatus::BadRequest,
-            "The requested model does not match the served model"
-        ));
         return;
     }
 
