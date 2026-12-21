@@ -79,6 +79,18 @@ Enter the same model ID or path passed to `--model` and send a message. Use **Ne
 
 **Stop reply** or **Esc** cancels the selected reply and keeps any text received. **Delete chat** removes the selected conversation and cancels its active reply. Other chats can keep streaming. [Try overlapping replies](/CONTRIBUTING.md#verify-overlapping-http-chat-streams) · [UI design system](/ui/DESIGN.md)
 
+### Native generation API
+
+Use `POST /v1/generate` with the same model ID or local path passed to `serve --model`. The current task is `chat` for a served Qwen2 or Llama chat model.
+
+```sh
+curl -sS http://127.0.0.1:8080/v1/generate \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"Qwen/Qwen2.5-0.5B-Instruct","task":"chat","input":{"text":"What is 2 + 2?"},"options":{"max_tokens":8,"temperature":0}}'
+```
+
+Provide exactly one of `input.text` for one user message or `input.messages` for chat history. Set `stream` at the top level. Place `max_tokens`, [sampling fields](#token-sampling) and `stream_options` inside `options`. Both routes return the [same chat JSON or SSE events](#http-chat-completions). An incompatible model, task or input returns HTTP 400 before generation. Image, audio and video generation are unavailable.
+
 ### HTTP chat completions
 
 Start the server with a supported chat model as shown above, then send a request to the HTTP endpoint.

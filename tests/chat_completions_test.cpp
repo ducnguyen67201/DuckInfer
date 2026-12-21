@@ -58,10 +58,11 @@ constexpr std::string_view TINY_REQUEST = R"json({
 HttpResponse reply_now(
     ChatCompletionsHandler &                 chat,
     std::string_view                         body,
-    const ChatCompletionsHandler::Generate & generate
+    const ChatCompletionsHandler::Generate & generate,
+    GatewayEndpoint::HttpApi                 api = GatewayEndpoint::HttpApi::ChatCompletions
 ) {
     std::optional<HttpResponse> response;
-    chat.reply(body, generate, [&response](HttpResponse reply) {
+    chat.reply({ api, body }, generate, [&response](HttpResponse reply) {
         expect(!response, "Chat sent multiple responses");
         response = std::move(reply);
     });
@@ -155,11 +156,71 @@ void test_chat_completions(const std::filesystem::path & fixture) {
     }
     expect(calls == 2, "Invalid chat input reached generation");
 
+    const auto api = GatewayEndpoint::HttpApi::Generate;
+    const Json unified{ { "model", "test-model" },
+                        { "task", "chat" },
+                        { "input", { { "messages", Json::parse(TINY_REQUEST).at("messages") } } } };
+    expect(
+        reply_now(chat, unified.dump(), generate, api).status == HttpStatus::Ok && calls == 3,
+        "Unified chat history did not preserve prompt tokens"
+    );
+    auto missing_task = unified;
+    missing_task.erase("task");
+    expect(
+        reply_now(chat, missing_task.dump(), generate, api).status == HttpStatus::BadRequest &&
+            calls == 3,
+        "Native requests must specify a task before enqueue"
+    );
+    const Json invalid_fields = Json::array(
+        { { { "model", "unconfigured" } },
+          { { "model", 42 } },
+          { { "model", "MiniMaxAI/MiniMax-H3" }, { "task", "generate_video" } },
+          { { "task", "generate_video" } },
+          { { "task", nullptr } },
+          { { "task", Json::array({ "chat" }) } },
+          { { "input", Json::array() } },
+          { { "input", { { "text", 42 } } } },
+          { { "input", { { "image", "file.png" } } } },
+          { { "input", { { "text", "Hello" }, { "messages", Json::array() } } } },
+          { { "input",
+              { { "messages",
+                  Json::array({ { { "role", "user" }, { "content", Json::array() } } }) } } } },
+          { { "options", { { "audio", true } } } },
+          { { "options", "chat" } },
+          { { "options", { { "stream", true } } } },
+          { { "options", { { "model", "other" } } } },
+          { { "options", { { "max_tokens", 0 } } } },
+          { { "options", { { "stream_options", { { "include_usage", true } } } } } },
+          { { "stream", "true" } },
+          { { "tools", Json::array() } } }
+    );
+    for (const auto & fields : invalid_fields) {
+        auto invalid = unified;
+        invalid.update(fields);
+        expect(
+            reply_now(chat, invalid.dump(), generate, api).status == HttpStatus::BadRequest &&
+                calls == 3,
+            "Invalid generation request must fail before enqueue"
+        );
+    }
+    const auto busy = reply_now(
+        chat,
+        unified.dump(),
+        [](auto &&...) {
+            return false;
+        },
+        api
+    );
+    expect(
+        busy.status == HttpStatus::ServiceUnavailable,
+        "Unified generation lost queue backpressure"
+    );
+
     auto streaming_request      = Json::parse(TINY_REQUEST);
     streaming_request["stream"] = true;
     const auto unavailable      = reply_now(chat, streaming_request.dump(), generate);
     expect(
-        unavailable.status == HttpStatus::ServiceUnavailable && calls == 2,
+        unavailable.status == HttpStatus::ServiceUnavailable && calls == 3,
         "Unavailable streaming reached generation or returned the wrong status"
     );
     const auto error = Json::parse(unavailable.body).at("error");
@@ -200,10 +261,10 @@ void serve_gated_chat_stream(const std::filesystem::path & fixture) {
         },
         [](auto) {
         },
-        [&](std::string_view            body,
-            GatewayEndpoint::HttpReply  respond,
-            GatewayEndpoint::HttpStream stream) {
-            const auto request = Json::parse(body);
+        [&](GatewayEndpoint::GenerationRequest http_request,
+            GatewayEndpoint::HttpReply         respond,
+            GatewayEndpoint::HttpStream        stream) {
+            const auto request = Json::parse(http_request.body);
             const auto action  = request.value("fixture_action", std::string{});
             if (action == "status") {
                 const char * status = "idle";
@@ -229,7 +290,7 @@ void serve_gated_chat_stream(const std::filesystem::path & fixture) {
                 respond({ HttpStatus::Ok, "{}" });
                 return;
             }
-            chat.reply(body, {}, std::move(respond), generate, std::move(stream));
+            chat.reply(http_request, {}, std::move(respond), generate, std::move(stream));
         }
     );
     endpoint.start();

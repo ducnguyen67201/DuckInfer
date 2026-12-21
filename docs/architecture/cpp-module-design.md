@@ -10,11 +10,13 @@ The arrows show the intended dependencies within each process. The [concurrent s
 
 ## Gateway process
 
-[`GatewayEndpoint`](/src/gateway/gateway_endpoint.hpp) accepts client connections for both WebSocket `/generate` and HTTP `POST /v1/chat/completions`. On `/generate`, the gateway validates each JSON request and registers it with [`RequestStreamRouter`](/src/gateway/request_stream_router.hpp) before submission. The router associates the engine request ID with its WebSocket connection and client request ID. It removes the mapping when the request completes or the socket closes.
+[`GatewayEndpoint`](/src/gateway/gateway_endpoint.hpp) accepts WebSocket `/generate` and HTTP POSTs to `/v1/generate` and `/v1/chat/completions`. On `/generate`, the gateway validates each JSON request and registers it with [`RequestStreamRouter`](/src/gateway/request_stream_router.hpp) before submission. The router associates the engine request ID with its WebSocket connection and client request ID. It removes the mapping when the request completes or the socket closes.
 
 [`EngineClient`](/src/gateway/engine_client.hpp) reuses a ZMQ DEALER socket on the engine worker thread. The gateway forwards `Delta` and `Finished` to the original WebSocket with the client request ID. WebSocket writes are queued in order per connection.
 
 ### HTTP chat generation
+
+The [generation request parser](/src/gateway/generation_request.cpp) checks the configured model and task, then normalizes the two HTTP formats into a [pipeline input](/src/gateway/generation_request.hpp). The [native generation API](/README.md#native-generation-api) requires an explicit task. Chat completions imply `chat`. This is the only runnable task today. The chat handler turns a single text input into a user message and validates history and options before tokenization. Both routes share the same engine protocol, cancellation and queue limits.
 
 ![The gateway tokenizes an HTTP chat request, sends prompt IDs to the engine over ZeroMQ, and returns decoded text as one JSON reply or as server-sent events.](/docs/architecture/http-chat-generation.svg)
 

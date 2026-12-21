@@ -40,11 +40,11 @@ class ChatCompletionsHandler {
 
     // Parses the borrowed body now. Queued work can complete after reply() returns.
     void reply(
-        std::string_view            body,
-        const Generate &            generate,
-        GatewayEndpoint::HttpReply  respond,
-        const StreamGenerate &      stream_generate = {},
-        GatewayEndpoint::HttpStream stream          = {}
+        GatewayEndpoint::GenerationRequest http_request,
+        const Generate &                   generate,
+        GatewayEndpoint::HttpReply         respond,
+        const StreamGenerate &             stream_generate = {},
+        GatewayEndpoint::HttpStream        stream          = {}
     );
     static HttpResponse unavailable();
 

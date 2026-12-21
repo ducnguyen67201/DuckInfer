@@ -33,11 +33,11 @@ def chat_body(model, prompt, budget, **settings):
 
 
 @contextmanager
-def post_chat(port, body, *, on_submit=None, timeout=8):
+def post_chat(port, body, *, on_submit=None, timeout=8, path="/v1/chat/completions"):
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     try:
         connection.request(
-            "POST", "/v1/chat/completions", json.dumps(body), {"Content-Type": "application/json"}
+            "POST", path, json.dumps(body), {"Content-Type": "application/json"}
         )
         if on_submit is not None:
             on_submit()
@@ -109,6 +109,37 @@ def read_through_first_text(response):
         prefix.append(event)
         if choice["delta"].get("content"):
             return prefix
+
+
+def check_unified_generation(port, model):
+    path = "/v1/generate"
+    status, expected = complete(port, model, "Hello", 2, temperature=0)
+    assert status == HTTPStatus.OK, expected
+    request = {
+        "model": str(model),
+        "task": "chat",
+        "input": {"text": "Hello"},
+        "options": {"max_tokens": 2, "temperature": 0},
+    }
+    with post_chat(port, request, path=path) as response:
+        assert response.status == HTTPStatus.OK, response.status
+        reply = json.load(response)
+        for field in ("model", "object", "choices", "usage"):
+            assert reply[field] == expected[field], reply
+
+    request["input"] = {"messages": [{"role": "user", "content": "Hello"}]}
+    request["stream"] = True
+    request["options"]["stream_options"] = {"include_usage": True}
+    with post_chat(port, request, path=path) as response:
+        check_sse_headers(response)
+        choice, = expected["choices"]
+        check_sse_completion(response, model, choice["message"]["content"],
+                             choice["finish_reason"], usage=expected["usage"])
+
+    for task in ("generate_video", "generate_audio"):
+        with post_chat(port, dict(request, task=task), path=path) as response:
+            assert response.status == HTTPStatus.BAD_REQUEST, response.status
+            assert "task" in json.load(response)["error"]["message"]
 
 
 def check_replies(port, model):
@@ -353,12 +384,17 @@ def wait_for_fixture_status(port, expected):
 def check_gated_stream(port):
     model = "test-model"
     usage_request = chat_body(model, "Hello", 2, stream=True, stream_options={"include_usage": True})
-    with post_chat(port, usage_request) as response:
-        check_sse_headers(response)
-        assert json.loads(read_sse_event(response))["usage"] is None
-        assert json.loads(read_sse_event(response))["usage"] is None
-        wait_for_fixture_status(port, "waiting")
-    wait_for_fixture_status(port, "cancelled")
+    native = {
+        "model": model, "task": "chat", "input": {"text": "Hello"}, "stream": True,
+        "options": {"max_tokens": 2, "stream_options": {"include_usage": True}},
+    }
+    for path, request in (("/v1/generate", native), ("/v1/chat/completions", usage_request)):
+        with post_chat(port, request, path=path) as response:
+            check_sse_headers(response)
+            assert json.loads(read_sse_event(response))["usage"] is None
+            assert json.loads(read_sse_event(response))["usage"] is None
+            wait_for_fixture_status(port, "waiting")
+        wait_for_fixture_status(port, "cancelled")
 
     with post_chat(port, usage_request) as response:
         check_sse_headers(response)
@@ -606,6 +642,7 @@ def main():
         for mode in ("fp16", "bf16", "int8", "w8a16", "w8a8", "int4", "w4a16", "w4a8", "fp8", "fp64"):
             logs = check_server(args.binary, model, memory_options=("--quantization", mode))
             assert any(f"Weight quantization: {mode}" in line for line in logs), logs
+        check_server(args.binary, model, check_unified_generation)
         check_memory_colors(args.binary, model)
         disabled_logs = check_server(
             args.binary, model, env={**os.environ, PREFIX_CACHE_MIB: "0"}, device="cpu", verbose=True,
