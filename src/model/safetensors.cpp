@@ -329,8 +329,11 @@ detail::Header read_header(
 }
 }  // namespace
 
-detail::Header detail::read_shard_header(const std::filesystem::path & path, ReadCounts & counts) {
-    std::ifstream file(path, std::ios::binary | std::ios::ate);
+detail::Header detail::read_shard_header(
+    std::ifstream &               file,
+    const std::filesystem::path & path,
+    ReadCounts &                  counts
+) {
     return read_header(file, path, counts, true);
 }
 

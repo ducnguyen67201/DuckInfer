@@ -8,7 +8,9 @@
 #include "model/weight_format.hpp"
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <iosfwd>
 #include <optional>
 #include <span>
@@ -65,6 +67,14 @@ enum class TokenizeOutput : std::uint8_t {
     DecodedText
 };
 
+// Component inspection reads headers only unless the caller names a tensor.
+struct ComponentArguments {
+    std::filesystem::path           source;
+    std::string_view                component;
+    std::optional<std::string_view> tensor;
+    std::size_t                     max_tensor_bytes = 128U << 20U;
+};
+
 // Both views borrow the original command-line strings.
 struct TokenizeArguments {
     std::string_view source;
@@ -85,8 +95,10 @@ bool consume_memory_option(
 std::vector<std::string> format_memory_options(const model::cpu::MemoryOptions & memory);
 
 // Convert command-line values into typed options before starting the requested command.
-model::DeviceSpec                parse_device(std::string_view value);
-std::optional<TokenizeArguments> parse_tokenize_arguments(std::span<const char * const> arguments);
+model::DeviceSpec                 parse_device(std::string_view value);
+std::optional<ComponentArguments> parse_component_arguments(std::span<const char * const> arguments
+);
+std::optional<TokenizeArguments>  parse_tokenize_arguments(std::span<const char * const> arguments);
 
 // Returns nullopt for other commands and reports invalid serve options by name.
 std::optional<ServeArguments> parse_serve_arguments(std::span<const char * const> arguments);

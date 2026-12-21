@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -188,14 +189,40 @@ def check_pipeline_metadata(binary, fixture, env):
 
         encoder = model / "text_encoder"
         shard = "model-00001-of-00001.safetensors"
-        weights = {"weight_map": {"scale": shard}, "metadata": {"total_size": 4}}
+        weights = {"weight_map": {"scale": shard, "target": shard, "empty": shard}, "metadata": {"total_size": 16}}
         (encoder / "model.safetensors.index.json").write_text(json.dumps(weights), encoding="utf-8")
-        header = json.dumps({"scale": {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]}}).encode()
-        (encoder / shard).write_bytes(len(header).to_bytes(8, "little") + header + bytes(4))
+        header = json.dumps({
+            "scale": {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]},
+            "target": {"dtype": "F32", "shape": [1, 3], "data_offsets": [4, 16]},
+            "empty": {"dtype": "F32", "shape": [0], "data_offsets": [16, 16]},
+        }).encode()
+        payload = struct.pack("<ffff", 5.0, 1.25, -2.0, 3.5)
+        (encoder / shard).write_bytes(len(header).to_bytes(8, "little") + header + payload)
         indexed = json.loads(read_machine_output([*component, model], env))
         assert indexed["component"] == "text_encoder" and indexed["headers_checked"], indexed
-        assert indexed["weight_bytes"] == 4 and indexed["payload_bytes_requested"] == 0, indexed
+        assert indexed["weight_bytes"] == 16 and indexed["payload_bytes_requested"] == 0, indexed
         assert not indexed["weights_verified"] and not indexed["inference_supported"], indexed
+
+        sample = [*component, "--tensor", "target"]
+        report = json.loads(read_machine_output([*sample, "--max-tensor-mib", "1", model], env))
+        assert report["metadata_bytes_requested"] == indexed["metadata_bytes_requested"], report
+        assert report["peak_weight_bytes"] == report["payload_bytes_requested"] == 12, report
+        assert report["live_weight_bytes"] == 0 and report["max_tensor_bytes"] == 1 << 20, report
+        assert not report["weights_verified"] and not report["inference_supported"], report
+        assert report["tensor"] == {
+            "name": "target", "dtype": "F32", "shape": [1, 3], "shard": shard,
+            "file_offset": 8 + len(header) + 4, "byte_length": 12, "samples": [1.25, -2.0, 3.5],
+        }, report
+        empty = json.loads(read_machine_output([*component, "--tensor", "empty", model], env))
+        assert empty["tensor"]["samples"] == [] and empty["payload_bytes_requested"] == 0, empty
+        assert empty["max_tensor_bytes"] == 128 << 20, empty
+        for extra in (["--tensor", "missing"], ["--tensor", ""], ["--max-tensor-mib", "1"],
+                      ["--tensor", "target", "--tensor", "scale"],
+                      ["--tensor", "target", "--max-tensor-mib", "1", "--max-tensor-mib", "2"]):
+            assert read_output(run_command([*component, *extra, model], env), "stderr", 1)
+        for limit in ("0", "-1", "1.5", "3MiB", str(1 << 44), str(1 << 65)):
+            rejected = run_command([*sample, "--max-tensor-mib", limit, model], env)
+            assert b"--max-tensor-mib" in read_output(rejected, "stderr", 1), rejected
         for name in ("transformer", "../text_encoder"):
             rejected = run_command([binary, "inspect-checkpoint", "--component", name, model], env)
             assert b"Unsupported weight component" in read_output(rejected, "stderr", 1), rejected

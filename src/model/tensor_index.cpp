@@ -6,6 +6,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
+#include <ios>
 #include <limits>
 #include <nlohmann/json.hpp>
 #include <nlohmann/json_fwd.hpp>
@@ -13,6 +15,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace duckinfer::model {
@@ -82,15 +85,17 @@ std::set<std::string> collect_shards(const Json & weights, const fs::path & path
 }
 
 void add_shard(
-    TensorIndex &        result,
-    const Json &         weights,
-    const fs::path &     directory,
-    const std::string &  filename,
-    detail::ReadCounts & counts
+    TensorIndex &             result,
+    const Json &              weights,
+    const fs::path &          directory,
+    const std::string &       filename,
+    detail::ReadCounts &      counts,
+    const detail::KeepShard & keep
 ) {
     const auto path = directory / filename;
     require_regular(path);
-    auto header = detail::read_shard_header(path, counts);
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    auto          header = detail::read_shard_header(file, path, counts);
     for (auto & range : header.ranges) {
         const auto & name = range.tensor.name;
         if (!weights.contains(name) || weights.at(name) != filename) {
@@ -110,10 +115,21 @@ void add_shard(
         reject(path, "Weight byte count overflows");
     }
     result.weight_bytes += header.payload_size;
+    if (keep) {
+        keep(filename, std::move(file), header.payload_offset + header.payload_size);
+    }
 }
 }  // namespace
 
 TensorIndex read_tensor_index(const fs::path & directory) {
+    return detail::index_component(directory, {});
+}
+
+TensorIndex detail::index_component(
+    const fs::path &  directory,
+    const KeepShard & keep,
+    std::string_view  retain_shard_for
+) {
     if (!fs::is_directory(fs::symlink_status(directory))) {
         reject(directory, "Expected component directory without symlinks");
     }
@@ -129,8 +145,14 @@ TensorIndex read_tensor_index(const fs::path & directory) {
     TensorIndex  result;
     result.declared_bytes = declared_size(index, path);
     result.shard_count    = shards.size();
+    const auto selected   = weights.find(retain_shard_for);
+    if (!retain_shard_for.empty() && selected == weights.end()) {
+        reject(path, "Unknown tensor '" + std::string(retain_shard_for) + "'");
+    }
+    const KeepShard discard;
     for (const auto & filename : shards) {
-        add_shard(result, weights, directory, filename, counts);
+        const bool retain = selected == weights.end() || *selected == filename;
+        add_shard(result, weights, directory, filename, counts, retain ? keep : discard);
     }
     for (const auto & [name, value] : weights.items()) {
         if (!result.tensors.contains(name)) {
