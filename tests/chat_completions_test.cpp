@@ -2,6 +2,7 @@
 #include "gateway/chat_completions_handler.hpp"
 #include "gateway/gateway_endpoint.hpp"
 #include "gateway/generation_request.hpp"
+#include "gateway/media_handlers.hpp"
 #include "protocol/messages.hpp"
 #include "sampling/sampling_config.hpp"
 #include "transport/http_message.hpp"
@@ -106,6 +107,30 @@ void test_generation_request() {
             other.input.at("text") == "Hello" && other.options == Json::object() && !other.stream,
         "The parser must preserve the requested model and task for validation"
     );
+}
+
+void test_media_placeholders() {
+    const auto check = [](auto reply, std::string_view task) {
+        duckinfer::GenerationRequest request;
+        request.model = "test-model";
+        request.task  = task;
+        request.input = { { "text", "Hello" } };
+        for (const bool stream : { false, true }) {
+            request.stream              = stream;
+            const HttpResponse response = reply(request);
+            expect(response.status == HttpStatus::BadRequest, "Media placeholder accepted a job");
+            const auto   body  = Json::parse(response.body);
+            const auto & error = body.at("error");
+            expect(
+                error.at("type") == "invalid_request_error" &&
+                    error.at("message").get<std::string>().find(task) != std::string::npos,
+                "Media rejection must identify the unsupported task"
+            );
+        }
+    };
+    check(duckinfer::ImageHandler::reply, "generate_image");
+    check(duckinfer::VideoHandler::reply, "generate_video");
+    check(duckinfer::AudioHandler::reply, "generate_audio");
 }
 
 void test_chat_completions(const std::filesystem::path & fixture) {
@@ -449,6 +474,7 @@ int main(int argc, char ** argv) {
         }
         const TemporaryDirectory directory;
         test_generation_request();
+        test_media_placeholders();
         test_chat_completions(directory.path());
         test_mistral_boundary_tokens(directory.path() / "mistral");
         if (args.size() == 2) {
