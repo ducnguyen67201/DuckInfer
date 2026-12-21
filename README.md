@@ -79,27 +79,27 @@ Enter the same model ID or path passed to `--model` and send a message. Use **Ne
 
 **Stop reply** or **Esc** cancels the selected reply and keeps any text received. **Delete chat** removes the selected conversation and cancels its active reply. Other chats can keep streaming. [Try overlapping replies](/CONTRIBUTING.md#verify-overlapping-http-chat-streams) · [UI design system](/ui/DESIGN.md)
 
-### Native generation API
-
-Use `POST /v1/generate` with the same model ID or local path passed to `serve --model`. The current task is `chat` for a served Qwen2 or Llama chat model.
-
-```sh
-curl -sS http://127.0.0.1:8080/v1/generate \
-  -H 'Content-Type: application/json' \
-  -d '{"model":"Qwen/Qwen2.5-0.5B-Instruct","task":"chat","input":{"text":"What is 2 + 2?"},"options":{"max_tokens":8,"temperature":0}}'
-```
-
-Provide exactly one of `input.text` for one user message or `input.messages` for chat history. Set `stream` at the top level. Place `max_tokens`, [sampling fields](#token-sampling) and `stream_options` inside `options`. Both routes return the [same chat JSON or SSE events](#http-chat-completions). An incompatible model, task or input returns HTTP 400 before generation. Image, audio and video generation are unavailable.
-
 ### HTTP chat completions
 
-Start the server with a supported chat model as shown above, then send a request to the HTTP endpoint.
+Use `POST /v1/chat/completions` for all HTTP generation requests. Set `model` to the ID or path passed to `serve --model`. The server runs one chat model at a time. Changing the request cannot load another model.
+
+Send `messages` with generation options at the top level. The task defaults to `chat`.
 
 ```sh
 curl -sS http://127.0.0.1:8080/v1/chat/completions \
   -H 'Content-Type: application/json' \
   -d '{"model":"Qwen/Qwen2.5-0.5B-Instruct","messages":[{"role":"user","content":"What is 2 + 2?"}],"max_tokens":8}'
 ```
+
+An agent can send an explicit `task` and `input` to the same URL. This example asks the same question.
+
+```sh
+curl -sS http://127.0.0.1:8080/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"Qwen/Qwen2.5-0.5B-Instruct","task":"chat","input":{"text":"What is 2 + 2?"},"options":{"max_tokens":8}}'
+```
+
+With `input`, specify exactly one of `input.text` for a single user message or `input.messages` for chat history. Put `max_tokens`, [sampling fields](#token-sampling) and `stream_options` under `options`. Keep `stream` at the top level in both formats. Mixing the formats returns HTTP 400. Only text chat is available. The gateway rejects unsupported models, media tasks and tools before generation.
 
 The gateway applies the model’s chat template, encodes the prompt, and sends token IDs to the engine. The response contains generated text in `choices[0].message.content`. Omit `stream` or set it to `false` for a single response. The optional `max_tokens` field defaults to 16 and accepts 1 through 128. [HTTP request flow](/docs/architecture/cpp-module-design.md#http-chat-generation)
 
@@ -115,7 +115,7 @@ The `data:` events contain `chat.completion.chunk` JSON. Text arrives in `choice
 
 Successful nonstreaming replies include `usage.prompt_tokens`, `usage.completion_tokens`, and `usage.total_tokens`. Prompt counts include all tokens from the chat template, including any reused by the KV prefix cache. Completion counts include the terminal EOS token when the engine generates one. EOS remains hidden from the response text.
 
-For streamed usage, add `"stream_options":{"include_usage":true}` to the request with `"stream":true`. Normal chunks carry `"usage":null`. After the finish reason, the server sends one chunk with the usage totals and `"choices":[]`, then `data: [DONE]`. If generation fails or the client disconnects before completion, the server omits the usage totals.
+For streamed usage, set `"stream":true` and include `"stream_options":{"include_usage":true}` alongside `max_tokens`. Normal chunks carry `"usage":null`. After the finish reason, the server sends one chunk with the usage totals and `"choices":[]`, then `data: [DONE]`. If generation fails or the client disconnects before completion, the server omits the usage totals.
 
 Each engine can run up to five concurrent HTTP chat generations. Additional requests wait for a slot, and each streaming client receives its own events in order. With the CPU backend, requests that are ready to decode can advance together in one model forward. [How decode batching works](/docs/architecture/cpp-module-design.md#cpu-decode-batching) · [Try two overlapping streams](/CONTRIBUTING.md#verify-overlapping-http-chat-streams)
 

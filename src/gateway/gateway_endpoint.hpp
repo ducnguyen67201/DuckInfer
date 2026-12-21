@@ -16,7 +16,7 @@ class io_context;
 
 namespace duckinfer {
 
-// Serves WebSocket /generate and both HTTP generation APIs on one listener.
+// Serves WebSocket /generate and HTTP /v1/chat/completions on one listener.
 class GatewayEndpoint {
   public:
     // Each stream belongs to one HTTP session. Stop sending chunks when write returns false.
@@ -28,24 +28,13 @@ class GatewayEndpoint {
         std::function<void(std::function<void()>)> watch_disconnect;
     };
 
-    // Keep the protocol identity with the body until the pipeline normalizes its input.
-    enum class HttpApi : std::uint8_t {
-        ChatCompletions,
-        Generate
-    };
-
-    struct GenerationRequest {
-        HttpApi          api;
-        std::string_view body;
-    };
-
     // Copy the message or request body into a string to keep it after the callback returns.
     using ConnectionId               = std::uint64_t;
     using WebSocketMessageHandler    = std::function<void(ConnectionId, std::string_view)>;
     using WebSocketDisconnectHandler = std::function<void(ConnectionId)>;
     using HttpReply                  = std::function<void(HttpResponse)>;
     // Invoke the reply and stream operations on the endpoint's I/O thread.
-    using GenerationHandler = std::function<void(GenerationRequest, HttpReply, HttpStream)>;
+    using ChatHandler                = std::function<void(std::string_view, HttpReply, HttpStream)>;
 
     // The caller owns the I/O context. Port zero lets the OS choose a free loopback port.
     GatewayEndpoint(
@@ -53,7 +42,7 @@ class GatewayEndpoint {
         std::uint16_t              port,
         WebSocketMessageHandler    on_websocket_message,
         WebSocketDisconnectHandler on_websocket_disconnect,
-        GenerationHandler          on_generation
+        ChatHandler                on_chat
     );
     ~GatewayEndpoint();
 

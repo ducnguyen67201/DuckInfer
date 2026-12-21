@@ -119,7 +119,13 @@ bool read_include_usage(const Json & request, bool stream) {
     return options->value("include_usage", false);
 }
 
-ChatRequest parse_chat_request(PipelineInput request) {
+ChatRequest prepare_chat_request(GenerationRequest request, std::string_view served_model) {
+    if (request.model != served_model) {
+        throw std::invalid_argument("The requested model does not match the served model");
+    }
+    if (request.task != "chat") {
+        throw std::invalid_argument("Unsupported task for this model. Expected chat");
+    }
     auto & input = request.input;
     if (input.size() != 1 || (!input.contains("text") && !input.contains("messages"))) {
         throw std::invalid_argument("Chat input requires exactly one of text or messages");
@@ -372,16 +378,15 @@ ChatCompletionsHandler::ChatCompletionsHandler(
     )) {}
 
 void ChatCompletionsHandler::reply(
-    GatewayEndpoint::GenerationRequest http_request,
-    const Generate &                   generate,
-    GatewayEndpoint::HttpReply         respond,
-    const StreamGenerate &             stream_generate,
-    GatewayEndpoint::HttpStream        stream
+    std::string_view            body,
+    const Generate &            generate,
+    GatewayEndpoint::HttpReply  respond,
+    const StreamGenerate &      stream_generate,
+    GatewayEndpoint::HttpStream stream
 ) {
     ChatRequest request;
     try {
-        const PipelineRoute route{ .model = model_id_, .task = "chat" };
-        request = parse_chat_request(parse_pipeline_input(http_request, route));
+        request = prepare_chat_request(parse_generation_request(body), model_id_);
     } catch (const std::invalid_argument & error) {
         respond(http_error_response(HttpStatus::BadRequest, error.what()));
         return;

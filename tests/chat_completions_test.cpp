@@ -1,6 +1,7 @@
 #include "checkpoint_fixture.hpp"
 #include "gateway/chat_completions_handler.hpp"
 #include "gateway/gateway_endpoint.hpp"
+#include "gateway/generation_request.hpp"
 #include "protocol/messages.hpp"
 #include "sampling/sampling_config.hpp"
 #include "transport/http_message.hpp"
@@ -58,11 +59,10 @@ constexpr std::string_view TINY_REQUEST = R"json({
 HttpResponse reply_now(
     ChatCompletionsHandler &                 chat,
     std::string_view                         body,
-    const ChatCompletionsHandler::Generate & generate,
-    GatewayEndpoint::HttpApi                 api = GatewayEndpoint::HttpApi::ChatCompletions
+    const ChatCompletionsHandler::Generate & generate
 ) {
     std::optional<HttpResponse> response;
-    chat.reply({ api, body }, generate, [&response](HttpResponse reply) {
+    chat.reply(body, generate, [&response](HttpResponse reply) {
         expect(!response, "Chat sent multiple responses");
         response = std::move(reply);
     });
@@ -80,6 +80,31 @@ void write_tiny_chat_tokenizer(const std::filesystem::path & fixture) {
             { "chat_template", TINY_TEMPLATE },
         }
             .dump()
+    );
+}
+
+void test_generation_request() {
+    const auto flat = duckinfer::parse_generation_request(
+        R"({"model":"test-model","messages":[{"role":"user","content":"Hi"}],"temperature":0,"stream":true})"
+    );
+    const auto task = duckinfer::parse_generation_request(
+        R"({"model":"test-model","task":"chat","input":{"messages":[{"role":"user","content":"Hi"}]},
+            "options":{"temperature":0},"stream":true})"
+    );
+    expect(
+        flat.model == "test-model" && flat.model == task.model && flat.task == "chat" &&
+            flat.task == task.task && flat.input == task.input && flat.options == task.options &&
+            flat.options == Json{ { "temperature", 0 } } && flat.stream && task.stream,
+        "Equivalent payloads must produce the same generation request"
+    );
+    // A parsed request describes the client's choice even when no such model is served.
+    const auto other = duckinfer::parse_generation_request(
+        R"({"model":"other","task":"generate_video","input":{"text":"Hello"}})"
+    );
+    expect(
+        other.model == "other" && other.task == "generate_video" &&
+            other.input.at("text") == "Hello" && other.options == Json::object() && !other.stream,
+        "The parser must preserve the requested model and task for validation"
     );
 }
 
@@ -134,9 +159,12 @@ void test_chat_completions(const std::filesystem::path & fixture) {
         "Completion IDs were reused"
     );
 
-    constexpr std::array<std::string_view, 7> INVALID_REQUESTS{
+    constexpr std::array<std::string_view, 10> INVALID_REQUESTS{
         "{",
         R"({"model":"test-model","messages":[]})",
+        R"({"model":"test-model","messages":[{"role":"user","content":"Hello"}],"options":{}})",
+        R"({"model":"test-model","messages":[{"role":"user","content":"Hello"}],"task":42})",
+        R"({"model":"test-model","messages":[{"role":"user","content":"Hello"}],"task":"generate_video"})",
         R"({"model":"wrong-model","messages":[{"role":"user","content":"Hello"}]})",
         R"({"model":"test-model","messages":[{"role":"user","content":[]}]})",
         R"({"model":"test-model","messages":[{"role":"tool","content":"Hello"}]})",
@@ -156,61 +184,60 @@ void test_chat_completions(const std::filesystem::path & fixture) {
     }
     expect(calls == 2, "Invalid chat input reached generation");
 
-    const auto api = GatewayEndpoint::HttpApi::Generate;
-    const Json unified{ { "model", "test-model" },
-                        { "task", "chat" },
-                        { "input", { { "messages", Json::parse(TINY_REQUEST).at("messages") } } } };
+    const Json unified{
+        { "model", "test-model" },
+        { "task", "chat" },
+        { "input", { { "messages", Json::parse(TINY_REQUEST).at("messages") } } },
+    };
     expect(
-        reply_now(chat, unified.dump(), generate, api).status == HttpStatus::Ok && calls == 3,
+        reply_now(chat, unified.dump(), generate).status == HttpStatus::Ok && calls == 3,
         "Unified chat history did not preserve prompt tokens"
     );
     auto missing_task = unified;
     missing_task.erase("task");
     expect(
-        reply_now(chat, missing_task.dump(), generate, api).status == HttpStatus::BadRequest &&
+        reply_now(chat, missing_task.dump(), generate).status == HttpStatus::BadRequest &&
             calls == 3,
-        "Native requests must specify a task before enqueue"
+        "Requests with input must name a task before enqueue"
     );
-    const Json invalid_fields = Json::array(
-        { { { "model", "unconfigured" } },
-          { { "model", 42 } },
-          { { "model", "MiniMaxAI/MiniMax-H3" }, { "task", "generate_video" } },
-          { { "task", "generate_video" } },
-          { { "task", nullptr } },
-          { { "task", Json::array({ "chat" }) } },
-          { { "input", Json::array() } },
-          { { "input", { { "text", 42 } } } },
-          { { "input", { { "image", "file.png" } } } },
-          { { "input", { { "text", "Hello" }, { "messages", Json::array() } } } },
-          { { "input",
-              { { "messages",
-                  Json::array({ { { "role", "user" }, { "content", Json::array() } } }) } } } },
-          { { "options", { { "audio", true } } } },
-          { { "options", "chat" } },
-          { { "options", { { "stream", true } } } },
-          { { "options", { { "model", "other" } } } },
-          { { "options", { { "max_tokens", 0 } } } },
-          { { "options", { { "stream_options", { { "include_usage", true } } } } } },
-          { { "stream", "true" } },
-          { { "tools", Json::array() } } }
-    );
+    const auto invalid_fields = Json::parse(R"json([
+        {"model":"unconfigured"},
+        {"model":42},
+        {"model":""},
+        {"messages":[{"role":"user","content":"Hello"}]},
+        {"max_tokens":12},
+        {"temperature":0},
+        {"task":"generate_video"},
+        {"task":null},
+        {"task":""},
+        {"task":["chat"]},
+        {"input":[]},
+        {"input":{"text":42}},
+        {"input":{"image":"file.png"}},
+        {"input":{"text":"Hello","messages":[]}},
+        {"input":{"messages":[{"role":"user","content":[]}]}},
+        {"options":{"audio":true}},
+        {"options":{"tools":[]}},
+        {"options":"chat"},
+        {"options":{"stream":true}},
+        {"options":{"model":"other"}},
+        {"options":{"max_tokens":0}},
+        {"options":{"stream_options":{"include_usage":true}}},
+        {"stream":"true"},
+        {"tools":[]}
+    ])json");
     for (const auto & fields : invalid_fields) {
         auto invalid = unified;
         invalid.update(fields);
         expect(
-            reply_now(chat, invalid.dump(), generate, api).status == HttpStatus::BadRequest &&
+            reply_now(chat, invalid.dump(), generate).status == HttpStatus::BadRequest &&
                 calls == 3,
-            "Invalid generation request must fail before enqueue"
+            "Invalid generation request must fail before enqueue: " + fields.dump()
         );
     }
-    const auto busy = reply_now(
-        chat,
-        unified.dump(),
-        [](auto &&...) {
-            return false;
-        },
-        api
-    );
+    const auto busy = reply_now(chat, unified.dump(), [](auto &&...) {
+        return false;
+    });
     expect(
         busy.status == HttpStatus::ServiceUnavailable,
         "Unified generation lost queue backpressure"
@@ -261,10 +288,10 @@ void serve_gated_chat_stream(const std::filesystem::path & fixture) {
         },
         [](auto) {
         },
-        [&](GatewayEndpoint::GenerationRequest http_request,
-            GatewayEndpoint::HttpReply         respond,
-            GatewayEndpoint::HttpStream        stream) {
-            const auto request = Json::parse(http_request.body);
+        [&](std::string_view            body,
+            GatewayEndpoint::HttpReply  respond,
+            GatewayEndpoint::HttpStream stream) {
+            const auto request = Json::parse(body);
             const auto action  = request.value("fixture_action", std::string{});
             if (action == "status") {
                 const char * status = "idle";
@@ -290,7 +317,7 @@ void serve_gated_chat_stream(const std::filesystem::path & fixture) {
                 respond({ HttpStatus::Ok, "{}" });
                 return;
             }
-            chat.reply(http_request, {}, std::move(respond), generate, std::move(stream));
+            chat.reply(body, {}, std::move(respond), generate, std::move(stream));
         }
     );
     endpoint.start();
@@ -421,6 +448,7 @@ int main(int argc, char ** argv) {
             return EXIT_SUCCESS;
         }
         const TemporaryDirectory directory;
+        test_generation_request();
         test_chat_completions(directory.path());
         test_mistral_boundary_tokens(directory.path() / "mistral");
         if (args.size() == 2) {

@@ -1,69 +1,76 @@
 #include "generation_request.hpp"
 
-#include "gateway_endpoint.hpp"
-
 #include <nlohmann/json.hpp>
 #include <nlohmann/json_fwd.hpp>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace duckinfer {
+namespace {
 
-PipelineInput
-parse_pipeline_input(GatewayEndpoint::GenerationRequest request, PipelineRoute route) {
-    using Json = nlohmann::json;
-    auto body  = Json::parse(request.body, nullptr, false);
-    if (!body.is_object() || request.body.find('\0') != std::string_view::npos) {
+using Json = nlohmann::json;
+
+std::string required_string(const Json & body, const char * name) {
+    const auto field = body.find(name);
+    if (field == body.end() || !field->is_string() ||
+        field->get_ref<const std::string &>().empty()) {
+        throw std::invalid_argument(std::string("Expected a non-empty string field: ") + name);
+    }
+    return field->get<std::string>();
+}
+
+}  // namespace
+
+GenerationRequest parse_generation_request(std::string_view body) {
+    auto payload = Json::parse(body, nullptr, false);
+    if (!payload.is_object() || body.find('\0') != std::string_view::npos) {
         throw std::invalid_argument("Expected a JSON object");
     }
-    const auto model = body.find("model");
-    if (model == body.end() || !model->is_string()) {
-        throw std::invalid_argument("Expected a string field: model");
-    }
-    if (model->get_ref<const std::string &>() != route.model) {
-        throw std::invalid_argument("The requested model does not match the served model");
-    }
-    if (body.contains("stream") && !body.at("stream").is_boolean()) {
+
+    GenerationRequest request;
+    request.model = required_string(payload, "model");
+    if (payload.contains("stream") && !payload.at("stream").is_boolean()) {
         throw std::invalid_argument("stream must be a boolean");
     }
-    const bool stream = body.value("stream", false);
+    request.stream = payload.value("stream", false);
 
-    if (request.api == GatewayEndpoint::HttpApi::ChatCompletions) {
-        if (route.task != "chat") {
-            throw std::invalid_argument("This model does not support chat");
+    const bool has_messages = payload.contains("messages");
+    if (has_messages == payload.contains("input")) {
+        throw std::invalid_argument("Provide exactly one of messages or input");
+    }
+    request.task =
+        has_messages && !payload.contains("task") ? "chat" : required_string(payload, "task");
+    payload.erase("model");
+    payload.erase("task");
+    payload.erase("stream");
+
+    if (has_messages) {
+        if (payload.contains("options")) {
+            throw std::invalid_argument("Place generation options alongside messages");
         }
-        // The compatibility API puts all generation options beside the message array.
-        Json input        = Json::object();
-        input["messages"] = std::move(body["messages"]);
-        body.erase("messages");
-        body.erase("stream");
-        body.erase("model");
-        return { std::move(input), std::move(body), stream };
+        request.input["messages"] = std::move(payload.at("messages"));
+        payload.erase("messages");
+        request.options = std::move(payload);
+        return request;
     }
 
-    const auto task = body.find("task");
-    if (task == body.end() || !task->is_string() ||
-        task->get_ref<const std::string &>() != route.task) {
-        throw std::invalid_argument(
-            "Unsupported task for this model. Expected " + std::string(route.task)
-        );
-    }
-    for (const auto & field : body.items()) {
-        const auto & name = field.key();
-        if (name != "model" && name != "task" && name != "input" && name != "stream" &&
-            name != "options") {
-            throw std::invalid_argument("Unsupported generation field: " + name);
+    for (const auto & field : payload.items()) {
+        if (field.key() != "input" && field.key() != "options") {
+            throw std::invalid_argument("Unsupported generation field: " + field.key());
         }
     }
-    if (!body.contains("input") || !body.at("input").is_object()) {
+    if (!payload.at("input").is_object()) {
         throw std::invalid_argument("Expected an input object");
     }
-    if (body.contains("options") && !body.at("options").is_object()) {
+    if (payload.contains("options") && !payload.at("options").is_object()) {
         throw std::invalid_argument("Expected an options object");
     }
-    auto options = body.contains("options") ? std::move(body["options"]) : Json::object();
-    return { std::move(body["input"]), std::move(options), stream };
+    request.input = std::move(payload.at("input"));
+    request.options =
+        payload.contains("options") ? std::move(payload.at("options")) : Json::object();
+    return request;
 }
 
 }  // namespace duckinfer

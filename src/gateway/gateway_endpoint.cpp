@@ -73,18 +73,14 @@ constexpr std::uint32_t        MAX_HEADER_BYTES       = 8'192;
 constexpr std::chrono::seconds HTTP_REQUEST_TIMEOUT{ 10 };
 
 enum class HttpRoute : std::uint8_t {
-    WebSocketGenerate,
-    UnifiedGenerate,
+    Generate,
     ChatCompletions,
     Unknown
 };
 
 HttpRoute route_for_target(beast::string_view target) {
     if (target == "/generate") {
-        return HttpRoute::WebSocketGenerate;
-    }
-    if (target == "/v1/generate") {
-        return HttpRoute::UnifiedGenerate;
+        return HttpRoute::Generate;
     }
     if (target == "/v1/chat/completions") {
         return HttpRoute::ChatCompletions;
@@ -134,7 +130,7 @@ class GatewayEndpoint::Impl : public std::enable_shared_from_this<Impl> {
         std::uint16_t              port,
         WebSocketMessageHandler    on_websocket_message,
         WebSocketDisconnectHandler on_websocket_disconnect,
-        GenerationHandler          on_generation
+        ChatHandler                on_chat
     );
 
     std::uint16_t port() const;
@@ -152,7 +148,7 @@ class GatewayEndpoint::Impl : public std::enable_shared_from_this<Impl> {
     tcp::acceptor                                              acceptor_;
     WebSocketMessageHandler                                    on_websocket_message_;
     WebSocketDisconnectHandler                                 on_websocket_disconnect_;
-    GenerationHandler                                          on_generation_;
+    ChatHandler                                                on_chat_;
     std::unordered_map<ConnectionId, std::shared_ptr<Session>> sessions_;
     ConnectionId                                               next_connection_id_ = 1;
     bool                                                       started_            = false;
@@ -240,14 +236,11 @@ class GatewayEndpoint::Impl::Session : public std::enable_shared_from_this<Sessi
         }
 
         switch (route_for_target(request_.get().target())) {
-            case HttpRoute::WebSocketGenerate:
+            case HttpRoute::Generate:
                 upgrade_websocket();
                 break;
             case HttpRoute::ChatCompletions:
-                read_generation_request(HttpApi::ChatCompletions);
-                break;
-            case HttpRoute::UnifiedGenerate:
-                read_generation_request(HttpApi::Generate);
+                read_chat_request();
                 break;
             case HttpRoute::Unknown:
                 reject_request(HttpStatus::NotFound, "Unknown endpoint");
@@ -255,14 +248,10 @@ class GatewayEndpoint::Impl::Session : public std::enable_shared_from_this<Sessi
         }
     }
 
-    void read_generation_request(HttpApi api) {
+    void read_chat_request() {
         const auto & request = request_.get();
         if (request.method() != http::verb::post) {
-            reject_request(
-                HttpStatus::MethodNotAllowed,
-                api == HttpApi::Generate ? "Generation requires POST" :
-                                           "Chat completions requires POST"
-            );
+            reject_request(HttpStatus::MethodNotAllowed, "Chat completions requires POST");
             return;
         }
         if (!is_json_content_type(request[http::field::content_type])) {
@@ -277,13 +266,13 @@ class GatewayEndpoint::Impl::Session : public std::enable_shared_from_this<Sessi
             stream_.next_layer(),
             incoming_,
             request_,
-            [self = shared_from_this(), api](error_code error, std::size_t) {
-                self->on_generation_request(error, api);
+            [self = shared_from_this()](error_code error, std::size_t) {
+                self->on_chat_request(error);
             }
         );
     }
 
-    void on_generation_request(error_code error, HttpApi api) {
+    void on_chat_request(error_code error) {
         if (!check_http_read(error)) {
             return;
         }
@@ -325,11 +314,7 @@ class GatewayEndpoint::Impl::Session : public std::enable_shared_from_this<Sessi
                         }
                     },
             };
-            endpoint->on_generation_(
-                { api, request_.get().body() },
-                std::move(reply),
-                std::move(stream)
-            );
+            endpoint->on_chat_(request_.get().body(), std::move(reply), std::move(stream));
         } catch (const std::exception &) {
             if (streaming_response_) {
                 disconnect();
@@ -662,12 +647,12 @@ GatewayEndpoint::Impl::Impl(
     std::uint16_t              port,
     WebSocketMessageHandler    on_websocket_message,
     WebSocketDisconnectHandler on_websocket_disconnect,
-    GenerationHandler          on_generation
+    ChatHandler                on_chat
 ) :
     acceptor_(io, tcp::endpoint{ net::ip::address_v4::loopback(), port }),
     on_websocket_message_(std::move(on_websocket_message)),
     on_websocket_disconnect_(std::move(on_websocket_disconnect)),
-    on_generation_(std::move(on_generation)) {}
+    on_chat_(std::move(on_chat)) {}
 
 std::uint16_t GatewayEndpoint::Impl::port() const {
     return acceptor_.local_endpoint().port();
@@ -734,14 +719,14 @@ GatewayEndpoint::GatewayEndpoint(
     std::uint16_t              port,
     WebSocketMessageHandler    on_websocket_message,
     WebSocketDisconnectHandler on_websocket_disconnect,
-    GenerationHandler          on_generation
+    ChatHandler                on_chat
 ) :
     impl_(std::make_shared<Impl>(
         io,
         port,
         std::move(on_websocket_message),
         std::move(on_websocket_disconnect),
-        std::move(on_generation)
+        std::move(on_chat)
     )) {}
 
 GatewayEndpoint::~GatewayEndpoint() {

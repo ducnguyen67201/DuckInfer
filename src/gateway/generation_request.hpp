@@ -1,29 +1,24 @@
 #ifndef DUCKINFER_GATEWAY_GENERATION_REQUEST_HPP
 #define DUCKINFER_GATEWAY_GENERATION_REQUEST_HPP
 
-#include "gateway_endpoint.hpp"
-
 #include <nlohmann/json.hpp>
+#include <string>
 #include <string_view>
 
 namespace duckinfer {
 
-// One served model can accept requests for the task implemented by its runner.
-struct PipelineRoute {
-    std::string_view model;
-    std::string_view task;
-};
-
-// A pipeline receives its own input and options after the gateway checks model and task.
-// The JSON fields own their data beyond the HTTP callback's borrowed request body.
-struct PipelineInput {
+// Own all fields so the gateway can select a pipeline after the HTTP body goes away.
+struct GenerationRequest {
+    std::string    model;
+    std::string    task;
     nlohmann::json input;
     nlohmann::json options;
-    bool           stream;
+    bool           stream = false;
 };
 
-// The chat compatibility route implies task "chat". Native requests must name the task.
-PipelineInput parse_pipeline_input(GatewayEndpoint::GenerationRequest request, PipelineRoute route);
+// Normalize chat messages and explicit task requests before checking the served model.
+// Throws std::invalid_argument for malformed or mixed payloads.
+GenerationRequest parse_generation_request(std::string_view body);
 
 }  // namespace duckinfer
 

@@ -101,16 +101,16 @@ class GatewayServer {
                 engine_worker_.discard(routes_.disconnect(connection));
             },
             [this, &chat_handler](
-                GatewayEndpoint::GenerationRequest request,
-                GatewayEndpoint::HttpReply         respond,
-                GatewayEndpoint::HttpStream        stream
+                std::string_view            body,
+                GatewayEndpoint::HttpReply  respond,
+                GatewayEndpoint::HttpStream stream
             ) {
                 if (!chat_handler.has_value()) {
                     respond(ChatCompletionsHandler::unavailable());
                     return;
                 }
                 chat_handler->reply(
-                    request,
+                    body,
                     [this](
                         std::vector<std::uint32_t>      token_ids,
                         std::uint32_t                   max_new_tokens,
@@ -176,9 +176,6 @@ class GatewayServer {
                   << "(Gateway pid=" << uv_os_getpid() << ") "
                   << output.apply(terminal_color::Style::Accent, "HTTP chat")
                   << " POST http://127.0.0.1:" << port << "/v1/chat/completions\n"
-                  << "(Gateway pid=" << uv_os_getpid() << ") "
-                  << output.apply(terminal_color::Style::Accent, "HTTP generation")
-                  << " POST http://127.0.0.1:" << port << "/v1/generate\n"
                   << std::flush;
         io_.run();
     }
