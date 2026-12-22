@@ -1,9 +1,9 @@
-#ifndef DUCKINFER_ENGINE_MODEL_RUNNER_HPP
-#define DUCKINFER_ENGINE_MODEL_RUNNER_HPP
+#ifndef DUCKINFER_ENGINE_EXECUTION_MODEL_RUNNER_HPP
+#define DUCKINFER_ENGINE_EXECUTION_MODEL_RUNNER_HPP
 
 #include "backend/execution_backend.hpp"
+#include "engine/execution/step.hpp"
 #include "engine/kv_cache/kv_block_manager.hpp"
-#include "engine/step.hpp"
 #include "model/checkpoint.hpp"
 #include "model/cpu/memory_budget.hpp"
 #include "model/cpu/memory_options.hpp"
@@ -219,4 +219,4 @@ class ModelRunner {
 
 }  // namespace duckinfer
 
-#endif  // DUCKINFER_ENGINE_MODEL_RUNNER_HPP
+#endif  // DUCKINFER_ENGINE_EXECUTION_MODEL_RUNNER_HPP

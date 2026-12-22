@@ -214,8 +214,8 @@ add_executable(duckinfer
     src/server/engine_process.cpp
     src/server/served_model.cpp
     src/engine/engine.cpp
-    src/engine/model_runner.cpp
-    src/engine/scheduler.cpp
+    src/engine/execution/model_runner.cpp
+    src/engine/scheduling/scheduler.cpp
     src/protocol/messages.cpp
     src/transport/http_message.cpp
     src/transport/ipc_address.cpp
@@ -280,10 +280,13 @@ if(BUILD_TESTING)
 
     add_executable(duckinfer_native_cpu_decoder_test
         tests/native_cpu_decoder_test.cpp
-        src/engine/model_runner.cpp
+        src/engine/execution/model_runner.cpp
     )
     target_link_libraries(duckinfer_native_cpu_decoder_test PRIVATE duckinfer_decoder_backends)
-    add_executable(duckinfer_benchmark_weights EXCLUDE_FROM_ALL scripts/benchmark-weights.cpp src/engine/model_runner.cpp)
+    add_executable(duckinfer_benchmark_weights EXCLUDE_FROM_ALL
+        scripts/benchmark-weights.cpp
+        src/engine/execution/model_runner.cpp
+    )
     target_link_libraries(duckinfer_benchmark_weights PRIVATE duckinfer_decoder_backends)
     add_test(NAME native_cpu_decoder COMMAND duckinfer_native_cpu_decoder_test)
     set_tests_properties(native_cpu_decoder PROPERTIES LABELS integration)
@@ -393,7 +396,7 @@ if(BUILD_TESTING)
     add_test(NAME chat_completions COMMAND duckinfer_chat_completions_test)
     set_tests_properties(chat_completions PROPERTIES LABELS integration)
 
-    add_executable(duckinfer_scheduler_test tests/scheduler_test.cpp src/engine/scheduler.cpp)
+    add_executable(duckinfer_scheduler_test tests/scheduler_test.cpp src/engine/scheduling/scheduler.cpp)
     target_include_directories(duckinfer_scheduler_test PRIVATE src)
     target_compile_features(duckinfer_scheduler_test PRIVATE cxx_std_20)
     add_test(NAME scheduler COMMAND duckinfer_scheduler_test)
@@ -405,8 +408,8 @@ if(BUILD_TESTING)
         src/cli/kv_cache_log.cpp
         src/cli/progress_bar.cpp
         src/engine/engine.cpp
-        src/engine/model_runner.cpp
-        src/engine/scheduler.cpp
+        src/engine/execution/model_runner.cpp
+        src/engine/scheduling/scheduler.cpp
         src/gateway/engine_client.cpp
         src/gateway/engine_worker.cpp
         src/protocol/messages.cpp

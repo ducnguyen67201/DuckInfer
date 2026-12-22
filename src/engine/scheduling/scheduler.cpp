@@ -1,6 +1,7 @@
 #include "scheduler.hpp"
 
-#include "engine/step.hpp"
+#include "engine/execution/step.hpp"
+#include "engine/scheduling/request_lifecycle.hpp"
 #include "protocol/messages.hpp"
 
 #include <algorithm>
@@ -46,15 +47,10 @@ Scheduler::Scheduler(Mode mode, std::size_t prefill_chunk_tokens) :
 
 std::optional<Scheduler::Slot> Scheduler::submit() {
     for (Slot slot = 0; slot < slots_.size(); ++slot) {
-        auto & request = slots_[slot];
-        if (!request.active()) {
-            if (request.generation == std::numeric_limits<std::uint64_t>::max()) {
-                throw std::overflow_error("Request generation exhausted");
-            }
+        auto & entry = slots_[slot];
+        if (entry.lifecycle.try_transition(RequestState::Waiting)) {
             waiting_.push_back(slot);
-            request.state = RequestState::Waiting;
-            request.order = next_order_++;
-            ++request.generation;
+            entry.order = next_order_++;
             return slot;
         }
     }
@@ -62,16 +58,16 @@ std::optional<Scheduler::Slot> Scheduler::submit() {
 }
 
 RequestKey Scheduler::request_key(Slot slot) const {
-    const auto & request = slots_.at(slot);
+    const auto & request = slots_.at(slot).lifecycle;
     if (!request.active()) {
         throw std::logic_error("Cannot plan an inactive request");
     }
-    return { slot, request.generation };
+    return { slot, request.generation() };
 }
 
 bool Scheduler::is_current(RequestKey key) const {
-    return key.slot < slots_.size() && slots_[key.slot].active() &&
-           slots_[key.slot].generation == key.generation;
+    return key.slot < slots_.size() && slots_[key.slot].lifecycle.active() &&
+           slots_[key.slot].lifecycle.generation() == key.generation;
 }
 
 StepId Scheduler::begin_step() {
@@ -154,20 +150,19 @@ Scheduler::Turn Scheduler::select_decode_slots() {
 
 void Scheduler::start_prefill(Slot slot) {
     if (waiting_.empty() || waiting_.front() != slot ||
-        slots_[slot].state != RequestState::Waiting) {
+        !slots_[slot].lifecycle.try_transition(RequestState::Prefilling)) {
         throw std::logic_error("Only the first waiting prompt can start");
     }
-    slots_[slot].state = RequestState::Prefilling;
 }
 
 void Scheduler::keep_running(Slot slot) {
-    auto & request = slots_.at(slot);
-    if (request.state == RequestState::Prefilling) {
+    auto & entry = slots_.at(slot);
+    if (entry.lifecycle.state() != RequestState::Running) {
+        if (!entry.lifecycle.try_transition(RequestState::Running)) {
+            throw std::logic_error("Cannot decode a request before prefill");
+        }
         waiting_.erase(waiting_.begin());
         running_.push_back(slot);
-        request.state = RequestState::Running;
-    } else if (request.state != RequestState::Running) {
-        throw std::logic_error("Cannot decode a request before prefill");
     } else if (mode_ == Mode::BatchedDecode) {
         // A batch advances every running request in order. Survivors already have the right order.
         return;
@@ -177,21 +172,19 @@ void Scheduler::keep_running(Slot slot) {
         }
         std::rotate(running_.begin(), running_.begin() + 1, running_.end());
     }
-    request.order = next_order_++;
+    entry.order = next_order_++;
 }
 
 bool Scheduler::retire(Slot slot, RequestState outcome) {
-    if (outcome != RequestState::Finished && outcome != RequestState::Cancelled &&
-        outcome != RequestState::Failed) {
+    if (slot >= slots_.size() || !RequestLifecycle::is_terminal(outcome)) {
         return false;
     }
-    if (slot >= slots_.size() || !slots_[slot].active()) {
+    auto & entry = slots_[slot];
+    auto & queue = entry.lifecycle.state() == RequestState::Running ? running_ : waiting_;
+    if (!entry.lifecycle.try_transition(outcome)) {
         return false;
     }
-    auto & request = slots_[slot];
-    auto & queue   = request.state == RequestState::Running ? running_ : waiting_;
     std::erase(queue, slot);
-    request.state = outcome;
     return true;
 }
 

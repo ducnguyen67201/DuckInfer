@@ -6,7 +6,7 @@
 #include "cli/models.hpp"
 #include "cli/tokenize.hpp"
 #include "engine/engine.hpp"
-#include "engine/model_runner.hpp"
+#include "engine/execution/model_runner.hpp"
 #include "gateway/chat_completions_handler.hpp"
 #include "gateway/gateway.hpp"
 #include "model/device.hpp"

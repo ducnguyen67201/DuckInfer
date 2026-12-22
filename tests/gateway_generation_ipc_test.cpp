@@ -2,7 +2,7 @@
 #include "cli/arguments.hpp"
 #include "cli/kv_cache_log.hpp"
 #include "engine/engine.hpp"
-#include "engine/model_runner.hpp"
+#include "engine/execution/model_runner.hpp"
 #include "gateway/engine_client.hpp"
 #include "gateway/engine_worker.hpp"
 #include "model/checkpoint.hpp"
