@@ -1,8 +1,10 @@
-#include "engine/scheduler.hpp"
+#include "engine/scheduling/scheduler.hpp"
 
-#include "engine/step.hpp"
+#include "engine/execution/step.hpp"
+#include "engine/scheduling/request_lifecycle.hpp"
 #include "protocol/messages.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -283,6 +285,42 @@ void test_round_robin_retry_without_owner() {
     );
 }
 
+void test_slot_transition_rules() {
+    using enum Scheduler::RequestState;
+    const auto check = [](RequestState from, std::initializer_list<RequestState> allowed) {
+        for (const auto to :
+             { Unused, Waiting, Prefilling, Running, Finished, Cancelled, Failed }) {
+            const bool expected = std::ranges::find(allowed, to) != allowed.end();
+            expect(
+                duckinfer::RequestLifecycle::can_transition(from, to) == expected,
+                "Unexpected slot transition"
+            );
+        }
+    };
+    check(Unused, { Waiting });
+    check(Waiting, { Prefilling, Cancelled, Failed });
+    check(Prefilling, { Running, Finished, Cancelled, Failed });
+    check(Running, { Finished, Cancelled, Failed });
+    check(Finished, { Waiting });
+    check(Cancelled, { Waiting });
+    check(Failed, { Waiting });
+
+    duckinfer::RequestLifecycle request;
+    expect(request.try_transition(Waiting), "First submission failed");
+    const auto generation = request.generation();
+    expect(!request.try_transition(Waiting), "A duplicate submission reused a live slot");
+    expect(!request.try_transition(Finished), "Waiting request skipped prefill");
+    expect(
+        request.state() == Waiting && request.generation() == generation,
+        "Invalid transition changed the request identity"
+    );
+    expect(
+        request.try_transition(Cancelled) && request.try_transition(Waiting),
+        "A cancelled slot could not be reused"
+    );
+    expect(request.generation() == generation + 1, "Slot reuse must advance the generation once");
+}
+
 void test_request_transitions(Scheduler::Mode mode) {
     Scheduler scheduler(mode);
     expect(scheduler.state(0) == RequestState::Unused, "A new slot already has a request");
@@ -298,6 +336,9 @@ void test_request_transitions(Scheduler::Mode mode) {
     };
     cannot_run(first);
     cannot_run(second);
+    const auto original = scheduler.request_key(first);
+    expect(!scheduler.retire(first, RequestState::Finished), "A waiting request skipped prefill");
+    expect(scheduler.is_current(original), "Invalid finish released a waiting slot");
     for (const auto state : {
              RequestState::Unused,
              RequestState::Waiting,
@@ -323,11 +364,19 @@ void test_request_transitions(Scheduler::Mode mode) {
         "Retired slot changed state before reuse"
     );
     expect(submit_request(scheduler) == first, "Finished slot was not reusable");
+    expect(!scheduler.is_current(original), "New submission reused the prior request identity");
     const auto next = scheduler.next();
     expect(
         next.prefill() && next.slot_ids().front() == second,
         "Reused slot jumped the waiting queue"
     );
+    for (const auto outcome : { RequestState::Cancelled, RequestState::Failed }) {
+        const auto key = scheduler.request_key(first);
+        expect(scheduler.retire(first, outcome), "Waiting request could not retire");
+        expect(!scheduler.retire(first, outcome), "Retired a slot twice");
+        expect(submit_request(scheduler) == first, "Retired slot could not be reused");
+        expect(!scheduler.is_current(key), "Stale request key survived slot reuse");
+    }
 }
 
 void test_shared_slot_limit() {
@@ -536,6 +585,7 @@ int main() {
         }
         test_cpu_row_failure_and_idle_block();
         test_round_robin_retry_without_owner();
+        test_slot_transition_rules();
         test_request_transitions(Scheduler::Mode::BatchedDecode);
         test_request_transitions(Scheduler::Mode::RoundRobin);
         test_shared_slot_limit();

@@ -1,7 +1,8 @@
-#ifndef DUCKINFER_ENGINE_SCHEDULER_HPP
-#define DUCKINFER_ENGINE_SCHEDULER_HPP
+#ifndef DUCKINFER_ENGINE_SCHEDULING_SCHEDULER_HPP
+#define DUCKINFER_ENGINE_SCHEDULING_SCHEDULER_HPP
 
-#include "engine/step.hpp"
+#include "engine/execution/step.hpp"
+#include "engine/scheduling/request_lifecycle.hpp"
 #include "protocol/messages.hpp"
 
 #include <array>
@@ -17,23 +18,13 @@ namespace duckinfer {
 // Each slot indexes a request owned by GenerationManager.
 class Scheduler {
   public:
-    using Slot = std::size_t;
+    using Slot         = std::size_t;
+    using RequestState = duckinfer::RequestState;
 
     // BatchedDecode advances all running requests together. RoundRobin advances one at a time.
     enum class Mode : std::uint8_t {
         BatchedDecode,
-        RoundRobin
-    };
-
-    // Waiting, Prefilling and Running share the slot limit. Only the queue head may be Prefilling.
-    enum class RequestState : std::uint8_t {
-        Unused,
-        Waiting,
-        Prefilling,
-        Running,
-        Finished,
-        Cancelled,
-        Failed
+        RoundRobin,
     };
 
     // One turn selects a prompt for prefill or a set of requests for decode.
@@ -73,7 +64,7 @@ class Scheduler {
     bool empty() const { return waiting_.empty() && running_.empty(); }
 
     // A retired slot keeps its outcome until the next submission there.
-    RequestState state(Slot slot) const { return slots_.at(slot).state; }
+    RequestState state(Slot slot) const { return slots_.at(slot).lifecycle.state(); }
 
     // Queue a new request in Waiting. A full scheduler returns nullopt.
     std::optional<Slot> submit();
@@ -99,16 +90,10 @@ class Scheduler {
     bool               is_current(RequestKey key) const;
 
   private:
-    // Rotation changes queue order. Only a new request changes the slot's generation.
+    // Rotation changes queue order independently of the request lifecycle.
     struct SlotInfo {
-        RequestState  state      = RequestState::Unused;
-        std::uint64_t order      = 0;
-        std::uint64_t generation = 0;
-
-        bool active() const {
-            return state == RequestState::Waiting || state == RequestState::Prefilling ||
-                   state == RequestState::Running;
-        }
+        RequestLifecycle lifecycle;
+        std::uint64_t    order = 0;
     };
 
     Turn select_decode_slots();
@@ -127,4 +112,4 @@ class Scheduler {
 
 }  // namespace duckinfer
 
-#endif  // DUCKINFER_ENGINE_SCHEDULER_HPP
+#endif  // DUCKINFER_ENGINE_SCHEDULING_SCHEDULER_HPP

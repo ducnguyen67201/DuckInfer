@@ -5,12 +5,12 @@
 #include "../transport/ipc_address.hpp"
 #include "backend/execution_backend.hpp"
 #include "cli/kv_cache_log.hpp"
-#include "engine/step.hpp"
+#include "engine/execution/model_runner.hpp"
+#include "engine/execution/step.hpp"
+#include "engine/scheduling/scheduler.hpp"
 #include "model/cpu/memory_budget.hpp"
 #include "model/cpu/memory_options.hpp"
 #include "model/safetensors.hpp"
-#include "model_runner.hpp"
-#include "scheduler.hpp"
 
 #include <array>
 #include <cerrno>

@@ -1,5 +1,5 @@
-#ifndef DUCKINFER_ENGINE_STEP_HPP
-#define DUCKINFER_ENGINE_STEP_HPP
+#ifndef DUCKINFER_ENGINE_EXECUTION_STEP_HPP
+#define DUCKINFER_ENGINE_EXECUTION_STEP_HPP
 
 #include "engine/kv_cache/kv_block_manager.hpp"
 
@@ -81,4 +81,4 @@ struct StepResult {
 
 }  // namespace duckinfer
 
-#endif  // DUCKINFER_ENGINE_STEP_HPP
+#endif  // DUCKINFER_ENGINE_EXECUTION_STEP_HPP

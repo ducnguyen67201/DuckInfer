@@ -9,6 +9,7 @@
 
 ## C++ readability
 
+- Follow the [module layout rules](/CONTRIBUTING.md#module-layout) when adding or moving files. Put new code in the module that owns its behavior and keep each [state machine](/CONTRIBUTING.md#state-machines) beside its owner.
 - Prioritize code a maintainer can read. Follow the guidance on names, control flow, and abstraction in [CONTRIBUTING.md](/CONTRIBUTING.md#write-code-people-can-follow).
 - Format changed C++ files with `clang-format -i <files>`. The root [`@/.clang-format`](/.clang-format) defines the project style. On macOS with Xcode, use `xcrun clang-format` if the command is unavailable directly.
 - Verify formatting with `clang-format --dry-run --Werror <files>` before submitting changes.

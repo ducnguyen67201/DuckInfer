@@ -52,6 +52,13 @@ target_include_directories(duckinfer_kv_blocks PUBLIC src)
 target_compile_features(duckinfer_kv_blocks PUBLIC cxx_std_20)
 target_link_libraries(duckinfer_kv_blocks PRIVATE Threads::Threads)
 
+add_library(duckinfer_media STATIC
+    src/engine/media/device_memory_manager.cpp
+    src/engine/media/job_store.cpp
+    src/engine/media/media_job_manager.cpp
+)
+target_link_libraries(duckinfer_media PUBLIC duckinfer_storage)
+
 add_library(duckinfer_cpu_decoder STATIC
     src/model/cpu/available_memory.cpp
     src/model/cpu/cpu_ops.cpp
@@ -214,8 +221,8 @@ add_executable(duckinfer
     src/server/engine_process.cpp
     src/server/served_model.cpp
     src/engine/engine.cpp
-    src/engine/model_runner.cpp
-    src/engine/scheduler.cpp
+    src/engine/execution/model_runner.cpp
+    src/engine/scheduling/scheduler.cpp
     src/protocol/messages.cpp
     src/transport/http_message.cpp
     src/transport/ipc_address.cpp
@@ -280,10 +287,13 @@ if(BUILD_TESTING)
 
     add_executable(duckinfer_native_cpu_decoder_test
         tests/native_cpu_decoder_test.cpp
-        src/engine/model_runner.cpp
+        src/engine/execution/model_runner.cpp
     )
     target_link_libraries(duckinfer_native_cpu_decoder_test PRIVATE duckinfer_decoder_backends)
-    add_executable(duckinfer_benchmark_weights EXCLUDE_FROM_ALL scripts/benchmark-weights.cpp src/engine/model_runner.cpp)
+    add_executable(duckinfer_benchmark_weights EXCLUDE_FROM_ALL
+        scripts/benchmark-weights.cpp
+        src/engine/execution/model_runner.cpp
+    )
     target_link_libraries(duckinfer_benchmark_weights PRIVATE duckinfer_decoder_backends)
     add_test(NAME native_cpu_decoder COMMAND duckinfer_native_cpu_decoder_test)
     set_tests_properties(native_cpu_decoder PROPERTIES LABELS integration)
@@ -393,11 +403,16 @@ if(BUILD_TESTING)
     add_test(NAME chat_completions COMMAND duckinfer_chat_completions_test)
     set_tests_properties(chat_completions PROPERTIES LABELS integration)
 
-    add_executable(duckinfer_scheduler_test tests/scheduler_test.cpp src/engine/scheduler.cpp)
+    add_executable(duckinfer_scheduler_test tests/scheduler_test.cpp src/engine/scheduling/scheduler.cpp)
     target_include_directories(duckinfer_scheduler_test PRIVATE src)
     target_compile_features(duckinfer_scheduler_test PRIVATE cxx_std_20)
     add_test(NAME scheduler COMMAND duckinfer_scheduler_test)
     set_tests_properties(scheduler PROPERTIES LABELS unit)
+
+    add_executable(duckinfer_media_job_manager_test tests/media_job_manager_test.cpp src/engine/scheduling/scheduler.cpp)
+    target_link_libraries(duckinfer_media_job_manager_test PRIVATE duckinfer_media)
+    add_test(NAME media_job_manager COMMAND duckinfer_media_job_manager_test)
+    set_tests_properties(media_job_manager PROPERTIES LABELS unit)
 
     add_executable(duckinfer_gateway_generation_ipc_test
         tests/gateway_generation_ipc_test.cpp
@@ -405,8 +420,8 @@ if(BUILD_TESTING)
         src/cli/kv_cache_log.cpp
         src/cli/progress_bar.cpp
         src/engine/engine.cpp
-        src/engine/model_runner.cpp
-        src/engine/scheduler.cpp
+        src/engine/execution/model_runner.cpp
+        src/engine/scheduling/scheduler.cpp
         src/gateway/engine_client.cpp
         src/gateway/engine_worker.cpp
         src/protocol/messages.cpp

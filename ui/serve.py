@@ -18,11 +18,12 @@ CANCEL_ON_DISCONNECT_HEADER = "X-DuckInfer-Cancel-On-Disconnect"
 UI_DIR = Path(__file__).resolve().parent
 MAX_REQUEST_BYTES = 65_536
 ASSETS = {
-    "/": "browser_chat.html",
-    "/browser_chat.html": "browser_chat.html",
-    "/browser-chat.css": "browser-chat.css",
-    "/design-tokens.css": "design-tokens.css",
-    "/duck-mascot.css": "duck-mascot.css",
+    "/": ("browser_chat.html", "text/html"),
+    "/browser_chat.html": ("browser_chat.html", "text/html"),
+    "/chat-state.mjs": ("chat-state.mjs", "text/javascript"),
+    "/browser-chat.css": ("browser-chat.css", "text/css"),
+    "/design-tokens.css": ("design-tokens.css", "text/css"),
+    "/duck-mascot.css": ("duck-mascot.css", "text/css"),
 }
 
 
@@ -76,13 +77,13 @@ class ChatUIHandler(BaseHTTPRequestHandler):
             self.send_error(HTTPStatus.NOT_FOUND)
             return
 
+        filename, content_type = asset
         try:
-            body = (UI_DIR / asset).read_bytes()
+            body = (UI_DIR / filename).read_bytes()
         except FileNotFoundError:
             self.send_error(HTTPStatus.NOT_FOUND)
             return
 
-        content_type = "text/css" if asset.endswith(".css") else "text/html"
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", f"{content_type}; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))

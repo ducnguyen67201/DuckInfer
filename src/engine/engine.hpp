@@ -2,8 +2,8 @@
 #define DUCKINFER_ENGINE_ENGINE_HPP
 
 #include "cli/kv_cache_log.hpp"
+#include "engine/execution/model_runner.hpp"
 #include "model/cpu/memory_options.hpp"
-#include "model_runner.hpp"
 #include "server/served_model.hpp"
 
 #include <cstddef>

@@ -1,7 +1,7 @@
 #ifndef DUCKINFER_CLI_KV_CACHE_LOG_HPP
 #define DUCKINFER_CLI_KV_CACHE_LOG_HPP
 
-#include "engine/model_runner.hpp"
+#include "engine/execution/model_runner.hpp"
 
 #include <chrono>
 #include <cstddef>
