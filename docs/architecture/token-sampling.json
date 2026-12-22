@@ -228,7 +228,7 @@
       "title": "Sources in this checkout",
       "items": [
         "Optional preset loading · src/model/checkpoint.cpp:59–66",
-        "Request defaults and token selection · src/engine/execution/model_runner.cpp (try_bind_generation and Generation::select)",
+        "Request merge and sampler calls · src/engine/model_runner.cpp:99–127",
         "Sampler API and internal state · src/sampling/token_sampler.hpp:16–29",
         "See the linked repository baseline for the pre-existing checkpoint and runner types."
       ]

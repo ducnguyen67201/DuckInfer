@@ -20,40 +20,54 @@ vLLM V1 informed the frontend–engine split, the use of ZMQ between processes, 
 
 ## Media jobs
 
-**Phase 6A · Local tests only.** [`MediaJobManager`](/src/engine/media/media_job_manager.cpp) runs one video job at a time with a bounded queue. The [tests](/tests/media_job_manager_test.cpp) use a manual clock, the chat scheduler and a fake video executor. The production [gateway](/docs/architecture/cpp-module-design.md#planned-media-handlers) still rejects media requests.
+**Phase 6A runs in tests only.** The [gateway](/docs/architecture/cpp-module-design.md#planned-media-handlers) still rejects media requests. Duc approved the engine roles, video job lifecycle and shared-device scheduling in the December 21, 2026 Codex review.
 
-On December 21, 2026, Duc approved these three design views in the Codex review.
+### Engine and job ownership
 
-| Read in order | Behavior | Source |
-| --- | --- | --- |
-| [1. Engine ownership](/docs/architecture/media-jobs/engine-runtime-classes.svg) | The engine thread owns job state. A busy worker leaves the prompt first in line. | [JSON](/docs/architecture/media-jobs/engine-runtime-classes.json) |
-| [2. Video job lifetime](/docs/architecture/media-jobs/video-job-classes.svg) | Cancellation discards late output. Memory stays reserved until the worker confirms a safe stop. | [JSON](/docs/architecture/media-jobs/video-job-classes.json) |
-| [3. Chat interrupts video](/docs/architecture/media-jobs/chat-interrupts-video.svg) | On a shared device, step 12 finishes and releases its workspace. Video keeps its state and resumes at step 13 after chat goes quiet. | [JSON](/docs/architecture/media-jobs/chat-interrupts-video.json) |
+```text
+Production chat
+EngineEndpoint -> GenerationManager
+                  |-- owns Scheduler
+                  |-- borrows ModelRunner -> owns KVBlockManager
+                  `-- creates LocalExecutor (StepPlan -> StepResult)
+
+Phase 6A test loop
+ChatDemand -> MediaJobManager
+              |-- borrows JobStore (bounded queue)
+              |-- borrows DeviceMemoryManager (memory leases)
+              |-- borrows VideoExecutor (worker holds tensors)
+              |-- borrows ArtifactStore (published output)
+              `-- owns up to one ActiveVideo (resident lease)
+                  `-- owns up to one InFlightStep (scratch lease)
+```
+
+The [test loop](/tests/media_job_manager_test.cpp) checks `Scheduler::empty()` and passes `Quiet` or `Pending` to [`MediaJobManager::advance()`](/src/engine/media/media_job_manager.cpp). A busy worker leaves the prompt first in line. The manager checks the job, attempt and step number before accepting a step result.
 
 ### Video job state machine
 
-Each admitted job stays in `Queued` until the manager reserves memory and the worker accepts the first step. [`JobLifecycle::can_transition`](/src/engine/media/job_lifecycle.hpp) defines the legal moves for one job. `Succeeded`, `Cancelled` and `Failed` are terminal.
+```text
+Queued -- reserve memory, start step 1 --> Running -- publish --> Succeeded
+   |                                        |   ^
+   | cancel                           pause |   | resume
+   v                                        v   |
+Cancelled                                  Paused
 
-```mermaid
-stateDiagram-v2
-    accTitle: Video job lifecycle
-    accDescr: Jobs wait for a worker, can pause between steps and end in success, cancellation or failure.
-    [*] --> Queued: Request admitted
-    Queued --> Running: Worker accepts
-    Queued --> Cancelled: Cancel before start
-    Running --> Cancelling: Cancel or timeout
-    Running --> Paused: Yield to chat or wait
-    Paused --> Running: Resume
-    Paused --> Cancelling: Cancel or timeout
-    Cancelling --> Cancelled: Safe stop
-
-    Running --> Succeeded: Output published
-    Queued --> Failed: Timeout or start error
-    Running --> Failed: Step or output error
-    Paused --> Failed: Unsafe stop
-    Cancelling --> Failed: Timeout or error
+Running or Paused -- cancel or timeout --> Cancelling
+                                           |-- safe stop on cancel -> Cancelled
+                                           `-- timeout or error ----> Failed
+Queued, Running or Paused -- error --> Failed
 ```
 
-**Pause keeps progress.** With `IdleOnly`, a chat arriving during step 12 waits for that step to finish. The job releases temporary workspace and keeps its resident state. After the chat queue stays quiet for the configured interval, the worker can resume at step 13 once it has workspace again.
+[JobLifecycle](/src/engine/media/job_lifecycle.hpp) checks every transition. Cancellation discards late output. If the worker cannot confirm a safe stop, the manager keeps the memory reserved and blocks device reuse.
 
-**Cancellation ends the job.** A queued job frees its place immediately. A running or paused job enters `Cancelling` and discards late output. If the worker cannot confirm a safe stop, the manager keeps the affected memory charged and blocks further work on that device.
+### When chat interrupts video
+
+With `IdleOnly`, chat waits for the current video step to finish. The video keeps its progress and releases its temporary workspace. The [test](/tests/media_job_manager_test.cpp) sets the quiet interval to five seconds.
+
+```text
+Time    Chat                       Video on the shared device
+ |      Request arrives            Finish step 12
+ |      Prefill and decode         Paused, keep resident state
+ |      Last chat finishes         Wait for the quiet interval
+ v      Still idle                 Reacquire scratch, resume at step 13
+```
