@@ -13,7 +13,7 @@ cmake --build build --config Release
 .\build\Release\duckinfer.exe serve
 ```
 
-For faster CPU prefill, optionally install OpenBLAS with the same vcpkg triplet as the other dependencies, then rerun the CMake configure and build commands above.
+To accelerate FP32 CPU prefill and decode, optionally install OpenBLAS with the same vcpkg triplet as the other dependencies, then rerun the CMake configure and build commands above.
 
 ```powershell
 & "$env:VCPKG_ROOT/vcpkg.exe" install --triplet x64-windows openblas

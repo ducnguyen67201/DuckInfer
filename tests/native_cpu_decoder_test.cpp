@@ -357,6 +357,19 @@ void expect_rejected_batch(
     throw std::runtime_error(message);
 }
 
+void test_fp32_projection() {
+    using duckinfer::model::cpu::project;
+    // Two output features with three weights each. The second input selects column zero.
+    constexpr std::array WEIGHTS{ 1.F, 2.F, -1.F, -2.F, 0.F, 4.F };
+    constexpr std::array INPUT{ 2.F, -1.F, 3.F, 1.F, 0.F, 0.F };
+    constexpr std::array BIAS{ 0.5F, -1.F };
+    const auto           first = std::span(INPUT).first<3>();
+
+    expect_logits(project(first, 3, { WEIGHTS, {} }), std::array{ -3.F, 8.F });
+    expect_logits(project(first, 3, { WEIGHTS, BIAS }), std::array{ -2.5F, 7.F });
+    expect_logits(project(INPUT, 3, { WEIGHTS, BIAS }), std::array{ -2.5F, 7.F, 1.5F, -3.F });
+}
+
 void test_weight_matrix(duckinfer::model::WeightFormat format) {
     using namespace duckinfer::model;
     // A partial second group, an odd row stride and a zero row.
@@ -1589,6 +1602,7 @@ int main(int argc, char ** argv) {
         test_prefill_and_decode(Family::Llama);
         test_long_context_attention(Family::Qwen2);
         test_long_context_attention(Family::Llama);
+        test_fp32_projection();
         for (auto format :
              { duckinfer::model::WeightFormat::Int8, duckinfer::model::WeightFormat::Int4 }) {
             test_weight_matrix(format);

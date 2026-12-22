@@ -30,7 +30,7 @@ On Ubuntu 24.04, install the development packages.
 sudo apt-get install cppzmq-dev libboost-dev libcurl4-openssl-dev libuv1-dev nlohmann-json3-dev pkg-config
 ```
 
-For faster CPU prefill on Ubuntu, optionally install `libopenblas-dev` before configuring CMake.
+To accelerate FP32 CPU prefill and decode on Ubuntu, optionally install `libopenblas-dev` before configuring CMake.
 
 For Windows dependencies and optional CUDA builds, see the [platform build instructions](/docs/build.md).
 
