@@ -7,8 +7,10 @@
 #include "cli/kv_cache_log.hpp"
 #include "engine/execution/model_runner.hpp"
 #include "engine/execution/step.hpp"
+#include "engine/media/job_store.hpp"
+#include "engine/media/media_job_manager.hpp"
+#include "engine/media/media_runtime.hpp"
 #include "engine/scheduling/scheduler.hpp"
-#include "model/cpu/memory_budget.hpp"
 #include "model/cpu/memory_options.hpp"
 #include "model/safetensors.hpp"
 
@@ -130,6 +132,7 @@ class GenerationManager {
     );
 
     void admit(std::string routing_identity, protocol::Generate request);
+    void fail_unavailable();
     void cancel(std::string_view routing_identity, const protocol::EngineRequestId & request_id);
     std::optional<StepResult> advance();
     void                      publish(const StepResult & result);
@@ -376,6 +379,14 @@ void GenerationManager::admit(std::string routing_identity, protocol::Generate r
     cache_log_.progress(request_id, "admitted");
 }
 
+void GenerationManager::fail_unavailable() {
+    for (Slot slot = 0; slot < requests_.size(); ++slot) {
+        if (requests_[slot]) {
+            fail_generation(slot, false, "The shared device is unavailable");
+        }
+    }
+}
+
 void GenerationManager::cancel(
     std::string_view                  routing_identity,
     const protocol::EngineRequestId & request_id
@@ -448,50 +459,78 @@ std::optional<StepResult> GenerationManager::advance() {
     return std::nullopt;
 }
 
-void reply_to_submit(
-    zmq::socket_t &          socket,
-    std::string_view         routing_identity,
-    const protocol::Submit & submit,
-    std::string_view         response_text,
-    bool                     print_submit,
-    zmq::send_flags          flags
-) {
-    if (print_submit) {
-        std::cout << "Submit " << protocol::encode(submit) << '\n' << std::flush;
-    }
-    const protocol::Delta    delta{ submit.request_id, 1, std::string(response_text) };
-    const protocol::Finished finished{ submit.request_id, delta.seq };
-    if (!send_message(socket, routing_identity, protocol::encode(delta), flags) ||
-        !send_message(socket, routing_identity, protocol::encode(finished), flags)) {
-        const Palette diagnostics(stderr);
-        std::cerr << diagnostics.apply(Style::Warning, "Timed out sending the IPC reply") << '\n';
-    }
-}
+// One dispatcher borrows the services for the lifetime of the engine loop.
+class RequestDispatcher {
+  public:
+    RequestDispatcher(
+        zmq::socket_t &       socket,
+        GenerationManager &   generations,
+        media::MediaRuntime * runtime,
+        std::string_view      response_text,
+        bool                  print_submit
+    ) :
+        socket_(socket),
+        generations_(generations),
+        runtime_(runtime),
+        response_text_(response_text),
+        print_submit_(print_submit) {}
 
-void dispatch_request(
-    zmq::socket_t &     socket,
-    GenerationManager & generations,
-    ReceivedRequest &   incoming,
-    std::string_view    response_text,
-    bool                print_submit
-) {
-    if (auto * request = std::get_if<protocol::Generate>(&incoming.request)) {
-        generations.admit(std::move(incoming.routing_identity), std::move(*request));
-    } else if (const auto * cancel = std::get_if<protocol::CancelGeneration>(&incoming.request)) {
-        generations.cancel(incoming.routing_identity, cancel->request_id);
-    } else {
-        const auto reply_flags =
-            generations.has_active_requests() ? zmq::send_flags::dontwait : zmq::send_flags::none;
-        reply_to_submit(
-            socket,
-            incoming.routing_identity,
-            std::get<protocol::Submit>(incoming.request),
-            response_text,
-            print_submit,
-            reply_flags
+    void dispatch(ReceivedRequest && incoming) const {
+        std::visit(
+            [&](auto & command) {
+                handle(incoming.routing_identity, std::move(command));
+            },
+            incoming.request
         );
     }
-}
+
+  private:
+    void handle(std::string & route, protocol::Generate && command) const {
+        generations_.admit(std::move(route), std::move(command));
+    }
+
+    void handle(std::string_view route, const protocol::CancelGeneration & command) const {
+        generations_.cancel(route, command.request_id);
+    }
+
+    void handle(std::string_view route, const protocol::Submit & submit) const {
+        if (print_submit_) {
+            std::cout << "Submit " << protocol::encode(submit) << '\n' << std::flush;
+        }
+        const auto flags = runtime_ != nullptr || generations_.has_active_requests() ?
+                               zmq::send_flags::dontwait :
+                               zmq::send_flags::none;
+
+        const protocol::Delta    delta{ submit.request_id, 1, std::string(response_text_) };
+        const protocol::Finished finished{ submit.request_id, delta.seq };
+        if (!send_message(socket_, route, protocol::encode(delta), flags) ||
+            !send_message(socket_, route, protocol::encode(finished), flags)) {
+            const Palette diagnostics(stderr);
+            std::cerr << diagnostics.apply(Style::Warning, "Timed out sending the IPC reply")
+                      << '\n';
+        }
+    }
+
+    void handle(std::string_view route, protocol::MediaCommand command) const {
+        const protocol::MediaReply reply = runtime_ != nullptr ?
+                                               runtime_->dispatch(std::move(command)) :
+                                               protocol::MediaFailure{
+                                                   protocol::media_command_id(command),
+                                                   protocol::MediaError::Unavailable,
+                                               };
+
+        // An admitted job survives a lost reply or client disconnect.
+        if (!send_message(socket_, route, protocol::encode(reply), zmq::send_flags::dontwait)) {
+            std::fputs("WARNING: Could not queue the IPC media reply\n", stderr);
+        }
+    }
+
+    zmq::socket_t &       socket_;
+    GenerationManager &   generations_;
+    media::MediaRuntime * runtime_;
+    std::string_view      response_text_;
+    bool                  print_submit_;
+};
 
 }  // namespace
 
@@ -534,21 +573,38 @@ void EngineEndpoint::serve(
 }
 
 void EngineEndpoint::serve_socket(
-    zmq::socket_t &     socket,
-    std::string_view    response_text,
-    const ModelRunner * model_runner,
-    bool                print_submit,
-    KVCacheLogging      cache_logging,
-    std::size_t         prefill_chunk_tokens
+    zmq::socket_t &       socket,
+    std::string_view      response_text,
+    const ModelRunner *   model_runner,
+    bool                  print_submit,
+    KVCacheLogging        cache_logging,
+    std::size_t           prefill_chunk_tokens,
+    media::MediaRuntime * media_runtime
 ) {
+    // A context shutdown can also end the loop by throwing ETERM.
+    struct DrainOnExit {
+        media::MediaRuntime * runtime;
+
+        ~DrainOnExit() {
+            if (runtime != nullptr) {
+                runtime->shutdown();
+            }
+        }
+    } drain{ media_runtime };
+
     const Palette     diagnostics(stderr);
     GenerationManager generations(socket, model_runner, cache_logging, prefill_chunk_tokens);
-    std::optional<StepResult> completed;
-    for (;;) {
+    const RequestDispatcher
+        dispatcher(socket, generations, media_runtime, response_text, print_submit);
+
+    std::optional<StepResult>       completed;
+    std::optional<media::TimePoint> next_wake = media::TimePoint::min();
+    while (media_runtime == nullptr || media_runtime->wait_for_work(socket, next_wake)) {
         try {
             // Read once per turn. Process a queued cancellation before publishing its result.
-            const auto flags = generations.has_active_requests() ? zmq::recv_flags::dontwait :
-                                                                   zmq::recv_flags::none;
+            const auto flags = media_runtime != nullptr || generations.has_active_requests() ?
+                                   zmq::recv_flags::dontwait :
+                                   zmq::recv_flags::none;
             std::optional<ReceivedRequest> incoming;
             try {
                 incoming = receive_request(socket, flags);
@@ -557,14 +613,15 @@ void EngineEndpoint::serve_socket(
                 std::cerr << diagnostics.apply(Style::Error, error.what()) << '\n';
             }
             if (incoming && std::holds_alternative<protocol::CancelGeneration>(incoming->request)) {
-                dispatch_request(socket, generations, *incoming, response_text, print_submit);
+                dispatcher.dispatch(std::move(*incoming));
                 incoming.reset();
             }
             if (completed) {
                 generations.publish(*completed);
+                completed.reset();
             }
             if (incoming) {
-                dispatch_request(socket, generations, *incoming, response_text, print_submit);
+                dispatcher.dispatch(std::move(*incoming));
             }
         } catch (const zmq::error_t & error) {
             if (error.num() != EHOSTUNREACH) {
@@ -576,7 +633,24 @@ void EngineEndpoint::serve_socket(
                          )
                       << '\n';
         }
-        completed = generations.advance();
+        const bool pending = generations.has_active_requests();
+        if (media_runtime != nullptr) {
+            const auto demand = pending ? media::ChatDemand::Pending : media::ChatDemand::Quiet;
+            const auto turn   = media_runtime->advance(demand);
+            next_wake         = turn.next_wake;
+            if (turn.chat_gate == media::ChatGate::Unavailable) {
+                generations.fail_unavailable();
+                continue;
+            }
+            if (turn.chat_gate == media::ChatGate::Wait) {
+                continue;
+            }
+        }
+        if (pending) {
+            completed = generations.advance();
+            // Publish or retry immediately. A failed turn may also have retired the last chat.
+            next_wake = media::TimePoint::min();
+        }
     }
 }
 

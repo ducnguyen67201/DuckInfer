@@ -54,7 +54,7 @@ class JobStore {
     JobStore(const JobStore &)             = delete;
     JobStore & operator=(const JobStore &) = delete;
 
-    Status lookup(const JobId & id) const;
+    Status lookup(const JobId & id, TimePoint now) const;
 
   private:
     friend class MediaJobManager;

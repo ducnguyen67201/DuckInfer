@@ -3,14 +3,18 @@
 #include "sampling/sampling_config.hpp"
 #include "sampling/sampling_json.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <nlohmann/json.hpp>
 #include <nlohmann/json_fwd.hpp>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace duckinfer::protocol {
@@ -20,6 +24,13 @@ using Json = nlohmann::json;
 
 constexpr int         PROTOCOL_VERSION     = 1;
 constexpr std::size_t MAX_REQUEST_ID_BYTES = 256;
+
+constexpr std::pair<MediaError, const char *> MEDIA_ERRORS[]{
+    { MediaError::Invalid, "invalid" },
+    { MediaError::Missing, "missing" },
+    { MediaError::Busy, "busy" },
+    { MediaError::Unavailable, "unavailable" },
+};
 
 const Json & required_field(const Json & message, const char * key) {
     const auto field = message.find(key);
@@ -148,10 +159,69 @@ Json make_message(const char * type, const EngineRequestId & request_id) {
     };
 }
 
-std::string dump_generation_message(const Json & message) {
-    auto payload = message.dump();
-    check_message_size(payload);
-    return payload;
+std::string dump_bounded_message(const Json & message) {
+    try {
+        auto payload = message.dump();
+        check_message_size(payload);
+        return payload;
+    } catch (const Json::type_error &) {
+        throw std::invalid_argument("Expected valid UTF-8 in IPC message");
+    }
+}
+
+void check_media_fields(const Json & message, std::size_t fields) {
+    // version, type and request_id are common to all commands and replies.
+    if (message.size() != fields + 3) {
+        throw std::invalid_argument("Unexpected fields in media IPC message");
+    }
+}
+
+void check_job_id(std::string_view id) {
+    if (!valid_job_id(id)) {
+        throw std::invalid_argument("Invalid IPC job ID");
+    }
+}
+
+void check_video_prompt(std::string_view prompt) {
+    if (!valid_video_prompt(prompt)) {
+        throw std::invalid_argument("Invalid IPC video prompt");
+    }
+}
+
+void check_snapshot(const VideoSnapshot & snapshot) {
+    static constexpr auto STATES = std::to_array<std::string_view>(
+        { "queued", "running", "paused", "cancelling", "cancelled", "succeeded", "failed" }
+    );
+    static constexpr auto ERRORS = std::to_array<std::string_view>({ "memory_limit",
+                                                                     "attempt_limit",
+                                                                     "start_failed",
+                                                                     "step_unavailable",
+                                                                     "step_failed",
+                                                                     "unsafe_drain",
+                                                                     "device_unavailable",
+                                                                     "publish_failed",
+                                                                     "timeout",
+                                                                     "encode_failed" });
+    check_job_id(snapshot.job_id);
+    if (std::ranges::find(STATES, snapshot.state) == STATES.end()) {
+        throw std::invalid_argument("Unknown IPC job state");
+    }
+    if (snapshot.error_code) {
+        if ((snapshot.state != "failed" && snapshot.state != "cancelling") ||
+            std::ranges::find(ERRORS, *snapshot.error_code) == ERRORS.end()) {
+            throw std::invalid_argument("Invalid IPC job error code");
+        }
+    } else if (snapshot.state == "failed") {
+        throw std::invalid_argument("Missing IPC job error code");
+    }
+}
+
+std::string
+encode_control(const char * type, const EngineRequestId & id, const std::string & job_id) {
+    check_job_id(job_id);
+    auto message      = make_message(type, id);
+    message["job_id"] = job_id;
+    return dump_bounded_message(message);
 }
 
 template <typename Result>
@@ -213,6 +283,24 @@ const std::string & EngineRequestId::value() const {
     return value_;
 }
 
+bool valid_job_id(std::string_view id) {
+    return id.size() == 32 && id.find_first_not_of("0123456789abcdef") == std::string_view::npos;
+}
+
+bool valid_video_prompt(std::string_view prompt) {
+    return prompt.size() < MAX_MESSAGE_BYTES && prompt.find('\0') == std::string_view::npos &&
+           prompt.find_first_not_of(" \t\n\r\f\v") != std::string_view::npos;
+}
+
+const EngineRequestId & media_command_id(const MediaCommand & command) {
+    return std::visit(
+        [](const auto & request) -> const EngineRequestId & {
+            return request.request_id;
+        },
+        command
+    );
+}
+
 std::string encode(const Submit & submit) {
     auto message      = make_message("submit", submit.request_id);
     message["prompt"] = submit.prompt;
@@ -232,11 +320,50 @@ std::string encode(const Generate & generate) {
     if (generate.stream) {
         message["stream"] = true;
     }
-    return dump_generation_message(message);
+    return dump_bounded_message(message);
 }
 
 std::string encode(const CancelGeneration & cancel) {
     return make_message("cancel_generation", cancel.request_id).dump();
+}
+
+std::string encode(const SubmitVideo & submit) {
+    check_video_prompt(submit.prompt);
+    auto message      = make_message("submit_video", submit.request_id);
+    message["prompt"] = submit.prompt;
+    return dump_bounded_message(message);
+}
+
+std::string encode(const GetVideoStatus & status) {
+    return encode_control("get_video_status", status.request_id, status.job_id);
+}
+
+std::string encode(const CancelVideo & cancel) {
+    return encode_control("cancel_video", cancel.request_id, cancel.job_id);
+}
+
+std::string encode(const VideoSnapshot & snapshot) {
+    check_snapshot(snapshot);
+    auto message               = make_message("video_snapshot", snapshot.request_id);
+    message["job_id"]          = snapshot.job_id;
+    message["state"]           = snapshot.state;
+    message["revision"]        = snapshot.revision;
+    message["completed_steps"] = snapshot.completed_steps;
+    if (snapshot.error_code) {
+        message["error_code"] = *snapshot.error_code;
+    }
+    return dump_bounded_message(message);
+}
+
+std::string encode(const MediaFailure & failure) {
+    for (const auto & [error, name] : MEDIA_ERRORS) {
+        if (error == failure.error) {
+            auto message     = make_message("media_failure", failure.request_id);
+            message["error"] = name;
+            return dump_bounded_message(message);
+        }
+    }
+    throw std::invalid_argument("Unknown media IPC error");
 }
 
 std::string encode(const Delta & delta) {
@@ -257,7 +384,7 @@ std::string encode(const Generated & generated) {
     auto message           = make_message("generated", generated.request_id);
     message["token_ids"]   = generated.token_ids;
     message["reached_eos"] = generated.reached_eos;
-    return dump_generation_message(message);
+    return dump_bounded_message(message);
 }
 
 std::string encode(const GeneratedToken & token) {
@@ -265,14 +392,14 @@ std::string encode(const GeneratedToken & token) {
     auto message        = make_message("generated_token", token.request_id);
     message["seq"]      = token.seq;
     message["token_id"] = token.token_id;
-    return dump_generation_message(message);
+    return dump_bounded_message(message);
 }
 
 std::string encode(const GenerationFailure & failure) {
     auto message               = make_message("generation_failure", failure.request_id);
     message["invalid_request"] = failure.invalid_request;
     message["message"]         = failure.message;
-    return dump_generation_message(message);
+    return dump_bounded_message(message);
 }
 
 Submit decode_submit(std::string_view payload) {
@@ -306,7 +433,22 @@ Request decode_request(std::string_view payload) {
     if (type == "cancel_generation") {
         return CancelGeneration{ read_request_id(message) };
     }
-    throw std::invalid_argument("Expected a Submit, Generate, or CancelGeneration IPC message");
+    if (type == "submit_video") {
+        check_media_fields(message, 1);
+        const auto & prompt = read_string(message, "prompt");
+        check_video_prompt(prompt);
+        return SubmitVideo{ read_request_id(message), prompt };
+    }
+    if (type == "get_video_status" || type == "cancel_video") {
+        check_media_fields(message, 1);
+        const auto & job = read_string(message, "job_id");
+        check_job_id(job);
+        if (type == "get_video_status") {
+            return GetVideoStatus{ read_request_id(message), job };
+        }
+        return CancelVideo{ read_request_id(message), job };
+    }
+    throw std::invalid_argument("Unknown IPC request type");
 }
 
 Event decode_event(std::string_view payload) {
@@ -319,6 +461,33 @@ Reply decode_reply(std::string_view payload) {
     const auto & type    = read_string(message, "type");
     if (type == "delta" || type == "finished") {
         return read_event<Reply>(message, type);
+    }
+    if (type == "video_snapshot") {
+        const bool has_error = message.contains("error_code");
+        check_media_fields(message, has_error ? 5 : 4);
+        VideoSnapshot snapshot{
+            read_request_id(message),
+            read_string(message, "job_id"),
+            read_string(message, "state"),
+            read_sequence(message, "revision"),
+            read_sequence(message, "completed_steps"),
+            std::nullopt,
+        };
+        if (has_error) {
+            snapshot.error_code = read_string(message, "error_code");
+        }
+        check_snapshot(snapshot);
+        return snapshot;
+    }
+    if (type == "media_failure") {
+        check_media_fields(message, 1);
+        const auto & code = read_string(message, "error");
+        for (const auto & [error, name] : MEDIA_ERRORS) {
+            if (code == name) {
+                return MediaFailure{ read_request_id(message), error };
+            }
+        }
+        throw std::invalid_argument("Unknown media IPC error");
     }
     return read_generation_update<Reply>(message, type);
 }

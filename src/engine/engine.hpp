@@ -14,6 +14,10 @@
 
 namespace duckinfer {
 
+namespace media {
+class MediaRuntime;
+}
+
 // Owns the ZeroMQ socket that receives gateway commands and routes replies back to each client.
 class EngineEndpoint {
   public:
@@ -32,14 +36,16 @@ class EngineEndpoint {
         std::size_t         prefill_chunk_tokens = 0
     );
 
-    // Run the same loop on a caller-owned ROUTER socket, including in-process test sockets.
+    // Run on a caller-owned ROUTER socket. The optional media runtime borrows its services
+    // until this loop drains the worker and returns. Normal chat servers omit it.
     static void serve_socket(
-        zmq::socket_t &     socket,
-        std::string_view    response_text,
-        const ModelRunner * model_runner,
-        bool                print_submit         = false,
-        KVCacheLogging      cache_logging        = KVCacheLogging::Off,
-        std::size_t         prefill_chunk_tokens = 0
+        zmq::socket_t &       socket,
+        std::string_view      response_text,
+        const ModelRunner *   model_runner,
+        bool                  print_submit         = false,
+        KVCacheLogging        cache_logging        = KVCacheLogging::Off,
+        std::size_t           prefill_chunk_tokens = 0,
+        media::MediaRuntime * media_runtime        = nullptr
     );
 
   private:

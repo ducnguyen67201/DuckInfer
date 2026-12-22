@@ -132,7 +132,6 @@ void test_media_placeholders() {
         }
     };
     check(duckinfer::ImageHandler::reply, "generate_image");
-    check(duckinfer::VideoHandler::reply, "generate_video");
     check(duckinfer::AudioHandler::reply, "generate_audio");
 }
 

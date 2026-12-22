@@ -32,9 +32,9 @@ The gateway computes usage from the size of the encoded prompt and the generated
 
 The [router tests](/tests/model_router_test.cpp) use two fake workers to check selection, replies and cancellation. Both request formats, JSON and SSE passed with the cached Qwen2.5-0.5B-Instruct checkpoint on macOS arm64 CPU. Linux, Windows and CUDA verification for routing is pending.
 
-#### Planned media handlers
+#### Media handlers
 
-[`ImageHandler`, `VideoHandler` and `AudioHandler`](/src/gateway/media_handlers.hpp) are unregistered placeholders. The router rejects media requests before calling a handler. DuckInfer can inspect MiniMax H3 metadata but cannot run its pipeline.
+Only the [media job fixture](/docs/architecture/README.md#media-jobs) binds [`VideoHandler`](/src/gateway/video_handler.cpp) to the chat endpoint. [Image and audio handlers](/src/gateway/media_handlers.hpp) remain placeholders. Normal serving rejects all three media tasks. DuckInfer can inspect MiniMax H3 metadata but cannot run its pipeline.
 
 #### Concurrent HTTP chat streams
 

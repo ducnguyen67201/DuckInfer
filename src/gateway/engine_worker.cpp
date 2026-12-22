@@ -28,11 +28,13 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-constexpr std::size_t MAX_QUEUED_REQUESTS = 64;
-constexpr auto        REQUEST_TIMEOUT     = std::chrono::seconds{ 2 };
-constexpr auto        GENERATION_TIMEOUT  = std::chrono::seconds{ 120 };
-constexpr auto        REPLY_POLL_INTERVAL = std::chrono::milliseconds{ 5 };
-constexpr auto        TIMEOUT_ERROR       = "Timed out waiting for the engine";
+constexpr std::size_t MAX_QUEUED_REQUESTS   = 64;
+constexpr std::size_t MAX_VIDEO_SUBMISSIONS = 8;
+constexpr std::size_t MAX_VIDEO_CONTROLS    = 8;
+constexpr auto        REQUEST_TIMEOUT       = std::chrono::seconds{ 2 };
+constexpr auto        GENERATION_TIMEOUT    = std::chrono::seconds{ 120 };
+constexpr auto        REPLY_POLL_INTERVAL   = std::chrono::milliseconds{ 5 };
+constexpr auto        TIMEOUT_ERROR         = "Timed out waiting for the engine";
 
 }  // namespace
 
@@ -43,9 +45,26 @@ struct EngineWorker::InFlightRequest {
     std::vector<std::uint32_t> streamed_tokens;
 };
 
+const protocol::EngineRequestId & EngineWorker::PendingMedia::id() const {
+    return protocol::media_command_id(command);
+}
+
+bool EngineWorker::PendingMedia::matches(const protocol::VideoSnapshot & snapshot) const {
+    if (const auto * status = std::get_if<protocol::GetVideoStatus>(&command)) {
+        return status->job_id == snapshot.job_id;
+    }
+    if (const auto * cancel = std::get_if<protocol::CancelVideo>(&command)) {
+        return cancel->job_id == snapshot.job_id;
+    }
+    return snapshot.state == "queued" && snapshot.revision == 0 && snapshot.completed_steps == 0;
+}
+
 const protocol::EngineRequestId & EngineWorker::PendingRequest::id() const {
     if (const auto * generation = std::get_if<PendingGeneration>(&request)) {
         return generation->request.request_id;
+    }
+    if (const auto * media = std::get_if<PendingMedia>(&request)) {
+        return media->id();
     }
     return std::get<protocol::Submit>(request).request_id;
 }
@@ -54,9 +73,26 @@ bool EngineWorker::PendingRequest::is_generation() const {
     return std::holds_alternative<PendingGeneration>(request);
 }
 
+bool EngineWorker::PendingRequest::is_media() const {
+    return std::holds_alternative<PendingMedia>(request);
+}
+
 bool EngineWorker::PendingRequest::cancelled() const {
     const auto * generation = std::get_if<PendingGeneration>(&request);
     return generation != nullptr && generation->cancelled && generation->cancelled->load();
+}
+
+std::string EngineWorker::PendingRequest::encode() const {
+    if (const auto * media = std::get_if<PendingMedia>(&request)) {
+        return protocol::encode(media->command);
+    }
+    if (const auto * generation = std::get_if<PendingGeneration>(&request)) {
+        if (generation->request.stream && !generation->on_token) {
+            throw std::invalid_argument("Streaming IPC requests require a token handler");
+        }
+        return protocol::encode(generation->request);
+    }
+    return protocol::encode(std::get<protocol::Submit>(request));
 }
 
 EngineWorker::EngineWorker(std::string endpoint, EventHandler on_event, ErrorHandler on_error) :
@@ -94,12 +130,37 @@ bool EngineWorker::enqueue_generation(
     });
 }
 
+bool EngineWorker::enqueue_media(protocol::MediaCommand command, MediaHandler deliver) {
+    const bool            submission = std::holds_alternative<protocol::SubmitVideo>(command);
+    PendingMedia          media{ std::move(command), std::move(deliver) };
+    const std::lock_guard lock(mutex_);
+    auto &                ids      = submission ? video_submissions_ : video_controls_;
+    const auto            capacity = submission ? MAX_VIDEO_SUBMISSIONS : MAX_VIDEO_CONTROLS;
+    if (stopping_.load() || !media.deliver || ids.size() >= capacity ||
+        std::ranges::find(video_submissions_, media.id()) != video_submissions_.end() ||
+        std::ranges::find(video_controls_, media.id()) != video_controls_.end()) {
+        return false;
+    }
+    ids.push_back(media.id());
+    try {
+        requests_.push_back(PendingRequest{ std::move(media), Clock::now() + REQUEST_TIMEOUT });
+    } catch (...) {
+        ids.pop_back();
+        throw;
+    }
+    request_available_.notify_one();
+    return true;
+}
+
 bool EngineWorker::enqueue(PendingRequest request) {
     const std::lock_guard lock(mutex_);
     std::erase_if(requests_, [](const PendingRequest & pending) {
         return pending.cancelled();
     });
-    if (stopping_.load() || requests_.size() >= MAX_QUEUED_REQUESTS) {
+    const auto queued = std::ranges::count_if(requests_, [](const auto & pending) {
+        return !pending.is_media();
+    });
+    if (stopping_.load() || std::cmp_greater_equal(queued, MAX_QUEUED_REQUESTS)) {
         return false;
     }
 
@@ -129,9 +190,10 @@ std::optional<EngineWorker::PendingRequest>
 EngineWorker::take_next_request(bool generation_available, bool submit_available) {
     const std::lock_guard lock(mutex_);
     const auto            now = Clock::now();
-    // A queued generation must not prevent a fixed WebSocket reply from being submitted.
+    // Media commands have their own capacity even when all chat and WebSocket slots are busy.
     const auto next = std::ranges::find_if(requests_, [&](const PendingRequest & pending) {
-        return (pending.is_generation() ? generation_available : submit_available) ||
+        return pending.is_media() ||
+               (pending.is_generation() ? generation_available : submit_available) ||
                pending.cancelled() || now >= pending.deadline;
     });
     if (stopping_.load() || next == requests_.end()) {
@@ -147,7 +209,9 @@ void EngineWorker::prepare_requests(std::vector<InFlightRequest> & active, bool 
         static_cast<std::size_t>(std::ranges::count_if(active, [](const auto & entry) {
             return entry.pending.is_generation();
         }));
-    bool submit_available = generation_count == active.size();
+    bool submit_available = std::ranges::none_of(active, [](const auto & entry) {
+        return std::holds_alternative<protocol::Submit>(entry.pending.request);
+    });
     while (auto pending = take_next_request(
                admit_generations && generation_count < protocol::MAX_ACTIVE_GENERATIONS,
                submit_available
@@ -167,20 +231,14 @@ void EngineWorker::prepare_requests(std::vector<InFlightRequest> & active, bool 
         }
 
         try {
-            const auto * generation = std::get_if<PendingGeneration>(&pending->request);
-            if (generation != nullptr && generation->request.stream && !generation->on_token) {
-                throw std::invalid_argument("Streaming IPC requests require a token handler");
-            }
-            auto payload = generation != nullptr ?
-                               protocol::encode(generation->request) :
-                               protocol::encode(std::get<protocol::Submit>(pending->request));
+            auto payload = pending->encode();
             if (payload.size() > protocol::MAX_MESSAGE_BYTES) {
                 throw std::invalid_argument("IPC request exceeds the message size limit");
             }
 
-            if (generation != nullptr) {
+            if (pending->is_generation()) {
                 ++generation_count;
-            } else {
+            } else if (!pending->is_media()) {
                 submit_available = false;
             }
             active.push_back({ std::move(*pending), std::move(payload), 0, {} });
@@ -225,6 +283,23 @@ void EngineWorker::deliver_reply(
     });
     if (entry == active.end() || entry->pending.cancelled() ||
         Clock::now() >= entry->pending.deadline) {
+        return;
+    }
+
+    if (auto * media = std::get_if<PendingMedia>(&entry->pending.request)) {
+        auto pending = std::move(*media);
+        active.erase(entry);
+        if (auto * failure = std::get_if<protocol::MediaFailure>(&reply)) {
+            finish_media(pending, std::move(*failure));
+        } else if (auto * snapshot = std::get_if<protocol::VideoSnapshot>(&reply);
+                   snapshot != nullptr && pending.matches(*snapshot)) {
+            finish_media(pending, std::move(*snapshot));
+        } else {
+            finish_media(
+                pending,
+                protocol::MediaFailure{ pending.id(), protocol::MediaError::Unavailable }
+            );
+        }
         return;
     }
 
@@ -285,6 +360,19 @@ void EngineWorker::deliver_reply(
     }
 }
 
+void EngineWorker::finish_media(PendingMedia & pending, protocol::MediaReply reply) {
+    {
+        const std::lock_guard lock(mutex_);
+        auto &                ids = std::holds_alternative<protocol::SubmitVideo>(pending.command) ?
+                                        video_submissions_ :
+                                        video_controls_;
+        std::erase(ids, pending.id());
+    }
+    if (!stopping_.load()) {
+        pending.deliver(std::move(reply));
+    }
+}
+
 void EngineWorker::fail_request(PendingRequest & pending, std::string error, bool invalid_request) {
     if (stopping_.load() || pending.cancelled()) {
         return;
@@ -293,6 +381,10 @@ void EngineWorker::fail_request(PendingRequest & pending, std::string error, boo
         generation->deliver(protocol::GenerationFailure{ generation->request.request_id,
                                                          invalid_request,
                                                          std::move(error) });
+    } else if (auto * media = std::get_if<PendingMedia>(&pending.request)) {
+        const auto code =
+            invalid_request ? protocol::MediaError::Invalid : protocol::MediaError::Unavailable;
+        finish_media(*media, protocol::MediaFailure{ pending.id(), code });
     } else {
         on_error_(pending.id(), std::move(error));
     }
@@ -326,7 +418,9 @@ void EngineWorker::exchange_replies(
 void EngineWorker::process_requests(std::string endpoint) {
     EngineClient                 client(std::move(endpoint));
     std::vector<InFlightRequest> active;
-    active.reserve(protocol::MAX_ACTIVE_GENERATIONS + 1);
+    active.reserve(
+        protocol::MAX_ACTIVE_GENERATIONS + 1 + MAX_VIDEO_SUBMISSIONS + MAX_VIDEO_CONTROLS
+    );
     std::deque<protocol::EngineRequestId> cancels;
 
     const auto send_cancels = [&] {

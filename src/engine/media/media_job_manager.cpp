@@ -31,14 +31,19 @@ MediaJobManager::MediaJobManager(
     DeviceMemoryManager & memory,
     VideoExecutor &       worker,
     VideoPolicy           policy,
-    Duration              quiet_period
+    Duration              quiet_period,
+    Duration              stop_timeout
 ) :
     jobs_(jobs),
     files_(files),
     memory_(memory),
     worker_(worker),
     policy_(policy),
-    quiet_period_(quiet_period) {
+    quiet_period_(quiet_period),
+    stop_timeout_(stop_timeout) {
+    if (stop_timeout <= Duration::zero()) {
+        throw std::invalid_argument("Media stop timeout must be positive");
+    }
     if (quiet_period < Duration::zero()) {
         throw std::invalid_argument("Negative media quiet period");
     }
@@ -56,8 +61,8 @@ Admission MediaJobManager::submit(VideoRequest request, TimePoint now) {
     return jobs_.enqueue(std::move(request), now);
 }
 
-Status MediaJobManager::status(const JobId & id) const {
-    return jobs_.lookup(id);
+Status MediaJobManager::status(const JobId & id, TimePoint now) const {
+    return jobs_.lookup(id, now);
 }
 
 Status MediaJobManager::cancel(const JobId & id, TimePoint now) {
@@ -71,17 +76,24 @@ Status MediaJobManager::cancel(const JobId & id, TimePoint now) {
     } else if (active_ && &active_->job == job) {
         request_stop(
             *active_,
+            now,
             now >= job->deadline ? std::optional{ JobError::Timeout } : std::nullopt
         );
     }
     return job->snapshot();
 }
 
-void MediaJobManager::request_stop(ActiveVideo & video, std::optional<JobError> reason) {
+void MediaJobManager::request_stop(
+    ActiveVideo &           video,
+    TimePoint               now,
+    std::optional<JobError> reason
+) {
     auto & job = video.job;
     if (!job.lifecycle.try_transition(JobState::Cancelling)) {
         return;
     }
+    // Only the first stop request starts the acknowledgement timer. Retries cannot extend it.
+    job.deadline   = deadline_after(now, stop_timeout_);
     job.error_code = reason;
     worker_.request_stop(video.attempt);
 }
@@ -126,7 +138,7 @@ void MediaJobManager::start(JobStore::Entry & job, TimePoint now) {
     }
 }
 
-void MediaJobManager::resume(ActiveVideo & video) {
+void MediaJobManager::resume(ActiveVideo & video, TimePoint now) {
     auto & job = video.job;
     if (job.lifecycle.state() != JobState::Running &&
         !job.lifecycle.can_transition_to(JobState::Running)) {
@@ -136,7 +148,7 @@ void MediaJobManager::resume(ActiveVideo & video) {
         auto decision = memory_.reserve_step(video.cost.peak_scratch);
         if (std::holds_alternative<Reject>(decision) ||
             job.completed_steps == std::numeric_limits<StepIndex>::max()) {
-            request_stop(video, JobError::StepUnavailable);
+            request_stop(video, now, JobError::StepUnavailable);
             return;
         }
         if (auto * lease = std::get_if<MemoryLease>(&decision)) {
@@ -150,7 +162,7 @@ void MediaJobManager::resume(ActiveVideo & video) {
         job.lifecycle.transition(JobState::Paused);
     } catch (const std::exception &) {
         // The worker still owns persistent tensors from earlier steps.
-        request_stop(video, JobError::StepFailed);
+        request_stop(video, now, JobError::StepFailed);
     }
 }
 
@@ -242,12 +254,21 @@ void MediaJobManager::consume(VideoResult result, TimePoint now) {
     active_.reset();
 }
 
-bool MediaJobManager::can_run_chat() const {
+bool MediaJobManager::waiting_for_worker() const {
+    return active_ && (active_->pending || active_->job.lifecycle.state() == JobState::Cancelling);
+}
+
+ChatGate MediaJobManager::chat_gate() const {
     if (policy_ != VideoPolicy::IdleOnly) {
-        return true;
+        return ChatGate::Run;
     }
-    return !unsafe_ && (!active_ || (!active_->pending &&
-                                     active_->job.lifecycle.state() != JobState::Cancelling));
+    if (unsafe_) {
+        return ChatGate::Unavailable;
+    }
+    if (waiting_for_worker()) {
+        return ChatGate::Wait;
+    }
+    return ChatGate::Run;
 }
 
 // One notification can cover progress, stale results and a stop acknowledgement.
@@ -265,11 +286,12 @@ bool MediaJobManager::collect_results(TimePoint now) {
 
 MediaTurn MediaJobManager::advance(TimePoint now, ChatDemand chat) {
     jobs_.expire(now, files_);
-    if (closed_ || unsafe_ || policy_ == VideoPolicy::Off) {
-        return { can_run_chat(), jobs_.next_deadline() };
+    if (closed_ || policy_ == VideoPolicy::Off) {
+        return { chat_gate(), jobs_.next_deadline() };
     }
-    if (active_ && now >= active_->job.deadline) {
-        request_stop(*active_, JobError::Timeout);
+    if (active_ && now >= active_->job.deadline &&
+        active_->job.lifecycle.state() != JobState::Cancelling) {
+        request_stop(*active_, now, JobError::Timeout);
     }
     if (chat == ChatDemand::Pending) {
         quiet_since_.reset();
@@ -277,16 +299,21 @@ MediaTurn MediaJobManager::advance(TimePoint now, ChatDemand chat) {
         quiet_since_ = now;
     }
 
+    // A stop acknowledgement can be behind stale results. Check the deadline only
+    // after a turn observes an empty mailbox.
     if (!collect_results(now)) {
-        return { can_run_chat(), now };
+        return { chat_gate(), now };
     }
-    if (unsafe_ ||
-        (active_ && (active_->pending || active_->job.lifecycle.state() == JobState::Cancelling))) {
-        return { can_run_chat(), jobs_.next_deadline() };
+    if (active_ && active_->job.lifecycle.state() == JobState::Cancelling &&
+        now >= active_->job.deadline) {
+        quarantine(*active_, now);
+    }
+    if (unsafe_ || waiting_for_worker()) {
+        return { chat_gate(), jobs_.next_deadline() };
     }
     auto * waiting = jobs_.first_waiting();
     if (!active_ && waiting == nullptr) {
-        return { true, jobs_.next_deadline() };
+        return { ChatGate::Run, jobs_.next_deadline() };
     }
     const auto resume_at =
         quiet_since_ ? deadline_after(*quiet_since_, quiet_period_) : TimePoint::max();
@@ -298,11 +325,11 @@ MediaTurn MediaJobManager::advance(TimePoint now, ChatDemand chat) {
         if (quiet_since_) {
             wake = std::min(wake.value_or(TimePoint::max()), resume_at);
         }
-        return { true, wake };
+        return { ChatGate::Run, wake };
     }
 
     if (active_) {
-        resume(*active_);
+        resume(*active_, now);
     } else {
         start(*waiting, now);
     }
@@ -311,7 +338,7 @@ MediaTurn MediaJobManager::advance(TimePoint now, ChatDemand chat) {
         (!active_ && jobs_.first_waiting() != nullptr)) {
         wake = std::min(wake.value_or(TimePoint::max()), deadline_after(now, RETRY_DELAY));
     }
-    return { can_run_chat(), wake };
+    return { chat_gate(), wake };
 }
 
 void MediaJobManager::shutdown(TimePoint now) noexcept {
@@ -323,7 +350,7 @@ void MediaJobManager::shutdown(TimePoint now) noexcept {
         jobs_.finish(*job, JobState::Cancelled, now);
     }
     if (active_) {
-        request_stop(*active_);
+        request_stop(*active_, now);
     }
     const bool safe = worker_.drain();
     unsafe_         = unsafe_ || !safe;

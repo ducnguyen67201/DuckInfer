@@ -154,7 +154,7 @@ struct Fixture {
         return queued.id;
     }
 
-    JobRecord get(const JobId & id) const { return std::get<JobRecord>(manager.status(id)); }
+    JobRecord get(const JobId & id) const { return std::get<JobRecord>(manager.status(id, now)); }
 
     MediaTurn advance(ChatDemand chat = ChatDemand::Quiet) { return manager.advance(now, chat); }
 
@@ -284,7 +284,10 @@ void cancel_before_success() {
     );
     f.now += 30s;
     f.advance();
-    expect(std::holds_alternative<Missing>(f.manager.status(c)), "Expired record remained visible");
+    expect(
+        std::holds_alternative<Missing>(f.manager.status(c, f.now)),
+        "Expired record remained visible"
+    );
     expect(
         f.files.discarded == 1 && std::filesystem::is_empty(f.files.root.path()),
         "Expired files remained"
@@ -317,12 +320,12 @@ void yield_to_chat_at_step_twelve() {
     );
     const auto slot = require_value(chat.submit(), "Chat admission failed");
     expect(
-        !turn().can_run_chat && f.memory.charged_bytes() == 10,
+        turn().chat_gate == ChatGate::Wait && f.memory.charged_bytes() == 10,
         "Chat ran before step 12 drained"
     );
     f.worker.progress();
     expect(
-        turn().can_run_chat && f.get(id).state == JobState::Paused,
+        turn().chat_gate == ChatGate::Run && f.get(id).state == JobState::Paused,
         "Pending chat did not pause video"
     );
     expect(
@@ -335,7 +338,7 @@ void yield_to_chat_at_step_twelve() {
     chat.keep_running(slot);
     f.now += 6s;
     expect(
-        turn().can_run_chat && !chat.next().prefill() && f.worker.steps.size() == 12,
+        turn().chat_gate == ChatGate::Run && !chat.next().prefill() && f.worker.steps.size() == 12,
         "Running chat lost priority"
     );
     expect(chat.retire(slot, Scheduler::RequestState::Finished), "Failed to finish chat");
@@ -480,7 +483,7 @@ void deadlines_and_coalesced_wakes() {
     f.worker.progress();
     const auto turn = f.advance();
     expect(
-        turn.next_wake == f.now && !turn.can_run_chat,
+        turn.next_wake == f.now && turn.chat_gate == ChatGate::Wait,
         "A long mailbox must yield and wake again immediately"
     );
     while (!f.worker.results.empty()) {
@@ -494,6 +497,78 @@ void deadlines_and_coalesced_wakes() {
     );
 }
 
+void stop_acknowledgement_deadline() {
+    for (const auto policy : { VideoPolicy::IdleOnly, VideoPolicy::Dedicated }) {
+        Fixture    f(policy);
+        const auto id = f.submit("No acknowledgement");
+        f.advance();
+        const auto key = f.worker.current();
+        f.manager.cancel(id, f.now);
+        const auto deadline = f.now + 5s;
+        f.now += 4s;
+        f.manager.cancel(id, f.now);
+        const auto waiting = f.advance(ChatDemand::Pending);
+        const bool shared  = policy == VideoPolicy::IdleOnly;
+        expect(
+            waiting.next_wake == deadline && f.worker.stops == 1,
+            "Repeated cancel extended the deadline"
+        );
+        expect(
+            waiting.chat_gate == (shared ? ChatGate::Wait : ChatGate::Run),
+            "Wrong gate during stop"
+        );
+        f.now              = deadline;
+        const auto expired = f.advance(ChatDemand::Pending);
+        expect(
+            expired.chat_gate == (shared ? ChatGate::Unavailable : ChatGate::Run),
+            "Wrong gate after lost stop"
+        );
+        expect(
+            f.memory.quarantined_bytes() == 10 && f.get(id).error_code == JobError::UnsafeDrain,
+            "Missing acknowledgement released a lease"
+        );
+        f.worker.results.push_back(Stopped{ key.attempt });
+        f.worker.results.push_back(StepCompletion{ key, f.files.stage() });
+        f.advance();
+        expect(
+            f.memory.charged_bytes() == 10 && f.worker.results.empty() &&
+                std::filesystem::is_empty(f.files.root.path()),
+            "Late result restored leaked capacity or published output"
+        );
+        f.now += 30s;
+        expect(
+            std::holds_alternative<Missing>(f.manager.status(id, f.now)),
+            "Status exposed an expired job"
+        );
+    }
+
+    Fixture    f;
+    const auto id = f.submit("Stop just in time");
+    f.advance();
+    f.manager.cancel(id, f.now);
+    f.now += 5s;
+    // A full turn of stale results can hide a stop that is already in the mailbox.
+    for (int i = 0; i < 20; ++i) {
+        f.worker.results.push_back(Stopped{ { "older-job", 1 } });
+    }
+    f.worker.results.push_back(Stopped{ f.worker.current().attempt });
+    auto turn = f.advance(ChatDemand::Pending);
+    while (!f.worker.results.empty()) {
+        expect(
+            turn.chat_gate == ChatGate::Wait && turn.next_wake == f.now,
+            "The stop deadline fired before the mailbox was drained"
+        );
+        const auto count = f.worker.results.size();
+        turn             = f.advance(ChatDemand::Pending);
+        expect(f.worker.results.size() < count, "Stop acknowledgement stopped draining");
+    }
+    expect(
+        turn.chat_gate == ChatGate::Run && f.get(id).state == JobState::Cancelled &&
+            f.memory.charged_bytes() == 0,
+        "An acknowledgement ready at the deadline lost to the timer"
+    );
+}
+
 void fail_closed_on_unsafe_drain() {
     Fixture    f;
     const auto running = f.submit("A");
@@ -503,7 +578,8 @@ void fail_closed_on_unsafe_drain() {
     f.worker.results.push_back(UnsafeDrain{ f.worker.current().attempt });
     const auto turn = f.advance(ChatDemand::Pending);
     expect(
-        !turn.can_run_chat && f.get(running).error_code == JobError::UnsafeDrain,
+        turn.chat_gate == ChatGate::Unavailable &&
+            f.get(running).error_code == JobError::UnsafeDrain,
         "Shared device reused after drain failure"
     );
     expect(
@@ -538,7 +614,8 @@ void unsafe_step_failure_keeps_leases() {
         });
         const auto turn = f.advance(ChatDemand::Pending);
         expect(
-            !turn.can_run_chat && f.get(id).error_code == JobError::UnsafeDrain &&
+            turn.chat_gate == ChatGate::Unavailable &&
+                f.get(id).error_code == JobError::UnsafeDrain &&
                 f.memory.quarantined_bytes() == 10 && f.memory.charged_bytes() == 10,
             "Unsafe step failure released memory or allowed chat to reuse the device"
         );
@@ -609,7 +686,10 @@ void limits_and_policies() {
         std::holds_alternative<Reject>(off.manager.submit({ "A" }, off.now)),
         "Disabled policy accepted work"
     );
-    expect(off.advance(ChatDemand::Pending).can_run_chat, "Disabled video blocked chat");
+    expect(
+        off.advance(ChatDemand::Pending).chat_gate == ChatGate::Run,
+        "Disabled video blocked chat"
+    );
 
     Fixture f(VideoPolicy::Dedicated, 10s, { 1, 2, 60s, 30s });
     expect(
@@ -622,7 +702,7 @@ void limits_and_policies() {
     );
     const auto a = f.submit("A");
     expect(
-        f.advance(ChatDemand::Pending).can_run_chat && f.worker.steps.size() == 1,
+        f.advance(ChatDemand::Pending).chat_gate == ChatGate::Run && f.worker.steps.size() == 1,
         "Dedicated device stalled"
     );
     const auto b = f.submit("B");
@@ -657,7 +737,7 @@ void shutdown_drains_once() {
     );
     f.now += 30s;
     expect(
-        !f.advance().next_wake && std::holds_alternative<Missing>(f.manager.status(a)),
+        !f.advance().next_wake && std::holds_alternative<Missing>(f.manager.status(a, f.now)),
         "Shutdown ignored manual time"
     );
 
@@ -667,7 +747,8 @@ void shutdown_drains_once() {
     unsafe.worker.safe = false;
     unsafe.manager.shutdown(unsafe.now);
     expect(
-        unsafe.memory.quarantined_bytes() == 10 && !unsafe.advance().can_run_chat,
+        unsafe.memory.quarantined_bytes() == 10 &&
+            unsafe.advance().chat_gate == ChatGate::Unavailable,
         "Unsafe shutdown released capacity"
     );
 }
@@ -704,6 +785,7 @@ int main() {
         yield_to_chat_at_step_twelve();
         retry_without_losing_the_prompt();
         deadlines_and_coalesced_wakes();
+        stop_acknowledgement_deadline();
         fail_closed_on_unsafe_drain();
         unsafe_step_failure_keeps_leases();
         dispatch_and_publication_errors();

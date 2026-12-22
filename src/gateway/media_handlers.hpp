@@ -2,25 +2,36 @@
 #define DUCKINFER_GATEWAY_MEDIA_HANDLERS_HPP
 
 #include "generation_request.hpp"
+#include "model_router.hpp"
+#include "protocol/messages.hpp"
 #include "transport/http_message.hpp"
+
+#include <functional>
+#include <string>
 
 namespace duckinfer {
 
-// Keep these placeholders out of the served routes until their pipelines can accept jobs.
-// Even a streaming request gets one error response without starting any engine work.
+class EngineWorker;
+
+// One command gets one reply on the gateway I/O thread. Jobs survive HTTP disconnects.
+// Only a server with a video executor may bind this route. The worker and I/O context
+// must outlive their callbacks.
+class VideoHandler {
+  public:
+    using Deliver = std::function<void(protocol::MediaReply)>;
+    using Enqueue = std::function<bool(protocol::MediaCommand, Deliver)>;
+
+    static ServedRoute
+    bind(std::string public_id, EngineWorker & worker, boost::asio::io_context & io);
+    static ServedRoute bind(std::string public_id, Enqueue enqueue, boost::asio::io_context & io);
+};
+
+// Keep the image and audio placeholders out of served routes until their pipelines can accept jobs.
 class ImageHandler {
   public:
     [[nodiscard]] static HttpResponse reply([[maybe_unused]] const GenerationRequest & request) {
         // TODO: Validate image options and submit the prompt to an image pipeline.
         return http_error_response(HttpStatus::BadRequest, "Unsupported task 'generate_image'");
-    }
-};
-
-class VideoHandler {
-  public:
-    [[nodiscard]] static HttpResponse reply([[maybe_unused]] const GenerationRequest & request) {
-        // TODO: Submit one video job that keeps frames and any audio in sync.
-        return http_error_response(HttpStatus::BadRequest, "Unsupported task 'generate_video'");
     }
 };
 
