@@ -59,7 +59,7 @@ Base `9b1366cb160387ec1a79276dd4028dfda02d17a7` with local CPU precision changes
 
 Weight payload comes from the checkpoint shapes. Count tied weights once and each bias or normalization parameter at four bytes. For a row of width W, FP16/BF16 use 2W bytes, FP32 uses 4W and FP64 uses 8W. INT8 and FP8 use W + 4 bytes. INT4 uses ceil(W/2) + 4 × ceil(W/32). Peak RSS includes loading and is measured with macOS `/usr/bin/time -l`.
 
-One process per mode, one three-token warmup, then four fixed prompts of 2, 2, 4 and 9 tokens from [the benchmark](/scripts/benchmark-weights.cpp). Greedy sampling with checkpoint defaults except temperature zero. First-token time averages four calls from starting generation through the first sample. Cached decode averages the next 16 tokens. Timings exclude loading and HTTP. FP32 uses the existing scalar single-row dot product. These results compare current implementations and include the effect of SIMD. Runs are short and may include local background activity.
+One process per mode, one three-token warmup, then four fixed prompts of 2, 2, 4 and 9 tokens from [the benchmark](/scripts/benchmark-weights.cpp). Greedy sampling with checkpoint defaults except temperature zero. First-token time averages four calls from starting generation through the first sample. Cached decode averages the next 16 tokens. Timings exclude loading and HTTP. The benchmark predates single-row BLAS support and used scalar dot products for one FP32 row. The results include the effect of SIMD. Runs are short and may include local background activity.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON

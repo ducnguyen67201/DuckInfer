@@ -87,13 +87,15 @@ Duc approved the shared dense decoder layer in Codex on December 6, 2026. The ap
 
 **Verification** · During the refactor, all 16 runnable CTest tests passed on macOS and on Ubuntu 24.04 ARM64 with CUDA 12.8 enabled. The pinned Qwen2 checkpoint reproduced the CPU token IDs `[271, 40, 1079]` on macOS. The [CUDA paging checks](/docs/build.md#verify-cuda-kv-paging) cover synthetic CPU comparisons and a real Qwen checkpoint against the earlier CUDA implementation. [Qwen2 CPU baseline](/docs/architecture/model-architecture-support.md#qwen2-cpu-baseline)
 
-#### CPU prefill projections
+#### CPU projections
 
-Duc approved CPU prefill projections in Codex on December 5, 2026. The approved scope covers choosing the linear kernel inside the shared CPU projection for a single request.
+Duc approved CPU prefill projections on December 5, 2026 and extending the same BLAS path to single-row projections on December 21, 2026.
 
-**Status** · Implemented. Verified on Apple silicon with Accelerate enabled and disabled, and in an Ubuntu 24.04 ARM64 container with OpenBLAS enabled and disabled. The Windows x64 OpenBLAS projection passed a cross-build and link check. The native Windows CI job is ready to run the decoder fixture.
+[The FP32 projection](/src/model/cpu/cpu_ops.cpp) stores one weight row per output feature. For a single input row, such as one decode token or the final prompt position scored against the vocabulary, `cblas_sgemv` multiplies the weights by the input vector. For multiple prompt rows or a [decode batch](/docs/architecture/cpp-module-design.md#cpu-decode-batching), `cblas_sgemm` multiplies the input rows by the transposed weights. Both paths add the optional bias once per output row.
 
-The CPU decoder passes the prompt rows to each layer during prefill. During single-request decode it passes one token row. [CPU decode batching](/docs/architecture/cpp-module-design.md#cpu-decode-batching) uses the same projection for rows from multiple requests. The shared projection uses a single FP32 `cblas_sgemm` call when there are multiple rows and the dimensions fit BLAS. CMake enables that path with Apple Accelerate on macOS or OpenBLAS on Linux and Windows when it finds the corresponding library. Each output row receives the optional bias. Single-row calls, dimensions outside the BLAS path, and builds without either library use portable dot products. [Projection implementation](/src/model/cpu/cpu_ops.cpp)
+CMake selects Accelerate on macOS or OpenBLAS on Linux and Windows when available. The portable dot product handles builds without BLAS and dimensions outside its integer range.
+
+**Verification** · The [Qwen2 and Llama CPU tests](/tests/native_cpu_decoder_test.cpp) passed locally on macOS arm64 with Accelerate and with BLAS disabled. [CI](/.github/workflows/ci.yml) runs the same decoder tests with OpenBLAS on Linux and Windows.
 
 #### CPU tiled attention
 

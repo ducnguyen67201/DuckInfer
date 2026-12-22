@@ -109,10 +109,10 @@
       "row": 2,
       "col": 0,
       "attributes": [
-        { "name": "Multi-row FP32 matrix multiply" },
+        { "name": "FP32 · one row or a batch" },
         { "name": "macOS · Accelerate" },
         { "name": "Linux and Windows · OpenBLAS" },
-        { "name": "One row or no BLAS · dot products" }
+        { "name": "Fallback · portable dot products" }
       ],
       "sources": [
         { "path": "src/model/cpu/cpu_ops.cpp", "line": 42, "end_line": 60, "label": "Portable projection at pinned revision" }
@@ -242,7 +242,7 @@
       "title": "Shared layer and backend kernels",
       "items": [
         "The current CPU and CUDA paths call forward_dense_layer for the same operation order. Each backend supplies operations and owns buffers on its device.",
-        "For multiple rows and supported dimensions, cpu::project uses FP32 BLAS through Accelerate or OpenBLAS. Single-row calls, unsupported dimensions, and builds without BLAS use portable dot products.",
+        "For FP32 projections, cpu::project uses SGEMV for one input row and SGEMM for a batch when BLAS supports the dimensions. The pinned source shows the portable dot product fallback.",
         "CUDA uses cuBLAS and CUDA kernels for execution. Weights, activations, and the request KV cache stay on the GPU."
       ]
     },

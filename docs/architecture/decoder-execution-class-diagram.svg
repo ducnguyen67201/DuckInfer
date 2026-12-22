@@ -1177,10 +1177,10 @@ opened. The complete license is preserved in
           <text data-node-label="" x="163" y="414" class="t-primary" font-size="13.5" font-weight="700" text-anchor="middle">cpu::project()</text>
           <g data-class-compartment="attributes">
             <line x1="32" y1="426" x2="294" y2="426" class="cl-rule" stroke-width="1"/>
-            <text data-class-member="attributes" x="44" y="446" class="t-primary cl-member" font-size="11">Multi-row FP32 matrix multiply</text>
+            <text data-class-member="attributes" x="44" y="446" class="t-primary cl-member" font-size="11">FP32 · one row or a batch</text>
             <rect x="36" y="452" width="254" height="18" rx="4" class="cl-zebra"/><text data-class-member="attributes" x="44" y="466" class="t-primary cl-member" font-size="11">macOS · Accelerate</text>
             <text data-class-member="attributes" x="44" y="486" class="t-primary cl-member" font-size="11">Linux and Windows · OpenBLAS</text>
-            <rect x="36" y="492" width="254" height="18" rx="4" class="cl-zebra"/><text data-class-member="attributes" x="44" y="506" class="t-primary cl-member" font-size="11">One row or no BLAS · dot products</text>
+            <rect x="36" y="492" width="254" height="18" rx="4" class="cl-zebra"/><text data-class-member="attributes" x="44" y="506" class="t-primary cl-member" font-size="11">Fallback · portable dot products</text>
           </g>
         </g>
 
