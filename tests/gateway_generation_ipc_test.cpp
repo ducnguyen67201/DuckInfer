@@ -344,6 +344,24 @@ void test_gateway_results(std::string checkpoint_source) {
         }
     );
 
+    const auto result = std::make_shared<std::promise<protocol::MediaReply>>();
+    auto       media  = result->get_future();
+    expect(
+        worker.enqueue_media(
+            protocol::SubmitVideo{ protocol::EngineRequestId("no-video"), "Test" },
+            [result](protocol::MediaReply reply) {
+                result->set_value(std::move(reply));
+            }
+        ),
+        "Could not submit the IPC command"
+    );
+    expect(
+        media.wait_for(TIMEOUT) == std::future_status::ready &&
+            std::get<protocol::MediaFailure>(media.get()).error ==
+                protocol::MediaError::Unavailable,
+        "Chat-only engine accepted a video job or dropped the unsupported command"
+    );
+
     const protocol::EngineRequestId length_id("prefill-and-decode");
     const auto   length    = await_result(worker, protocol::Generate{ length_id, { 0 }, 2 });
     const auto * generated = std::get_if<protocol::Generated>(&length);

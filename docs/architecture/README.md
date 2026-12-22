@@ -20,28 +20,33 @@ vLLM V1 informed the frontend–engine split, the use of ZMQ between processes, 
 
 ## Media jobs
 
-**Phase 6A runs in tests only.** The [gateway](/docs/architecture/cpp-module-design.md#planned-media-handlers) still rejects media requests. Duc approved the engine roles, video job lifecycle and shared-device scheduling in the December 21, 2026 Codex review.
+**Video runs only in a test fixture.** Normal `duckinfer serve` binds chat and rejects media before tokenization. Duc approved the [Phase 6A lifecycle](https://github.com/ducnguyen67201/DuckInfer/pull/115) and Phase 6B integration in the December 21, 2026 Codex reviews. The approved scope is one engine loop, a test video route and a simulated executor. Keeping both managers on one thread lets chat and video share a device safely without a second scheduler or HTTP polling.
 
 ### Engine and job ownership
 
 ```text
-Production chat
-EngineEndpoint -> GenerationManager
-                  |-- owns Scheduler
-                  |-- borrows ModelRunner -> owns KVBlockManager
-                  `-- creates LocalExecutor (StepPlan -> StepResult)
-
-Phase 6A test loop
-ChatDemand -> MediaJobManager
-              |-- borrows JobStore (bounded queue)
-              |-- borrows DeviceMemoryManager (memory leases)
-              |-- borrows VideoExecutor (worker holds tensors)
-              |-- borrows ArtifactStore (published output)
-              `-- owns up to one ActiveVideo (resident lease)
-                  `-- owns up to one InFlightStep (scratch lease)
+POST /v1/chat/completions -> ModelRouter
+  |-- chat           -> ChatCompletionsHandler -> tokens
+  +-- generate_video -> VideoHandler           -> command (test only)
+                              |
+                     EngineWorker (ZeroMQ)
+                              |
+                  EngineEndpoint::serve_socket
+                     |                     |
+              GenerationManager       MediaRuntime <---- worker wake
+               |-- Scheduler               |
+               +-- ModelRunner        MediaJobManager
+                    |                   |-- JobStore (queue and records)
+                    +-- KVBlockManager  |-- DeviceMemoryManager (leases)
+                                        |-- VideoExecutor (one step)
+                                        +-- ArtifactStore (staged output)
 ```
 
-The [test loop](/tests/media_job_manager_test.cpp) checks `Scheduler::empty()` and passes `Quiet` or `Pending` to [`MediaJobManager::advance()`](/src/engine/media/media_job_manager.cpp). A busy worker leaves the prompt first in line. The manager checks the job, attempt and step number before accepting a step result.
+The [engine](/src/engine/engine.cpp) polls the gateway and a [local worker signal](/src/engine/media/media_runtime.cpp) until the next deadline. The worker queues a result before signalling. Only the engine changes job state. It applies observed cancellations before publishing results and checks each job, attempt and step key. When the loop exits it drains the worker before releasing the borrowed services.
+
+[The HTTP fixture](/tests/media_runtime_test.cpp) binds `test-video` with task `generate_video`. Send `input` as `{"text":"Toronto sunset"}` to submit or `{"action":"status","job_id":"…"}` to read a snapshot. Use `cancel` in place of `status` to stop the job. The [gateway](/src/gateway/video_handler.cpp) returns 202 after admission and 200 for controls. Each command has a fresh ID. The job ID lasts across disconnects until expiry or engine restart. The worker never replays a lost submission.
+
+[EngineWorker](/src/gateway/engine_worker.cpp) allows eight outstanding submissions and eight separate controls alongside five chat slots. Invalid input returns 400, unknown jobs 404, a full job store 429 and an unavailable route or saturated IPC queue 503. The fixture trusts one client. Public serving still needs owner checks, retry deduplication, a measured device budget and a real executor.
 
 ### Video job state machine
 
@@ -58,11 +63,11 @@ Running or Paused -- cancel or timeout --> Cancelling
 Queued, Running or Paused -- error --> Failed
 ```
 
-[JobLifecycle](/src/engine/media/job_lifecycle.hpp) checks every transition. Cancellation discards late output. If the worker cannot confirm a safe stop, the manager keeps the memory reserved and blocks device reuse.
+[JobLifecycle](/src/engine/media/job_lifecycle.hpp) checks every transition. Cancellation discards late output. A stop has a five-second acknowledgement deadline by default. A missing acknowledgement quarantines outstanding leases. The manager fails waiting and future chats on that shared device. A separate chat device can continue.
 
 ### When chat interrupts video
 
-With `IdleOnly`, chat waits for the current video step to finish. The video keeps its progress and releases its temporary workspace. The [test](/tests/media_job_manager_test.cpp) sets the quiet interval to five seconds.
+With `IdleOnly`, chat waits for the current video step to finish. The video keeps its progress and releases its temporary workspace. The [manager test](/tests/media_job_manager_test.cpp) advances a manual clock by five seconds. The HTTP fixture uses 50 ms and five concurrent CPU streams. The simulated media budget excludes chat KV capacity.
 
 ```text
 Time    Chat                       Video on the shared device

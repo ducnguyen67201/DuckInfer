@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -50,6 +51,25 @@ struct CancelGeneration {
     EngineRequestId request_id;
 };
 
+// One command ID per IPC operation. A job ID is issued by the engine and outlives the HTTP request.
+struct SubmitVideo {
+    EngineRequestId request_id;
+    std::string     prompt;
+};
+
+struct GetVideoStatus {
+    EngineRequestId request_id;
+    std::string     job_id;
+};
+
+struct CancelVideo {
+    EngineRequestId request_id;
+    std::string     job_id;
+};
+
+bool valid_job_id(std::string_view id);
+bool valid_video_prompt(std::string_view prompt);
+
 // Text sequences start at one. Finished reports the final sequence number for this request.
 struct Delta {
     EngineRequestId request_id;
@@ -83,24 +103,76 @@ struct GenerationFailure {
     std::string     message;
 };
 
-// Commands travel to the engine. Replies carry text events or generation updates back.
-using Request = std::variant<Submit, Generate, CancelGeneration>;
-using Event   = std::variant<Delta, Finished>;
-using Reply   = std::variant<Delta, Finished, GeneratedToken, Generated, GenerationFailure>;
+// Snapshots contain only public job metadata. Neither prompts nor output paths cross back.
+struct VideoSnapshot {
+    EngineRequestId            request_id;
+    std::string                job_id;
+    std::string                state;
+    std::uint64_t              revision;
+    std::uint64_t              completed_steps;
+    std::optional<std::string> error_code;
+};
+
+// A command can fail independently of the state of an admitted job.
+enum class MediaError : std::uint8_t {
+    Invalid,
+    Missing,
+    Busy,
+    Unavailable,
+};
+
+struct MediaFailure {
+    EngineRequestId request_id;
+    MediaError      error;
+};
+
+using MediaCommand = std::variant<SubmitVideo, GetVideoStatus, CancelVideo>;
+using MediaReply   = std::variant<VideoSnapshot, MediaFailure>;
+
+// Commands travel to the engine. Replies carry text events, generation updates or job snapshots.
+using Request =
+    std::variant<Submit, Generate, CancelGeneration, SubmitVideo, GetVideoStatus, CancelVideo>;
+using Event = std::variant<Delta, Finished>;
+using Reply = std::variant<
+    Delta,
+    Finished,
+    GeneratedToken,
+    Generated,
+    GenerationFailure,
+    VideoSnapshot,
+    MediaFailure>;
 
 // A result ends generation. An update can also carry a single streamed token.
 using GenerationResult = std::variant<Generated, GenerationFailure>;
 using GenerationUpdate = std::variant<GeneratedToken, Generated, GenerationFailure>;
 
+// Borrow the ID of the current operation, which is distinct from the job ID.
+const EngineRequestId & media_command_id(const MediaCommand & command);
+
 // Encode one versioned JSON message per IPC payload.
 std::string encode(const Submit & submit);
 std::string encode(const Generate & generate);
 std::string encode(const CancelGeneration & cancel);
+std::string encode(const SubmitVideo & submit);
+std::string encode(const GetVideoStatus & status);
+std::string encode(const CancelVideo & cancel);
+std::string encode(const VideoSnapshot & snapshot);
+std::string encode(const MediaFailure & failure);
 std::string encode(const Delta & delta);
 std::string encode(const Finished & finished);
 std::string encode(const Generated & generated);
 std::string encode(const GeneratedToken & token);
 std::string encode(const GenerationFailure & failure);
+
+// A variant uses the same wire format as the concrete message it holds.
+template <typename... Messages> std::string encode(const std::variant<Messages...> & message) {
+    return std::visit(
+        [](const auto & value) {
+            return encode(value);
+        },
+        message
+    );
+}
 
 // Decoders validate the payload and return messages that own their strings and token IDs.
 Submit           decode_submit(std::string_view payload);

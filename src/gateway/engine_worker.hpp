@@ -29,11 +29,12 @@ class EngineWorker {
     using ErrorHandler      = std::function<void(protocol::EngineRequestId, std::string)>;
     using GenerationHandler = std::function<void(protocol::GenerationResult)>;
     using TokenHandler      = std::function<void(std::uint32_t)>;
+    using MediaHandler      = std::function<void(protocol::MediaReply)>;
 
     EngineWorker(std::string endpoint, EventHandler on_event, ErrorHandler on_error);
     ~EngineWorker();
 
-    // Both enqueue calls return false if the queue is full or the worker is stopping.
+    // Enqueue calls return false if the queue is full or the worker is stopping.
     bool enqueue_request(protocol::Submit request);
     // Generation callbacks run on the worker thread. The gateway posts replies to its I/O thread.
     bool enqueue_generation(
@@ -42,6 +43,8 @@ class EngineWorker {
         TokenHandler                            on_token  = {},
         std::shared_ptr<const std::atomic_bool> cancelled = {}
     );
+    // Each command needs a fresh ID and receives one reply. Only explicit cancellation stops a job.
+    bool enqueue_media(protocol::MediaCommand command, MediaHandler deliver);
     // Drop queued WebSocket submissions on disconnect. Chat streams use the shared cancel flag.
     void discard(std::span<const protocol::EngineRequestId> request_ids);
 
@@ -54,14 +57,24 @@ class EngineWorker {
         std::shared_ptr<const std::atomic_bool> cancelled;
     };
 
+    struct PendingMedia {
+        protocol::MediaCommand command;
+        MediaHandler           deliver;
+
+        const protocol::EngineRequestId & id() const;
+        bool                              matches(const protocol::VideoSnapshot & snapshot) const;
+    };
+
     // The timeout starts at enqueue and includes time spent waiting for an engine slot.
     struct PendingRequest {
-        std::variant<protocol::Submit, PendingGeneration> request;
-        std::chrono::steady_clock::time_point             deadline;
+        std::variant<protocol::Submit, PendingGeneration, PendingMedia> request;
+        std::chrono::steady_clock::time_point                           deadline;
 
         const protocol::EngineRequestId & id() const;
         bool                              is_generation() const;
+        bool                              is_media() const;
         bool                              cancelled() const;
+        std::string                       encode() const;
     };
 
     // Tracks the unsent message and reply sequence for one request on the worker thread.
@@ -82,6 +95,7 @@ class EngineWorker {
         protocol::Reply                         reply
     );
     void fail_request(PendingRequest & pending, std::string error, bool invalid_request = false);
+    void finish_media(PendingMedia & pending, protocol::MediaReply reply);
     void exchange_replies(
         EngineClient &                          client,
         std::vector<InFlightRequest> &          active,
@@ -89,13 +103,16 @@ class EngineWorker {
     );
     void process_requests(std::string endpoint);
 
-    EventHandler               on_event_;
-    ErrorHandler               on_error_;
-    std::mutex                 mutex_;
-    std::condition_variable    request_available_;
-    std::deque<PendingRequest> requests_;
-    std::atomic_bool           stopping_ = false;
-    std::thread                thread_;
+    EventHandler                           on_event_;
+    ErrorHandler                           on_error_;
+    std::mutex                             mutex_;
+    std::condition_variable                request_available_;
+    std::deque<PendingRequest>             requests_;
+    // Hold capacity from enqueue through reply or timeout, including commands already on the wire.
+    std::vector<protocol::EngineRequestId> video_submissions_;
+    std::vector<protocol::EngineRequestId> video_controls_;
+    std::atomic_bool                       stopping_ = false;
+    std::thread                            thread_;
 };
 
 }  // namespace duckinfer

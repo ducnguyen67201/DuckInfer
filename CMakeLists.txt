@@ -56,8 +56,9 @@ add_library(duckinfer_media STATIC
     src/engine/media/device_memory_manager.cpp
     src/engine/media/job_store.cpp
     src/engine/media/media_job_manager.cpp
+    src/engine/media/media_runtime.cpp
 )
-target_link_libraries(duckinfer_media PUBLIC duckinfer_storage)
+target_link_libraries(duckinfer_media PUBLIC duckinfer_storage cppzmq)
 
 add_library(duckinfer_cpu_decoder STATIC
     src/model/cpu/available_memory.cpp
@@ -199,6 +200,18 @@ target_compile_features(duckinfer_https PRIVATE cxx_std_20)
 add_library(duckinfer_terminal_color STATIC src/terminal_color.cpp)
 target_compile_features(duckinfer_terminal_color PRIVATE cxx_std_20)
 
+add_library(duckinfer_gateway_ipc STATIC
+    src/gateway/engine_client.cpp
+    src/gateway/engine_worker.cpp
+    src/protocol/messages.cpp
+    src/transport/ipc_address.cpp
+)
+target_link_libraries(duckinfer_gateway_ipc PUBLIC
+    duckinfer_sampling cppzmq Threads::Threads nlohmann_json::nlohmann_json)
+if(WIN32)
+    target_link_libraries(duckinfer_gateway_ipc PUBLIC ws2_32 mswsock)
+endif()
+
 add_executable(duckinfer
     src/main.cpp
     src/cli/arguments.cpp
@@ -214,8 +227,6 @@ add_executable(duckinfer
     src/gateway/chat_completions_handler.cpp
     src/gateway/generation_request.cpp
     src/gateway/model_router.cpp
-    src/gateway/engine_client.cpp
-    src/gateway/engine_worker.cpp
     src/gateway/request_stream_router.cpp
     src/gateway/gateway_endpoint.cpp
     src/server/engine_process.cpp
@@ -223,14 +234,13 @@ add_executable(duckinfer
     src/engine/engine.cpp
     src/engine/execution/model_runner.cpp
     src/engine/scheduling/scheduler.cpp
-    src/protocol/messages.cpp
     src/transport/http_message.cpp
-    src/transport/ipc_address.cpp
 )
 target_link_libraries(duckinfer PRIVATE
     Boost::headers
     Threads::Threads
-    cppzmq
+    duckinfer_gateway_ipc
+    duckinfer_media
     duckinfer_https
     duckinfer_decoder_backends
     duckinfer_terminal_color
@@ -414,39 +424,61 @@ if(BUILD_TESTING)
     add_test(NAME media_job_manager COMMAND duckinfer_media_job_manager_test)
     set_tests_properties(media_job_manager PROPERTIES LABELS unit)
 
-    add_executable(duckinfer_gateway_generation_ipc_test
-        tests/gateway_generation_ipc_test.cpp
-        src/cli/arguments.cpp
+    add_executable(duckinfer_media_protocol_test tests/media_protocol_test.cpp)
+    target_link_libraries(duckinfer_media_protocol_test PRIVATE duckinfer_gateway_ipc)
+    add_test(NAME media_protocol COMMAND duckinfer_media_protocol_test)
+    set_tests_properties(media_protocol PROPERTIES LABELS integration TIMEOUT 15)
+
+    # The test gateway is the only server that binds a video route.
+    add_library(duckinfer_test_video_route STATIC
+        src/gateway/video_handler.cpp
+        src/gateway/generation_request.cpp
+        src/gateway/model_router.cpp
+        src/transport/http_message.cpp
+    )
+    target_link_libraries(duckinfer_test_video_route PUBLIC Boost::headers duckinfer_gateway_ipc)
+    add_executable(duckinfer_video_handler_test tests/video_handler_test.cpp)
+    target_link_libraries(duckinfer_video_handler_test PRIVATE duckinfer_test_video_route)
+    add_test(NAME video_handler COMMAND duckinfer_video_handler_test)
+    set_tests_properties(video_handler PROPERTIES LABELS unit)
+
+    add_library(duckinfer_test_engine STATIC
         src/cli/kv_cache_log.cpp
         src/cli/progress_bar.cpp
         src/engine/engine.cpp
         src/engine/execution/model_runner.cpp
         src/engine/scheduling/scheduler.cpp
-        src/gateway/engine_client.cpp
-        src/gateway/engine_worker.cpp
-        src/protocol/messages.cpp
-        src/server/engine_process.cpp
         src/server/served_model.cpp
-        src/transport/ipc_address.cpp
     )
-    target_link_libraries(duckinfer_gateway_generation_ipc_test PRIVATE
+    target_link_libraries(duckinfer_test_engine PUBLIC
         duckinfer_cpu_decoder
+        duckinfer_gateway_ipc
+        duckinfer_media
         duckinfer_terminal_color
-        nlohmann_json::nlohmann_json
-        Threads::Threads
-        cppzmq
         ${DUCKINFER_LIBUV_TARGET}
     )
-    if(WIN32)
-        target_link_libraries(duckinfer_gateway_generation_ipc_test PRIVATE ws2_32 mswsock)
-    endif()
-    add_test(NAME gateway_generation_ipc
-        COMMAND ${CMAKE_COMMAND}
-            "-DFIXTURE_WRITER=$<TARGET_FILE:duckinfer_native_cpu_decoder_test>"
-            "-DIPC_TEST=$<TARGET_FILE:duckinfer_gateway_generation_ipc_test>"
-            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_gateway_generation_ipc.cmake"
+    add_executable(duckinfer_gateway_generation_ipc_test
+        tests/gateway_generation_ipc_test.cpp
+        src/cli/arguments.cpp
+        src/server/engine_process.cpp
     )
-    set_tests_properties(gateway_generation_ipc PROPERTIES LABELS integration TIMEOUT 35)
+    target_link_libraries(duckinfer_gateway_generation_ipc_test PRIVATE duckinfer_test_engine)
+    add_executable(duckinfer_media_runtime_test
+        tests/media_runtime_test.cpp
+        src/gateway/chat_completions_handler.cpp
+        src/gateway/gateway_endpoint.cpp
+    )
+    target_link_libraries(duckinfer_media_runtime_test PRIVATE
+        duckinfer_test_engine duckinfer_test_video_route duckinfer_tokenizer)
+    foreach(test_name IN ITEMS gateway_generation_ipc media_runtime)
+        add_test(NAME ${test_name}
+            COMMAND ${CMAKE_COMMAND}
+                "-DFIXTURE_WRITER=$<TARGET_FILE:duckinfer_native_cpu_decoder_test>"
+                "-DIPC_TEST=$<TARGET_FILE:duckinfer_${test_name}_test>"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/run_gateway_generation_ipc.cmake"
+        )
+        set_tests_properties(${test_name} PROPERTIES LABELS integration TIMEOUT 35)
+    endforeach()
 
     if(UNIX)
         find_package(Python3 QUIET COMPONENTS Interpreter)

@@ -23,9 +23,16 @@ enum class VideoPolicy : std::uint8_t {
     Dedicated,
 };
 
+// Waiting for a step is temporary. An unsafe shared device cannot accept more chat work.
+enum class ChatGate : std::uint8_t {
+    Run,
+    Wait,
+    Unavailable,
+};
+
 // The caller can sleep until a command, worker completion or next_wake, whichever comes first.
 struct MediaTurn {
-    bool                     can_run_chat;
+    ChatGate                 chat_gate;
     std::optional<TimePoint> next_wake;
 };
 
@@ -39,7 +46,8 @@ class MediaJobManager {
         DeviceMemoryManager & memory,
         VideoExecutor &       worker,
         VideoPolicy           policy,
-        Duration              quiet_period
+        Duration              quiet_period,
+        Duration              stop_timeout = std::chrono::seconds{ 5 }
     );
     ~MediaJobManager();
     MediaJobManager(const MediaJobManager &)             = delete;
@@ -47,7 +55,7 @@ class MediaJobManager {
 
     Admission submit(VideoRequest request, TimePoint now);
     // Read the last snapshot. Polling status never advances the executor or required timers.
-    Status    status(const JobId & id) const;
+    Status    status(const JobId & id, TimePoint now) const;
     Status    cancel(const JobId & id, TimePoint now);
 
     // Consume completed work before granting at most one more step.
@@ -70,14 +78,16 @@ class MediaJobManager {
     };
 
     void start(JobStore::Entry & job, TimePoint now);
-    void resume(ActiveVideo & video);
-    void request_stop(ActiveVideo & video, std::optional<JobError> reason = std::nullopt);
-    bool collect_results(TimePoint now);
-    void consume(VideoResult result, TimePoint now);
-    void finish_stop(JobStore::Entry & job, TimePoint now);
-    void quarantine(ActiveVideo & video, TimePoint now);
-    void publish(JobStore::Entry & job, StagedOutput output, TimePoint now);
-    bool can_run_chat() const;
+    void resume(ActiveVideo & video, TimePoint now);
+    void
+    request_stop(ActiveVideo & video, TimePoint now, std::optional<JobError> reason = std::nullopt);
+    bool     collect_results(TimePoint now);
+    void     consume(VideoResult result, TimePoint now);
+    void     finish_stop(JobStore::Entry & job, TimePoint now);
+    void     quarantine(ActiveVideo & video, TimePoint now);
+    void     publish(JobStore::Entry & job, StagedOutput output, TimePoint now);
+    bool     waiting_for_worker() const;
+    ChatGate chat_gate() const;
 
     JobStore &                 jobs_;
     ArtifactStore &            files_;
@@ -85,6 +95,7 @@ class MediaJobManager {
     VideoExecutor &            worker_;
     VideoPolicy                policy_;
     Duration                   quiet_period_;
+    Duration                   stop_timeout_;
     std::optional<TimePoint>   quiet_since_;
     std::optional<ActiveVideo> active_;
     std::uint64_t              attempt_number_ = 0;

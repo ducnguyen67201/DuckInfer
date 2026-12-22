@@ -39,9 +39,9 @@ JobRecord JobStore::Entry::snapshot() const {
     return { id, lifecycle.state(), lifecycle.revision(), completed_steps, output, error_code };
 }
 
-Status JobStore::lookup(const JobId & id) const {
+Status JobStore::lookup(const JobId & id, TimePoint now) const {
     for (const auto & job : records_) {
-        if (job.id == id) {
+        if (job.id == id && (!job.expires_at || now < *job.expires_at)) {
             return job.snapshot();
         }
     }
@@ -117,9 +117,6 @@ void JobStore::expire(TimePoint now, ArtifactStore & files) {
 std::optional<TimePoint> JobStore::next_deadline() const {
     std::optional<TimePoint> next;
     for (const auto & job : records_) {
-        if (job.lifecycle.state() == JobState::Cancelling) {
-            continue;
-        }
         const auto wake = job.expires_at.value_or(job.deadline);
         if (!next || wake < *next) {
             next = wake;
