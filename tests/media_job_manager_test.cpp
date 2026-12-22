@@ -5,34 +5,30 @@
 #include "engine/media/job_store.hpp"
 #include "engine/media/video_executor.hpp"
 #include "engine/scheduling/scheduler.hpp"
-#include "storage/filesystem.hpp"
+#include "media_job_fakes.hpp"
 
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdlib>
-#include <deque>
 #include <exception>
 #include <filesystem>
-#include <fstream>
 #include <initializer_list>
 #include <iostream>
 #include <limits>
-#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
-#include <system_error>
 #include <utility>
 #include <variant>
-#include <vector>
 
 namespace {
 
 using namespace std::chrono_literals;
 using namespace duckinfer::media;
 using duckinfer::Scheduler;
-using duckinfer::storage::StagingDirectory;
+using duckinfer::media::test::TestExecutor;
+using duckinfer::media::test::TestFiles;
 
 void expect(bool condition, const char * message) {
     if (!condition) {
@@ -46,97 +42,6 @@ template <class T> T require_value(const std::optional<T> & value, const char * 
     }
     return *value;
 }
-
-// A step stays in flight until the test explicitly delivers a completion.
-class TestExecutor final : public VideoExecutor {
-  public:
-    VideoCost estimate(const VideoRequest & /*request*/) const override { return cost; }
-
-    bool try_submit(VideoStep step) override {
-        if (fail_dispatch) {
-            throw std::runtime_error("Dispatch failed");
-        }
-        if (busy) {
-            refused = step.key;
-            return false;
-        }
-        steps.push_back(std::move(step));
-        return true;
-    }
-
-    std::optional<VideoResult> try_take() noexcept override {
-        if (results.empty()) {
-            return std::nullopt;
-        }
-        auto result = std::move(results.front());
-        results.pop_front();
-        return result;
-    }
-
-    void request_stop(const AttemptKey & attempt) noexcept override {
-        if (!steps.empty() && attempt == current().attempt) {
-            ++stops;
-        }
-    }
-
-    bool drain() noexcept override {
-        ++drains;
-        results.clear();
-        return safe;
-    }
-
-    const StepKey & current() const { return steps.back().key; }
-
-    void progress() { results.push_back(StepCompletion{ current(), Progress{} }); }
-
-    VideoCost               cost{ 7, 3 };
-    bool                    busy          = false;
-    bool                    fail_dispatch = false;
-    bool                    safe          = true;
-    int                     stops         = 0;
-    int                     drains        = 0;
-    std::optional<StepKey>  refused;
-    std::vector<VideoStep>  steps;
-    std::deque<VideoResult> results;
-};
-
-// Files contain a sentinel only. Use the real staging guard to verify cleanup after late results.
-class TestFiles final : public ArtifactStore {
-  public:
-    StagedOutput stage() const {
-        auto output = std::make_unique<StagingDirectory>(root.path(), "pending-");
-        std::ofstream(output->path() / "marker") << 'x';
-        return output;
-    }
-
-    Artifact publish(StagingDirectory & staged) override {
-        if (fail_publish) {
-            throw std::runtime_error("Publication failed");
-        }
-        const auto id = "output-" + std::to_string(++published);
-        if (const auto error = staged.publish(root.path() / id)) {
-            throw std::system_error(error);
-        }
-        return { id, "application/octet-stream", 1 };
-    }
-
-    void discard(const std::string & id) noexcept override {
-        try {
-            std::error_code error;
-            if (std::filesystem::remove_all(root.path() / id, error) > 0 && !error) {
-                ++discarded;
-            }
-        } catch (const std::exception &) {
-            // The cleanup assertion checks that exactly one successful discard was recorded.
-            discarded = -1;
-        }
-    }
-
-    StagingDirectory root{ std::filesystem::temp_directory_path(), "duckinfer-media-" };
-    int              published    = 0;
-    int              discarded    = 0;
-    bool             fail_publish = false;
-};
 
 struct Fixture {
     explicit Fixture(
@@ -753,6 +658,56 @@ void shutdown_drains_once() {
     );
 }
 
+void downloads_across_expiry() {
+    JobLimits  limits{ .max_waiting = 1, .max_records = 2, .timeout = 1min, .max_readers = 2 };
+    Fixture    f(VideoPolicy::IdleOnly, 0s, limits);
+    const auto job  = f.submit("One clip");
+    auto       read = [&] {
+        return f.manager.acquire_read(job, f.now, 2min);
+    };
+    expect(std::get<ReadError>(read()) == ReadError::NotReady, "Granted an unpublished video");
+    f.advance();
+    f.now += 15s;
+    f.worker.results.push_back(StepCompletion{ f.worker.current(), f.files.stage() });
+    const auto expires = f.now + 1h;
+    expect(f.advance().next_wake == expires, "Retention must start at publication");
+
+    const auto first = std::get<ReadGrant>(read());
+    f.manager.release_read(first.lease_id);
+    f.manager.release_read(first.lease_id);
+    expect(f.files.discarded == 0, "Downloading removed a retained file");
+
+    f.now           = expires - 1ms;
+    const auto slow = std::get<ReadGrant>(read());
+    const auto lost = std::get<ReadGrant>(read());
+    expect(
+        first.output.id == slow.output.id && slow.lease_id != lost.lease_id,
+        "Downloads did not receive independent leases on one file"
+    );
+    expect(std::get<ReadError>(read()) == ReadError::Busy, "Reader limit was bypassed");
+    expect(f.get(job).state == JobState::Succeeded, "A busy reader pool changed the job state");
+    const auto lost_deadline = f.now + 2min;
+    f.now                    = expires;
+    expect(
+        std::get<ReadError>(read()) == ReadError::Missing &&
+            std::holds_alternative<Missing>(f.manager.status(job, f.now)),
+        "A completed video stayed public after one hour"
+    );
+    f.manager.release_read(slow.lease_id);
+    f.manager.release_read(slow.lease_id);
+    expect(
+        f.files.discarded == 0 && f.advance().next_wake == lost_deadline,
+        "A duplicate release invalidated the other reader"
+    );
+    f.now = lost_deadline;
+    expect(
+        !f.advance().next_wake && f.files.discarded == 1,
+        "Lost grant pinned the file after its deadline"
+    );
+    f.manager.release_read(lost.lease_id);
+    expect(f.files.discarded == 1, "Late release deleted an artifact twice");
+}
+
 void memory_lease_boundaries() {
     DeviceMemoryManager pool(std::numeric_limits<Bytes>::max());
     expect(
@@ -791,6 +746,7 @@ int main() {
         dispatch_and_publication_errors();
         limits_and_policies();
         shutdown_drains_once();
+        downloads_across_expiry();
         memory_lease_boundaries();
         return EXIT_SUCCESS;
     } catch (const std::exception & error) {

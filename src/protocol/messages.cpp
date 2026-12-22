@@ -26,9 +26,8 @@ constexpr int         PROTOCOL_VERSION     = 1;
 constexpr std::size_t MAX_REQUEST_ID_BYTES = 256;
 
 constexpr std::pair<MediaError, const char *> MEDIA_ERRORS[]{
-    { MediaError::Invalid, "invalid" },
-    { MediaError::Missing, "missing" },
-    { MediaError::Busy, "busy" },
+    { MediaError::Invalid, "invalid" },         { MediaError::Missing, "missing" },
+    { MediaError::NotReady, "not_ready" },      { MediaError::Busy, "busy" },
     { MediaError::Unavailable, "unavailable" },
 };
 
@@ -176,9 +175,18 @@ void check_media_fields(const Json & message, std::size_t fields) {
     }
 }
 
-void check_job_id(std::string_view id) {
+void check_media_id(std::string_view id) {
     if (!valid_job_id(id)) {
-        throw std::invalid_argument("Invalid IPC job ID");
+        throw std::invalid_argument("Invalid IPC media ID");
+    }
+}
+
+void check_read_grant(const VideoReadGrant & grant) {
+    check_media_id(grant.job_id);
+    check_media_id(grant.lease_id);
+    check_media_id(grant.artifact_id);
+    if (grant.bytes == 0) {
+        throw std::invalid_argument("Expected a positive IPC video byte count");
     }
 }
 
@@ -202,7 +210,7 @@ void check_snapshot(const VideoSnapshot & snapshot) {
                                                                      "publish_failed",
                                                                      "timeout",
                                                                      "encode_failed" });
-    check_job_id(snapshot.job_id);
+    check_media_id(snapshot.job_id);
     if (std::ranges::find(STATES, snapshot.state) == STATES.end()) {
         throw std::invalid_argument("Unknown IPC job state");
     }
@@ -216,12 +224,23 @@ void check_snapshot(const VideoSnapshot & snapshot) {
     }
 }
 
-std::string
-encode_control(const char * type, const EngineRequestId & id, const std::string & job_id) {
-    check_job_id(job_id);
-    auto message      = make_message(type, id);
-    message["job_id"] = job_id;
+std::string encode_control(
+    const char *            type,
+    const EngineRequestId & id,
+    const char *            key,
+    const std::string &     media_id
+) {
+    check_media_id(media_id);
+    auto message = make_message(type, id);
+    message[key] = media_id;
     return dump_bounded_message(message);
+}
+
+const std::string & read_control_id(const Json & message, const char * key) {
+    check_media_fields(message, 1);
+    const auto & id = read_string(message, key);
+    check_media_id(id);
+    return id;
 }
 
 template <typename Result>
@@ -335,11 +354,19 @@ std::string encode(const SubmitVideo & submit) {
 }
 
 std::string encode(const GetVideoStatus & status) {
-    return encode_control("get_video_status", status.request_id, status.job_id);
+    return encode_control("get_video_status", status.request_id, "job_id", status.job_id);
 }
 
 std::string encode(const CancelVideo & cancel) {
-    return encode_control("cancel_video", cancel.request_id, cancel.job_id);
+    return encode_control("cancel_video", cancel.request_id, "job_id", cancel.job_id);
+}
+
+std::string encode(const AcquireVideoRead & acquire) {
+    return encode_control("acquire_video_read", acquire.request_id, "job_id", acquire.job_id);
+}
+
+std::string encode(const ReleaseVideoRead & release) {
+    return encode_control("release_video_read", release.request_id, "lease_id", release.lease_id);
 }
 
 std::string encode(const VideoSnapshot & snapshot) {
@@ -353,6 +380,25 @@ std::string encode(const VideoSnapshot & snapshot) {
         message["error_code"] = *snapshot.error_code;
     }
     return dump_bounded_message(message);
+}
+
+std::string encode(const VideoReadGrant & grant) {
+    check_read_grant(grant);
+    auto message           = make_message("video_read_grant", grant.request_id);
+    message["job_id"]      = grant.job_id;
+    message["lease_id"]    = grant.lease_id;
+    message["artifact_id"] = grant.artifact_id;
+    message["bytes"]       = grant.bytes;
+    return dump_bounded_message(message);
+}
+
+std::string encode(const VideoReadReleased & released) {
+    return encode_control(
+        "video_read_released",
+        released.request_id,
+        "lease_id",
+        released.lease_id
+    );
 }
 
 std::string encode(const MediaFailure & failure) {
@@ -439,14 +485,17 @@ Request decode_request(std::string_view payload) {
         check_video_prompt(prompt);
         return SubmitVideo{ read_request_id(message), prompt };
     }
-    if (type == "get_video_status" || type == "cancel_video") {
-        check_media_fields(message, 1);
-        const auto & job = read_string(message, "job_id");
-        check_job_id(job);
-        if (type == "get_video_status") {
-            return GetVideoStatus{ read_request_id(message), job };
-        }
-        return CancelVideo{ read_request_id(message), job };
+    if (type == "get_video_status") {
+        return GetVideoStatus{ read_request_id(message), read_control_id(message, "job_id") };
+    }
+    if (type == "cancel_video") {
+        return CancelVideo{ read_request_id(message), read_control_id(message, "job_id") };
+    }
+    if (type == "acquire_video_read") {
+        return AcquireVideoRead{ read_request_id(message), read_control_id(message, "job_id") };
+    }
+    if (type == "release_video_read") {
+        return ReleaseVideoRead{ read_request_id(message), read_control_id(message, "lease_id") };
     }
     throw std::invalid_argument("Unknown IPC request type");
 }
@@ -478,6 +527,19 @@ Reply decode_reply(std::string_view payload) {
         }
         check_snapshot(snapshot);
         return snapshot;
+    }
+    if (type == "video_read_grant") {
+        check_media_fields(message, 4);
+        VideoReadGrant grant{
+            read_request_id(message),         read_string(message, "job_id"),
+            read_string(message, "lease_id"), read_string(message, "artifact_id"),
+            read_sequence(message, "bytes"),
+        };
+        check_read_grant(grant);
+        return grant;
+    }
+    if (type == "video_read_released") {
+        return VideoReadReleased{ read_request_id(message), read_control_id(message, "lease_id") };
     }
     if (type == "media_failure") {
         check_media_fields(message, 1);

@@ -5,6 +5,7 @@
 #include "engine/engine.hpp"
 #include "engine/execution/model_runner.hpp"
 #include "engine/media/device_memory_manager.hpp"
+#include "engine/media/file_artifact_store.hpp"
 #include "engine/media/job_lifecycle.hpp"
 #include "engine/media/job_store.hpp"
 #include "engine/media/media_job_manager.hpp"
@@ -20,6 +21,7 @@
 #include "storage/filesystem.hpp"
 #include "transport/ipc_address.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/address_v4.hpp>
@@ -40,14 +42,17 @@
 #include <deque>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <future>
 #include <iostream>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -83,6 +88,14 @@ class TestClock {
     void freeze() {
         const std::lock_guard lock(mutex_);
         frozen_ = std::chrono::steady_clock::now();
+    }
+
+    void advance(Duration duration) {
+        const std::lock_guard lock(mutex_);
+        if (!frozen_) {
+            throw std::logic_error("Freeze the test clock before advancing it");
+        }
+        offset_ -= duration;
     }
 
     TimePoint resume() {
@@ -195,6 +208,8 @@ class Files final : public ArtifactStore {
 class Post {
   public:
     Post(std::uint16_t port, const Json & body) {
+        stream_.socket().open(net::ip::tcp::v4());
+        stream_.socket().set_option(net::socket_base::receive_buffer_size(64 * 1024));
         stream_.connect(net::ip::tcp::endpoint(net::ip::address_v4::loopback(), port));
         http::request<http::string_body> request{ http::verb::post, "/v1/chat/completions", 11 };
         request.set(http::field::host, "127.0.0.1");
@@ -204,27 +219,51 @@ class Post {
         http::write(stream_, request);
     }
 
-    std::string read(unsigned int expected) {
-        beast::flat_buffer                       buffer;
-        http::response_parser<http::string_body> parser;
-        boost::system::error_code                error;
+    // Read only the headers so the server encounters backpressure while other clients run.
+    void start_video(std::uint64_t bytes) {
+        parser_.body_limit(bytes);
+        boost::system::error_code error;
         stream_.expires_after(TIMEOUT);
-        http::async_read(stream_, buffer, parser, [&](auto code, std::size_t) {
+        http::async_read_header(stream_, buffer_, parser_, [&](auto code, std::size_t) {
+            error = code;
+        });
+        io_.run();
+        io_.restart();
+        if (error) {
+            throw boost::system::system_error(error);
+        }
+        const auto & header = parser_.get();
+        expect(
+            header.result_int() == 200 && header[http::field::content_type] == "video/mp4" &&
+                parser_.content_length() == bytes,
+            "Expected an MP4 with its exact byte count"
+        );
+    }
+
+    std::string read(unsigned int expected) {
+        boost::system::error_code error;
+        stream_.expires_after(TIMEOUT);
+        http::async_read(stream_, buffer_, parser_, [&](auto code, std::size_t) {
             error = code;
         });
         io_.run();
         if (error) {
             throw boost::system::system_error(error);
         }
-        expect(parser.is_done(), "Incomplete HTTP response");
-        auto response = parser.release();
-        expect(response.result_int() == expected, "Unexpected HTTP status for " + response.body());
+        expect(parser_.is_done(), "Incomplete HTTP response");
+        auto response = parser_.release();
+        expect(
+            response.result_int() == expected,
+            "Unexpected HTTP status " + std::to_string(response.result_int())
+        );
         return std::move(response.body());
     }
 
   private:
-    net::io_context   io_;
-    beast::tcp_stream stream_{ io_ };
+    beast::flat_buffer                       buffer_;
+    http::response_parser<http::string_body> parser_;
+    net::io_context                          io_;
+    beast::tcp_stream                        stream_{ io_ };
 };
 
 void check_stream(std::string_view body) {
@@ -291,18 +330,150 @@ duckinfer::ServedRoute chat_route(
     );
 }
 
+Json video_request(Json input) {
+    return { { "model", "test-video" },
+             { "task", "generate_video" },
+             { "input", std::move(input) } };
+}
+
+Json video_command(std::uint16_t port, Json input, unsigned int status) {
+    return Json::parse(Post(port, video_request(std::move(input))).read(status));
+}
+
+// Add a standard MP4 free-space box larger than the loopback socket buffers.
+// The picture and audio stay identical without checking in a large fixture.
+void write_slow_clip(const std::filesystem::path & path) {
+    std::ifstream source(DUCKINFER_VIDEO_FIXTURE, std::ios::binary);
+    std::ofstream clip(path, std::ios::binary);
+    clip << source.rdbuf();
+    clip.write(
+        "\x01\x00\x00\x00"
+        "free",
+        8
+    );
+    clip.seekp(16 * 1024 * 1024 - 9, std::ios::cur);
+    clip.put(0);
+    clip.close();
+    expect(clip.good(), "Could not prepare the download fixture");
+}
+
+void check_missing_file(
+    std::uint16_t                 port,
+    const Json &                  content,
+    const std::filesystem::path & session
+) {
+    // Only the published clip is present. Hide its private copy before the first read.
+    const auto entry = std::filesystem::directory_iterator(session);
+    expect(entry != std::filesystem::directory_iterator{}, "Missing published video directory");
+    const auto file   = entry->path() / "video.mp4";
+    const auto hidden = entry->path() / "hidden.mp4";
+    std::filesystem::rename(file, hidden);
+    const auto response = video_command(port, content, 503);
+    std::filesystem::rename(hidden, file);
+    const auto & error = response.at("error");
+    expect(
+        error.at("type") == "server_error" && error.at("message") == "Video download unavailable",
+        "Failed file open should return a JSON error before sending video headers"
+    );
+}
+
+void exercise_requests_during_download(std::uint16_t port, const Json & chat_body) {
+    std::deque<Post> chats;
+    for (int i = 0; i < 4; ++i) {
+        chats.emplace_back(port, chat_body);
+    }
+    // Completing a chat resets the quiet interval. With time frozen the video must
+    // remain queued, even if the gateway has already written all four responses.
+    check_stream(chats.front().read(200));
+    chats.pop_front();
+    const auto queued = video_command(port, { { "text", "Cancel while downloading" } }, 202);
+    const auto cancelled =
+        video_command(port, { { "action", "cancel" }, { "job_id", queued.at("job_id") } }, 200);
+    expect(cancelled.at("state") == "cancelled", "A slow download blocked queued cancellation");
+    for (auto & chat : chats) {
+        check_stream(chat.read(200));
+    }
+}
+
+void check_saved_download(
+    Post &                        download,
+    const FileArtifactStore &     files,
+    const std::filesystem::path & source
+) {
+    const auto bytes = std::filesystem::file_size(source);
+    const auto saved = source.parent_path() / "scene-01.mp4";
+    const auto body  = download.read(200);
+    duckinfer::test::write_file(saved, body);
+    const auto limit = std::chrono::steady_clock::now() + TIMEOUT;
+    while (files.charged_bytes() && std::chrono::steady_clock::now() < limit) {
+        std::this_thread::sleep_for(1ms);
+    }
+    expect(
+        files.charged_bytes() == 0 && std::filesystem::is_empty(files.session_root()),
+        "A disconnected or completed reader leaked disk space"
+    );
+    expect(
+        std::filesystem::file_size(saved) == bytes && body.size() == bytes,
+        "Truncated local copy"
+    );
+    std::ifstream original(source, std::ios::binary);
+    std::ifstream copy(saved, std::ios::binary);
+    using Read = std::istreambuf_iterator<char>;
+    expect(
+        original && copy && std::equal(Read(original), Read(), Read(copy), Read()),
+        "Downloaded bytes changed"
+    );
+}
+
+void exercise_delivery(
+    std::uint16_t       port,
+    TestClock &         clock,
+    Worker &            worker,
+    MediaRuntime &      runtime,
+    FileArtifactStore & files,
+    const Json &        chat_body
+) {
+    StagingDirectory client(std::filesystem::temp_directory_path(), "duckinfer-client-");
+    const auto       source = client.path() / "original.mp4";
+    write_slow_clip(source);
+    const auto   bytes = std::filesystem::file_size(source);
+    const auto   job   = video_command(port, { { "text", "Play the fixture" } }, 202);
+    const auto & id    = job.at("job_id");
+    const Json   content{ { "action", "content" }, { "job_id", id } };
+    const Json   status{ { "action", "status" }, { "job_id", id } };
+    const auto   step = worker.await_step(14);
+    video_command(port, content, 409);
+    clock.freeze();
+    worker.complete(runtime, { step.key, files.stage(source) });
+    expect(video_command(port, status, 200).at("state") == "succeeded", "MP4 was not published");
+    check_missing_file(port, content, files.session_root());
+
+    clock.advance(1h - 1ms);
+    {
+        Post interrupted(port, video_request(content));
+        interrupted.start_video(bytes);
+    }
+    Post download(port, video_request(content));
+    download.start_video(bytes);
+    exercise_requests_during_download(port, chat_body);
+    clock.advance(1ms);
+    video_command(port, content, 404);
+    video_command(port, status, 404);
+    expect(files.charged_bytes() == bytes, "Expiry reclaimed an active download");
+    check_saved_download(download, files, source);
+    clock.resume();
+}
+
 JobId exercise_endpoint(
-    std::uint16_t  port,
-    TestClock &    clock,
-    Worker &       worker,
-    MediaRuntime & runtime,
-    ChatBarrier &  barrier
+    std::uint16_t       port,
+    TestClock &         clock,
+    Worker &            worker,
+    MediaRuntime &      runtime,
+    ChatBarrier &       barrier,
+    FileArtifactStore & files
 ) {
     const auto video = [port](Json input, unsigned int status) {
-        const Json request{ { "model", "test-video" },
-                            { "task", "generate_video" },
-                            { "input", std::move(input) } };
-        return Json::parse(Post(port, request).read(status));
+        return video_command(port, std::move(input), status);
     };
     const auto submit = video({ { "text", "Toronto sunset" } }, 202);
     const auto id     = submit.at("job_id").get<std::string>();
@@ -374,7 +545,7 @@ JobId exercise_endpoint(
 
     const auto cancelling = video({ { "action", "cancel" }, { "job_id", id } }, 200);
     expect(cancelling.at("state") == "cancelling", "Cancel released the worker before it stopped");
-    auto late = std::make_unique<StagingDirectory>(std::filesystem::temp_directory_path(), "late-");
+    auto       late = files.stage(DUCKINFER_VIDEO_FIXTURE);
     const auto path = late->path();
     worker.complete(runtime, { step.key, std::move(late) });
     expect(
@@ -382,8 +553,11 @@ JobId exercise_endpoint(
         "A cancelled job published or kept its staged output"
     );
 
+    video({ { "action", "content" }, { "job_id", id } }, 409);
+    expect(files.charged_bytes() == 0, "Late video still charged");
+    exercise_delivery(port, clock, worker, runtime, files, body);
     const auto last   = video({ { "text", "Stop on shutdown" } }, 202);
-    const auto active = worker.await_step(14);
+    const auto active = worker.await_step(15);
     expect(
         active.key.step == 1 && active.key.attempt.job == last.at("job_id").get<JobId>(),
         "Expected a fresh job after releasing the cancelled job"
@@ -406,9 +580,10 @@ void test_runtime(const std::filesystem::path & checkpoint) {
     server.bind(std::string(duckinfer::transport::AUTOMATIC_ENGINE_BIND_ADDRESS));
     TestClock           clock;
     Worker              worker(clock);
-    Files               files;
+    StagingDirectory    cache(checkpoint, "media-cache-");
+    FileArtifactStore   files(cache.path(), 32 * 1024 * 1024, 64 * 1024 * 1024);
     DeviceMemoryManager memory(10);
-    JobStore            jobs({ 1, 4, 60s, 30s });
+    JobStore            jobs({ 1, 8, 60s });
     MediaJobManager     manager(jobs, files, memory, worker, VideoPolicy::IdleOnly, QUIET_PERIOD);
     MediaRuntime        runtime(context, manager, [&] {
         return clock.now();
@@ -427,10 +602,11 @@ void test_runtime(const std::filesystem::path & checkpoint) {
         }
     );
     ChatCompletionsHandler       chat(checkpoint);
-    const duckinfer::ModelRouter router({ chat_route(chat, client, io, barrier),
-                                          duckinfer::VideoHandler::bind("test-video", client, io) }
+    const duckinfer::ModelRouter router(
+        { chat_route(chat, client, io, barrier),
+          duckinfer::VideoHandler::bind("test-video", client, io, files.session_root()) }
     );
-    GatewayEndpoint              gateway(
+    GatewayEndpoint gateway(
         io,
         0,
         [](auto, auto) {
@@ -462,7 +638,7 @@ void test_runtime(const std::filesystem::path & checkpoint) {
         gateway_loop = std::async(std::launch::async, [&] {
             io.run();
         });
-        last         = exercise_endpoint(port, clock, worker, runtime, barrier);
+        last         = exercise_endpoint(port, clock, worker, runtime, barrier, files);
     } catch (...) {
         io.stop();
         runtime.request_shutdown();

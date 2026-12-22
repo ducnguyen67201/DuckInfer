@@ -63,6 +63,7 @@ class EngineWorker {
 
         const protocol::EngineRequestId & id() const;
         bool                              matches(const protocol::VideoSnapshot & snapshot) const;
+        protocol::MediaReply              checked_reply(protocol::Reply && reply) const;
     };
 
     // The timeout starts at enqueue and includes time spent waiting for an engine slot.
@@ -79,6 +80,7 @@ class EngineWorker {
 
     // Tracks the unsent message and reply sequence for one request on the worker thread.
     struct InFlightRequest;
+    using MediaSlots = std::vector<protocol::EngineRequestId>;
 
     bool enqueue(PendingRequest request);
     bool wait_for_work();
@@ -95,24 +97,28 @@ class EngineWorker {
         protocol::Reply                         reply
     );
     void fail_request(PendingRequest & pending, std::string error, bool invalid_request = false);
-    void finish_media(PendingMedia & pending, protocol::MediaReply reply);
-    void exchange_replies(
-        EngineClient &                          client,
-        std::vector<InFlightRequest> &          active,
-        std::deque<protocol::EngineRequestId> & cancels
-    );
+    MediaSlots & media_slots(const protocol::MediaCommand & command);
+    void         finish_media(PendingMedia & pending, protocol::MediaReply reply);
+    void         exchange_replies(
+                EngineClient &                          client,
+                std::vector<InFlightRequest> &          active,
+                std::deque<protocol::EngineRequestId> & cancels
+            );
     void process_requests(std::string endpoint);
 
-    EventHandler                           on_event_;
-    ErrorHandler                           on_error_;
-    std::mutex                             mutex_;
-    std::condition_variable                request_available_;
-    std::deque<PendingRequest>             requests_;
+    EventHandler               on_event_;
+    ErrorHandler               on_error_;
+    std::mutex                 mutex_;
+    std::condition_variable    request_available_;
+    std::deque<PendingRequest> requests_;
     // Hold capacity from enqueue through reply or timeout, including commands already on the wire.
-    std::vector<protocol::EngineRequestId> video_submissions_;
-    std::vector<protocol::EngineRequestId> video_controls_;
-    std::atomic_bool                       stopping_ = false;
-    std::thread                            thread_;
+    // Downloads cannot use up the slots required to cancel a job or release an existing read.
+    MediaSlots                 video_submissions_;
+    MediaSlots                 video_controls_;
+    MediaSlots                 video_acquires_;
+    MediaSlots                 video_releases_;
+    std::atomic_bool           stopping_ = false;
+    std::thread                thread_;
 };
 
 }  // namespace duckinfer

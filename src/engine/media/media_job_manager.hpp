@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdint>
 #include <optional>
+#include <string>
 
 namespace duckinfer::media {
 
@@ -57,6 +58,10 @@ class MediaJobManager {
     // Read the last snapshot. Polling status never advances the executor or required timers.
     Status    status(const JobId & id, TimePoint now) const;
     Status    cancel(const JobId & id, TimePoint now);
+
+    // A download pins the file, never the public job or its device memory.
+    ReadDecision acquire_read(const JobId & id, TimePoint now, Duration lifetime);
+    void         release_read(const std::string & lease_id);
 
     // Consume completed work before granting at most one more step.
     [[nodiscard]] MediaTurn advance(TimePoint now, ChatDemand chat);

@@ -65,6 +65,18 @@ Status MediaJobManager::status(const JobId & id, TimePoint now) const {
     return jobs_.lookup(id, now);
 }
 
+ReadDecision MediaJobManager::acquire_read(const JobId & id, TimePoint now, Duration lifetime) {
+    if (closed_ || policy_ == VideoPolicy::Off || lifetime <= Duration::zero()) {
+        return ReadError::Missing;
+    }
+    jobs_.expire(now, files_);
+    return jobs_.acquire_read(id, deadline_after(now, lifetime));
+}
+
+void MediaJobManager::release_read(const std::string & lease_id) {
+    jobs_.release_read(lease_id, files_);
+}
+
 Status MediaJobManager::cancel(const JobId & id, TimePoint now) {
     jobs_.expire(now, files_);
     auto * job = jobs_.find(id);

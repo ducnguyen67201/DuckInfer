@@ -54,6 +54,7 @@ target_link_libraries(duckinfer_kv_blocks PRIVATE Threads::Threads)
 
 add_library(duckinfer_media STATIC
     src/engine/media/device_memory_manager.cpp
+    src/engine/media/file_artifact_store.cpp
     src/engine/media/job_store.cpp
     src/engine/media/media_job_manager.cpp
     src/engine/media/media_runtime.cpp
@@ -229,6 +230,7 @@ add_executable(duckinfer
     src/gateway/model_router.cpp
     src/gateway/request_stream_router.cpp
     src/gateway/gateway_endpoint.cpp
+    src/gateway/video_download.cpp
     src/server/engine_process.cpp
     src/server/served_model.cpp
     src/engine/engine.cpp
@@ -396,6 +398,7 @@ if(BUILD_TESTING)
         src/gateway/generation_request.cpp
         src/gateway/model_router.cpp
         src/gateway/gateway_endpoint.cpp
+        src/gateway/video_download.cpp
         src/protocol/messages.cpp
         src/transport/http_message.cpp
     )
@@ -419,6 +422,14 @@ if(BUILD_TESTING)
     add_test(NAME scheduler COMMAND duckinfer_scheduler_test)
     set_tests_properties(scheduler PROPERTIES LABELS unit)
 
+    set(DUCKINFER_VIDEO_FIXTURE "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/video.mp4")
+    add_executable(duckinfer_file_artifact_store_test tests/file_artifact_store_test.cpp)
+    target_link_libraries(duckinfer_file_artifact_store_test PRIVATE duckinfer_media)
+    target_compile_definitions(duckinfer_file_artifact_store_test PRIVATE
+        DUCKINFER_VIDEO_FIXTURE="${DUCKINFER_VIDEO_FIXTURE}")
+    add_test(NAME file_artifact_store COMMAND duckinfer_file_artifact_store_test)
+    set_tests_properties(file_artifact_store PROPERTIES LABELS unit)
+
     add_executable(duckinfer_media_job_manager_test tests/media_job_manager_test.cpp src/engine/scheduling/scheduler.cpp)
     target_link_libraries(duckinfer_media_job_manager_test PRIVATE duckinfer_media)
     add_test(NAME media_job_manager COMMAND duckinfer_media_job_manager_test)
@@ -432,6 +443,7 @@ if(BUILD_TESTING)
     # The test gateway is the only server that binds a video route.
     add_library(duckinfer_test_video_route STATIC
         src/gateway/video_handler.cpp
+        src/gateway/video_download.cpp
         src/gateway/generation_request.cpp
         src/gateway/model_router.cpp
         src/transport/http_message.cpp
@@ -468,6 +480,8 @@ if(BUILD_TESTING)
         src/gateway/chat_completions_handler.cpp
         src/gateway/gateway_endpoint.cpp
     )
+    target_compile_definitions(duckinfer_media_runtime_test PRIVATE
+        DUCKINFER_VIDEO_FIXTURE="${DUCKINFER_VIDEO_FIXTURE}")
     target_link_libraries(duckinfer_media_runtime_test PRIVATE
         duckinfer_test_engine duckinfer_test_video_route duckinfer_tokenizer)
     foreach(test_name IN ITEMS gateway_generation_ipc media_runtime)

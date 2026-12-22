@@ -87,6 +87,18 @@ std::string error_name(JobError code) {
     throw std::logic_error("Unknown video job error");
 }
 
+MediaError to_media_error(ReadError error) {
+    switch (error) {
+        case ReadError::Missing:
+            return MediaError::Missing;
+        case ReadError::Busy:
+            return MediaError::Busy;
+        case ReadError::NotReady:
+            return MediaError::NotReady;
+    }
+    throw std::logic_error("Unknown video read error");
+}
+
 protocol::VideoSnapshot snapshot(const protocol::EngineRequestId & id, const JobRecord & job) {
     return { id,
              job.id,
@@ -158,6 +170,22 @@ protocol::MediaReply MediaRuntime::dispatch(protocol::MediaCommand command) {
         return MediaFailure{ submit->request_id,
                              std::holds_alternative<Busy>(result) ? MediaError::Busy :
                                                                     MediaError::Unavailable };
+    }
+    if (const auto * read = std::get_if<protocol::AcquireVideoRead>(&command)) {
+        const auto decision =
+            manager_.acquire_read(read->job_id, now, protocol::VIDEO_READ_LIFETIME);
+        if (const auto * grant = std::get_if<ReadGrant>(&decision)) {
+            return protocol::VideoReadGrant{ read->request_id,
+                                             read->job_id,
+                                             grant->lease_id,
+                                             grant->output.id,
+                                             grant->output.bytes };
+        }
+        return MediaFailure{ read->request_id, to_media_error(std::get<ReadError>(decision)) };
+    }
+    if (const auto * release = std::get_if<protocol::ReleaseVideoRead>(&command)) {
+        manager_.release_read(release->lease_id);
+        return protocol::VideoReadReleased{ release->request_id, release->lease_id };
     }
     const auto reply = [](const protocol::EngineRequestId & id,
                           const Status &                    status) -> protocol::MediaReply {

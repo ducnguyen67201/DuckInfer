@@ -3,6 +3,7 @@
 
 #include "sampling/sampling_config.hpp"
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -18,6 +19,8 @@ inline constexpr std::size_t      MAX_MESSAGE_BYTES      = 65'536;
 inline constexpr std::uint32_t    MAX_GENERATION_TOKENS  = 128;
 inline constexpr std::size_t      MAX_ACTIVE_GENERATIONS = 5;
 inline constexpr std::string_view CHAT_REQUEST_ID_PREFIX = "chat-";
+// Bound a single transfer independently of the completed job's retention period.
+inline constexpr auto             VIDEO_READ_LIFETIME    = std::chrono::minutes{ 2 };
 
 // Matches commands to replies on one gateway connection, even when replies interleave.
 class EngineRequestId {
@@ -67,6 +70,17 @@ struct CancelVideo {
     std::string     job_id;
 };
 
+// The gateway requests content by job ID and releases only its own reader.
+struct AcquireVideoRead {
+    EngineRequestId request_id;
+    std::string     job_id;
+};
+
+struct ReleaseVideoRead {
+    EngineRequestId request_id;
+    std::string     lease_id;
+};
+
 bool valid_job_id(std::string_view id);
 bool valid_video_prompt(std::string_view prompt);
 
@@ -113,10 +127,25 @@ struct VideoSnapshot {
     std::optional<std::string> error_code;
 };
 
+// Private to the gateway and engine. The gateway resolves this key under its session root.
+struct VideoReadGrant {
+    EngineRequestId request_id;
+    std::string     job_id;
+    std::string     lease_id;
+    std::string     artifact_id;
+    std::uint64_t   bytes;
+};
+
+struct VideoReadReleased {
+    EngineRequestId request_id;
+    std::string     lease_id;
+};
+
 // A command can fail independently of the state of an admitted job.
 enum class MediaError : std::uint8_t {
     Invalid,
     Missing,
+    NotReady,
     Busy,
     Unavailable,
 };
@@ -126,12 +155,20 @@ struct MediaFailure {
     MediaError      error;
 };
 
-using MediaCommand = std::variant<SubmitVideo, GetVideoStatus, CancelVideo>;
-using MediaReply   = std::variant<VideoSnapshot, MediaFailure>;
+using MediaCommand =
+    std::variant<SubmitVideo, GetVideoStatus, CancelVideo, AcquireVideoRead, ReleaseVideoRead>;
+using MediaReply = std::variant<VideoSnapshot, VideoReadGrant, VideoReadReleased, MediaFailure>;
 
-// Commands travel to the engine. Replies carry text events, generation updates or job snapshots.
-using Request =
-    std::variant<Submit, Generate, CancelGeneration, SubmitVideo, GetVideoStatus, CancelVideo>;
+// The socket carries text and control messages. Video bytes stay outside IPC.
+using Request = std::variant<
+    Submit,
+    Generate,
+    CancelGeneration,
+    SubmitVideo,
+    GetVideoStatus,
+    CancelVideo,
+    AcquireVideoRead,
+    ReleaseVideoRead>;
 using Event = std::variant<Delta, Finished>;
 using Reply = std::variant<
     Delta,
@@ -140,6 +177,8 @@ using Reply = std::variant<
     Generated,
     GenerationFailure,
     VideoSnapshot,
+    VideoReadGrant,
+    VideoReadReleased,
     MediaFailure>;
 
 // A result ends generation. An update can also carry a single streamed token.
@@ -156,7 +195,11 @@ std::string encode(const CancelGeneration & cancel);
 std::string encode(const SubmitVideo & submit);
 std::string encode(const GetVideoStatus & status);
 std::string encode(const CancelVideo & cancel);
+std::string encode(const AcquireVideoRead & acquire);
+std::string encode(const ReleaseVideoRead & release);
 std::string encode(const VideoSnapshot & snapshot);
+std::string encode(const VideoReadGrant & grant);
+std::string encode(const VideoReadReleased & released);
 std::string encode(const MediaFailure & failure);
 std::string encode(const Delta & delta);
 std::string encode(const Finished & finished);
