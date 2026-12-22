@@ -92,7 +92,7 @@ File open_video(const GatewayEndpoint::VideoDownload & grant) {
         return {};
     }
     file.native_handle(::openat(artifact.native_handle(), "video.mp4", FLAGS | O_NONBLOCK));
-    struct stat info{};
+    struct stat info = {};
     if (!file.is_open() || ::fstat(file.native_handle(), &info) != 0 || !S_ISREG(info.st_mode) ||
         info.st_nlink != 1 || info.st_uid != ::geteuid()) {
         return {};
