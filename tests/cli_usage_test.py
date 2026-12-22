@@ -180,7 +180,7 @@ def check_pipeline_metadata(binary, fixture, env):
         empty = subprocess.run([*command, ""], cwd=model, env=env, capture_output=True, timeout=5)
         assert read_output(empty, "stderr", 1), empty
 
-        # Only component inspection should require the shard index.
+        # Only component inspection should require weight files.
         component = [binary, "inspect-checkpoint", "--component", "text_encoder"]
         missing = run_command([*component, model], env)
         assert b"model.safetensors.index.json" in read_output(missing, "stderr", 1), missing
@@ -199,6 +199,7 @@ def check_pipeline_metadata(binary, fixture, env):
         payload = struct.pack("<ffff", 5.0, 1.25, -2.0, 3.5)
         (encoder / shard).write_bytes(len(header).to_bytes(8, "little") + header + payload)
         indexed = json.loads(read_machine_output([*component, model], env))
+        assert indexed["index_checked"], indexed
         assert indexed["component"] == "text_encoder" and indexed["headers_checked"], indexed
         assert indexed["weight_bytes"] == 16 and indexed["payload_bytes_requested"] == 0, indexed
         assert not indexed["weights_verified"] and not indexed["inference_supported"], indexed
@@ -226,6 +227,14 @@ def check_pipeline_metadata(binary, fixture, env):
         for name in ("transformer", "../text_encoder"):
             rejected = run_command([binary, "inspect-checkpoint", "--component", name, model], env)
             assert b"Unsupported weight component" in read_output(rejected, "stderr", 1), rejected
+
+        # A standalone file has a header but no external weight map to cross-check.
+        (encoder / "model.safetensors.index.json").unlink()
+        (encoder / shard).rename(encoder / "model.safetensors")
+        for args, expected_bytes in ((component, 0), (sample, 12)):
+            single = json.loads(read_machine_output([*args, model], env))
+            assert single["headers_checked"] and not single["index_checked"], single
+            assert single["payload_bytes_requested"] == expected_bytes, single
 
 
 def write_cached_model(cache):

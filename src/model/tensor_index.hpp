@@ -31,9 +31,12 @@ struct TensorIndex {
     std::uint64_t                                     weight_bytes             = 0;
     std::size_t                                       metadata_bytes_requested = 0;
     std::size_t                                       payload_bytes_requested  = 0;
+    // A standalone file has a validated header but no external weight map.
+    bool                                              weight_map_checked       = false;
 };
 
-// Cross-check the component's weight map against all referenced SafeTensors headers.
+// Index one model or diffusion_pytorch_model SafeTensors file or its sharded index.
+// Reject ambiguous layouts and validate every referenced header without reading payloads.
 TensorIndex read_tensor_index(const std::filesystem::path & component_directory);
 
 }  // namespace duckinfer::model

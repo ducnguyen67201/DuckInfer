@@ -59,8 +59,11 @@ class WeightStore {
 
     std::size_t payload_bytes_requested() const { return requested_; }
 
-    // Check cancellation at read boundaries. Existing leases remain valid until released.
+    // Check cancellation between bounded reads. Existing leases remain valid until released.
     WeightLease acquire(std::string_view name, const std::stop_token & stop = {});
+
+    // Stop further reads and release file handles. Leases, metadata and counters survive.
+    void close() noexcept { shards_.clear(); }
 
   private:
     explicit WeightStore(std::size_t byte_limit) : limit_(byte_limit) {}

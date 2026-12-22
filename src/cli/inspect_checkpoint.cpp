@@ -138,7 +138,7 @@ void check_declaration(
 }
 
 void describe_index(Json & report, const model::TensorIndex & index) {
-    report["index_checked"]   = true;
+    report["index_checked"]   = index.weight_map_checked;
     report["headers_checked"] = true;
     report["shard_count"]     = index.shard_count;
     report["tensor_count"]    = index.tensors.size();

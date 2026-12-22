@@ -19,6 +19,9 @@
 namespace duckinfer::model {
 namespace {
 
+constexpr std::size_t READ_CHUNK_BYTES = 1U << 20U;
+static_assert(std::in_range<std::streamsize>(READ_CHUNK_BYTES));
+
 void check_cancelled(const std::stop_token & stop) {
     if (stop.stop_requested()) {
         throw std::runtime_error("Tensor read cancelled");
@@ -81,6 +84,9 @@ WeightStore WeightStore::open(
 
 WeightLease WeightStore::acquire(std::string_view name, const std::stop_token & stop) {
     check_cancelled(stop);
+    if (shards_.empty()) {
+        throw std::runtime_error("Weight store is closed");
+    }
     const auto it = index_.tensors.find(name);
     if (it == index_.tensors.end()) {
         throw std::runtime_error("Unknown tensor '" + std::string(name) + "'");
@@ -94,8 +100,7 @@ WeightLease WeightStore::acquire(std::string_view name, const std::stop_token & 
             std::to_string(limit_) + " bytes, in use " + std::to_string(live_bytes()) + " bytes"
         );
     }
-    if (!std::in_range<std::streamsize>(length) ||
-        length > std::numeric_limits<std::size_t>::max() - requested_) {
+    if (length > std::numeric_limits<std::size_t>::max() - requested_) {
         throw std::runtime_error(label + ": unsupported read size");
     }
 
@@ -121,15 +126,18 @@ WeightLease WeightStore::acquire(std::string_view name, const std::stop_token & 
     auto payload = std::make_unique<WeightLease::Payload>(live_, length);
     peak_        = std::max(peak_, live_bytes());
     if (length != 0) {
-        payload->bytes = std::make_unique_for_overwrite<std::byte[]>(length);
-        check_cancelled(stop);
-        requested_ += length;
-        // std::istream::read predates std::byte and takes char*, so we cast only the buffer pointer.
-        if (!file.read(
-                reinterpret_cast<char *>(payload->bytes.get()),
-                static_cast<std::streamsize>(length)
-            )) {
-            throw std::runtime_error(label + ": short read");
+        payload->bytes     = std::make_unique_for_overwrite<std::byte[]>(length);
+        std::size_t offset = 0;
+        while (offset < length) {
+            check_cancelled(stop);
+            const auto count = std::min(READ_CHUNK_BYTES, length - offset);
+            requested_ += count;
+            // std::istream::read predates std::byte and takes char*, so cast only the buffer pointer.
+            auto * destination = reinterpret_cast<char *>(payload->bytes.get() + offset);
+            if (!file.read(destination, static_cast<std::streamsize>(count))) {
+                throw std::runtime_error(label + ": short read");
+            }
+            offset += count;
         }
         // A small read can succeed from a stream buffer even after the file was truncated.
         check_length();
