@@ -179,7 +179,7 @@ The first run fetches the config and single SafeTensors weights file from Huggin
 
 Pass a local directory matching the [pinned root index](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/12253298adb81e36757eabebb81d2ba1c0cc70cc/model_index.json). The [pipeline catalog](/model-catalog/pipeline_registry.cpp) expects `MiniMaxH3ModularPipeline` with `_blocks_class_name` set to `MiniMaxH3Blocks`. The inspector checks all nine component declarations and their local config identities, including both `transformer` and `transformer_ref`. The index and each component config must be regular JSON files no larger than 1 MiB each. Symlinks below the root, alternate variants and standalone FL2VA or Ref2VA layouts are unsupported.
 
-The JSON report lists each library, class and relative config path. This mode skips Hub resolution and weight loading. It reports `weights_verified: false` and `inference_supported: false`. H3 generation is unavailable. Qwen2 and Llama still use the [decoder registry](/model-catalog/model_registry.cpp).
+The JSON report lists each library, class and relative config path. This mode skips Hub resolution and weight loading. It reports `weights_verified: false` and `inference_supported: false`. Production H3 generation is unavailable. The [native CPU test pipeline](/docs/architecture/minimax-h3.md#local-implementation) runs with miniature test weights. Qwen2 and Llama still use the [decoder registry](/model-catalog/model_registry.cpp).
 
 To check the local text encoder shards, add the [weight index](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/12253298adb81e36757eabebb81d2ba1c0cc70cc/text_encoder/model.safetensors.index.json) and its referenced files under `text_encoder/`, then run
 
@@ -187,7 +187,7 @@ To check the local text encoder shards, add the [weight index](https://huggingfa
 ./build/duckinfer inspect-checkpoint --component text_encoder ./MiniMax-H3
 ```
 
-The [shard inspector](/docs/architecture/cpp-module-design.md#model-checkpoints) compares the index with every referenced SafeTensors header. It reports tensor and shard counts, byte totals and `payload_bytes_requested: 0`. It does not verify weight values or enable inference. Only `text_encoder` is supported.
+The [shard inspector](/docs/architecture/cpp-module-design.md#model-checkpoints) compares the index with every referenced SafeTensors header. It reports tensor and shard counts, byte totals and `payload_bytes_requested: 0`. For a standalone SafeTensors file it reports `headers_checked: true` and `index_checked: false`. It does not verify weight values or enable inference. Only `text_encoder` is supported.
 
 To read one tensor, pass its exact name from the weight map.
 
@@ -231,6 +231,14 @@ The sampler applies repetition penalty before greedy selection or temperature, t
 ```
 
 ### Inspect tokenization
+
+For a local H3 pipeline, pass its root. The tokenizer reads the registered component and its special markers without opening weight files.
+
+```sh
+./build/duckinfer tokenize ./MiniMax-H3 "<d>0.5</d>雨<|cutoff|>"
+```
+
+For a standalone tokenizer, pass its directory or model ID.
 
 ```sh
 ./build/duckinfer tokenize Qwen/Qwen2.5-0.5B-Instruct "Hello world!"

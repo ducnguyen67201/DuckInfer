@@ -1,0 +1,670 @@
+{
+  "schema_version": 1,
+  "diagram_type": "class",
+  "meta": {
+    "title": "MiniMax H3 · Approved class design",
+    "output": "minimax-h3-classes.html",
+    "quality_profile": "showcase",
+    "locale": "en",
+    "repository": {
+      "url": "https://github.com/ducnguyen67201/DuckInfer",
+      "revision": "13aa7de01ee9abae9131a93a8fd75a8fcb16942e"
+    }
+  },
+  "layout": {
+    "mode": "grid"
+  },
+  "types": [
+    {
+      "id": "manager",
+      "label": "MediaJobManager · existing",
+      "sublabel": "Existing · submits and publishes",
+      "detail": "The engine grants steps. A result with a stale step key or a cancelled job cannot publish an MP4.",
+      "sources": [
+        {
+          "path": "src/engine/media/media_job_manager.cpp",
+          "line": 113,
+          "end_line": 146,
+          "label": "First submission and memory check"
+        },
+        {
+          "path": "src/engine/media/media_job_manager.cpp",
+          "line": 236,
+          "end_line": 265,
+          "label": "Check the key before publishing"
+        },
+        {
+          "path": "src/engine/media/media_job_manager.cpp",
+          "line": 200,
+          "end_line": 215,
+          "label": "Publish accepted output"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "advance",
+          "parameters": "TimePoint, ChatDemand",
+          "returns": "MediaTurn",
+          "visibility": "public"
+        },
+        {
+          "name": "publish",
+          "parameters": "JobStore::Entry&, StagedOutput, TimePoint",
+          "returns": "void",
+          "visibility": "private"
+        }
+      ]
+    },
+    {
+      "id": "worker",
+      "label": "VideoExecutor · existing",
+      "sublabel": "Existing · worker interface",
+      "detail": "The engine calls this C++ interface. The first command carries the prompt. Later commands reuse the attempt. A result can carry progress, a staged output, or a failure.",
+      "sources": [
+        {
+          "path": "src/engine/media/video_executor.hpp",
+          "line": 104,
+          "end_line": 114,
+          "label": "Worker interface"
+        },
+        {
+          "path": "src/engine/media/video_executor.hpp",
+          "line": 38,
+          "end_line": 42,
+          "label": "First step carries the request"
+        },
+        {
+          "path": "src/engine/media/video_executor.hpp",
+          "line": 84,
+          "end_line": 100,
+          "label": "Result alternatives"
+        }
+      ],
+      "kind": "interface",
+      "methods": [
+        {
+          "name": "try_submit",
+          "parameters": "VideoStep",
+          "returns": "bool",
+          "visibility": "public"
+        },
+        {
+          "name": "try_take",
+          "parameters": "",
+          "returns": "optional<VideoResult>",
+          "visibility": "public"
+        },
+        {
+          "name": "request_stop",
+          "parameters": "const AttemptKey&",
+          "returns": "void",
+          "visibility": "public"
+        }
+      ]
+    },
+    {
+      "id": "exec",
+      "label": "F · H3VideoExecutor",
+      "sublabel": "F · New worker for H3",
+      "detail": "Implements the existing interface. Each accepted command schedules one bounded piece of work. The worker stages a private MP4 and returns its key with the completion. It never publishes directly.",
+      "sources": [
+        {
+          "path": "src/engine/media/video_executor.hpp",
+          "line": 102,
+          "end_line": 114,
+          "label": "Interface to implement"
+        },
+        {
+          "path": "src/engine/media/video_executor.hpp",
+          "line": 50,
+          "end_line": 61,
+          "label": "Existing output ownership"
+        },
+        {
+          "path": "src/engine/media/file_artifact_store.cpp",
+          "line": 184,
+          "end_line": 217,
+          "label": "Existing disk checks and staging"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "try_submit",
+          "parameters": "VideoStep",
+          "returns": "bool",
+          "visibility": "public"
+        },
+        {
+          "name": "try_take",
+          "parameters": "",
+          "returns": "optional<VideoResult>",
+          "visibility": "public"
+        }
+      ]
+    },
+    {
+      "id": "state",
+      "label": "F · H3State",
+      "sublabel": "F · New state per attempt",
+      "detail": "Private to one attempt. Contains its stage and layer cursor, prompt features, video and audio arrays, random state and current iteration. It survives a pause. A new attempt starts fresh.",
+      "sources": [
+        {
+          "path": "src/engine/media/video_executor.hpp",
+          "line": 24,
+          "end_line": 42,
+          "label": "Attempt identity and state lifetime"
+        },
+        {
+          "path": "src/engine/media/media_job_manager.cpp",
+          "line": 153,
+          "end_line": 178,
+          "label": "Resuming an existing attempt"
+        }
+      ],
+      "kind": "record",
+      "attributes": [
+        {
+          "name": "stage",
+          "type": "H3Stage",
+          "visibility": "public"
+        },
+        {
+          "name": "iteration",
+          "type": "size_t",
+          "visibility": "public"
+        },
+        {
+          "name": "features",
+          "type": "PromptFeatures",
+          "visibility": "public"
+        },
+        {
+          "name": "latents",
+          "type": "AVLatents",
+          "visibility": "public"
+        }
+      ]
+    },
+    {
+      "id": "model",
+      "label": "H3Pipeline · new",
+      "sublabel": "New · runs the next model stage",
+      "detail": "On the worker thread, the pipeline borrows the active state. It builds prompt inputs, runs the networks and sends decoded chunks back to the executor. The H3 registry currently describes the components only.",
+      "sources": [
+        {
+          "path": "model-catalog/pipeline_registry.cpp",
+          "line": 18,
+          "end_line": 50,
+          "label": "H3 component names only"
+        },
+        {
+          "path": "src/engine/media/video_executor.hpp",
+          "line": 38,
+          "end_line": 42,
+          "label": "Worker state contract"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "advance",
+          "parameters": "H3State&",
+          "returns": "H3Step",
+          "visibility": "public"
+        },
+        {
+          "name": "init_latents",
+          "parameters": "H3State&",
+          "returns": "void",
+          "visibility": "private"
+        }
+      ]
+    },
+    {
+      "id": "token",
+      "label": "A · Tokenizer · extend",
+      "sublabel": "A · Extend existing tokenizer",
+      "detail": "Load the configured H3 markers. For plain text, encode the raw prompt once. The pipeline pairs the IDs with the mask and modality data for the text encoder.",
+      "sources": [
+        {
+          "path": "src/tokenizer/tokenizer.hpp",
+          "line": 47,
+          "end_line": 61,
+          "label": "Existing tokenizer"
+        },
+        {
+          "path": "src/tokenizer/tokenizer.cpp",
+          "line": 141,
+          "end_line": 149,
+          "label": "Returns unsigned token IDs"
+        },
+        {
+          "path": "model-catalog/pipeline_registry.cpp",
+          "line": 32,
+          "end_line": 37,
+          "label": "Tokenizer metadata"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "encode",
+          "parameters": "string_view",
+          "returns": "vector<uint32_t>",
+          "visibility": "public"
+        }
+      ]
+    },
+    {
+      "id": "text",
+      "label": "B · Qwen3VLTextEncoder",
+      "sublabel": "B · New text encoder",
+      "detail": "Read token IDs and masks and return a vector for every input token. H3 selects the output after blocks 0–49, before final normalization. The pipeline keeps the prompt tags alongside the features.",
+      "sources": [
+        {
+          "path": "model-catalog/pipeline_registry.cpp",
+          "line": 24,
+          "end_line": 31,
+          "label": "Registered text encoder metadata"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "encode",
+          "parameters": "const PromptTokens&",
+          "returns": "PromptFeatures",
+          "visibility": "public"
+        }
+      ],
+      "emphasis": true
+    },
+    {
+      "id": "schedule",
+      "label": "C · H3DiffusionScheduler",
+      "sublabel": "C · New · one per stream",
+      "detail": "The pipeline starts the two arrays with noise. Each iteration uses a video schedule and an audio schedule. Each scheduler updates its own array using D’s prediction. The engine controls when the job runs.",
+      "sources": [
+        {
+          "path": "model-catalog/pipeline_registry.cpp",
+          "line": 47,
+          "end_line": 48,
+          "label": "Two registered scheduler configs"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "step",
+          "parameters": "Latent&, const Prediction&, size_t",
+          "returns": "void",
+          "visibility": "public"
+        }
+      ]
+    },
+    {
+      "id": "joint",
+      "label": "D · H3Transformer",
+      "sublabel": "D · New joint model",
+      "detail": "Uses the same prompt features at every iteration. Reads both current arrays and times in one input. Predicts the video change and audio change before either scheduler advances.",
+      "sources": [
+        {
+          "path": "model-catalog/pipeline_registry.cpp",
+          "line": 45,
+          "end_line": 46,
+          "label": "Registered transformer metadata"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "predict",
+          "parameters": "const DenoiseInput&",
+          "returns": "AVPrediction",
+          "visibility": "public"
+        }
+      ]
+    },
+    {
+      "id": "video",
+      "label": "E · H3VideoDecoder",
+      "sublabel": "E · New video VAE",
+      "detail": "Decode final video latents in bounded chunks. Send timed frames to the worker for encoding.",
+      "sources": [
+        {
+          "path": "model-catalog/pipeline_registry.cpp",
+          "line": 43,
+          "end_line": 43,
+          "label": "Video VAE metadata"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "decode",
+          "parameters": "VideoLatents",
+          "returns": "Frames",
+          "visibility": "public"
+        }
+      ]
+    },
+    {
+      "id": "audio",
+      "label": "E · H3AudioDecoder",
+      "sublabel": "E · New audio VAE",
+      "detail": "Decode final audio latents into timed sound samples. The worker sends them to the same file writer as the frames.",
+      "sources": [
+        {
+          "path": "model-catalog/pipeline_registry.cpp",
+          "line": 44,
+          "end_line": 44,
+          "label": "Audio VAE metadata"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "decode",
+          "parameters": "AudioLatents",
+          "returns": "Samples",
+          "visibility": "public"
+        }
+      ]
+    },
+    {
+      "id": "mp4",
+      "label": "E · Mp4Writer",
+      "sublabel": "E · New MP4 writer",
+      "detail": "The executor gives one writer the timed frames and samples for this attempt. Finish produces a private file path. The executor stages it using the existing file store.",
+      "sources": [
+        {
+          "path": "src/engine/media/file_artifact_store.cpp",
+          "line": 184,
+          "end_line": 193,
+          "label": "Existing staging input and limits"
+        },
+        {
+          "path": "tests/media_runtime_test.cpp",
+          "line": 437,
+          "end_line": 448,
+          "label": "Current test supplies a fixture"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "write",
+          "parameters": "Frames",
+          "returns": "void",
+          "visibility": "public"
+        },
+        {
+          "name": "write",
+          "parameters": "Samples",
+          "returns": "void",
+          "visibility": "public"
+        },
+        {
+          "name": "finish",
+          "parameters": "",
+          "returns": "path",
+          "visibility": "public"
+        }
+      ]
+    },
+    {
+      "id": "weights",
+      "label": "G · WeightStore · extend",
+      "sublabel": "G · Extend existing loader",
+      "detail": "One store per active component. Acquiring a tensor returns a lease. The pipeline may borrow its view only while that lease is alive. New loaders must understand the other H3 file layouts.",
+      "sources": [
+        {
+          "path": "src/model/weight_store.hpp",
+          "line": 18,
+          "end_line": 29,
+          "label": "Weight lease lifetime"
+        },
+        {
+          "path": "src/model/weight_store.hpp",
+          "line": 38,
+          "end_line": 63,
+          "label": "Component reader"
+        },
+        {
+          "path": "src/model/weight_store.cpp",
+          "line": 82,
+          "end_line": 95,
+          "label": "Lookup and byte limit"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "acquire",
+          "parameters": "string_view, stop_token",
+          "returns": "WeightLease",
+          "visibility": "public"
+        }
+      ]
+    }
+  ],
+  "relationships": [
+    {
+      "id": "manager-worker",
+      "from": "manager",
+      "to": "worker",
+      "kind": "association",
+      "label": "after RAM grant",
+      "detail": "After a memory grant, the manager submits a step and later polls for a matching result.",
+      "citations": [
+        {
+          "path": "src/engine/media/media_job_manager.cpp",
+          "line": 119,
+          "end_line": 146,
+          "label": "Check budget before submission"
+        },
+        {
+          "path": "src/engine/media/media_job_manager.cpp",
+          "line": 288,
+          "end_line": 295,
+          "label": "Consume worker results"
+        }
+      ]
+    },
+    {
+      "id": "exec-worker",
+      "from": "exec",
+      "to": "worker",
+      "kind": "realization",
+      "detail": "The planned H3 executor implements all five operations of the existing worker contract.",
+      "citations": [
+        {
+          "path": "src/engine/media/video_executor.hpp",
+          "line": 104,
+          "end_line": 114,
+          "label": "Worker interface"
+        }
+      ]
+    },
+    {
+      "id": "exec-state",
+      "from": "exec",
+      "to": "state",
+      "kind": "composition",
+      "label": "per attempt",
+      "detail": "The worker retains this data between accepted turns. A pause does not recreate it.",
+      "citations": [
+        {
+          "path": "src/engine/media/video_executor.hpp",
+          "line": 24,
+          "end_line": 42,
+          "label": "Attempt identity and state lifetime"
+        }
+      ]
+    },
+    {
+      "id": "exec-model",
+      "from": "exec",
+      "to": "model",
+      "kind": "composition",
+      "label": "runs one step",
+      "detail": "A model instance is local to the worker. The attempt supplies the changing state.",
+      "citations": [
+        {
+          "path": "model-catalog/pipeline_registry.cpp",
+          "line": 18,
+          "end_line": 50,
+          "label": "H3 component names only"
+        }
+      ]
+    },
+    {
+      "id": "exec-mp4",
+      "from": "exec",
+      "to": "mp4",
+      "kind": "composition",
+      "label": "private file",
+      "detail": "Use one private writer per attempt. The worker returns the staged clip to the manager for validation.",
+      "citations": [
+        {
+          "path": "src/engine/media/file_artifact_store.cpp",
+          "line": 184,
+          "end_line": 193,
+          "label": "Existing staging input and limits"
+        }
+      ]
+    },
+    {
+      "id": "model-token",
+      "from": "model",
+      "to": "token",
+      "kind": "dependency",
+      "label": "token IDs",
+      "detail": "Planned pipeline call. Load the configured H3 markers. For plain text, encode the raw prompt once. The pipeline pairs the IDs with the mask and modality data for the text encoder.",
+      "citations": [
+        {
+          "path": "src/tokenizer/tokenizer.hpp",
+          "line": 47,
+          "end_line": 61,
+          "label": "Existing tokenizer"
+        }
+      ]
+    },
+    {
+      "id": "model-text",
+      "from": "model",
+      "to": "text",
+      "kind": "dependency",
+      "label": "text features",
+      "detail": "Planned pipeline call. Read token IDs and masks and return a vector for every input token. H3 selects the output after blocks 0–49, before final normalization. The pipeline keeps the prompt tags alongside the features.",
+      "citations": [
+        {
+          "path": "model-catalog/pipeline_registry.cpp",
+          "line": 24,
+          "end_line": 31,
+          "label": "Registered text encoder metadata"
+        }
+      ]
+    },
+    {
+      "id": "model-schedule",
+      "from": "model",
+      "to": "schedule",
+      "kind": "dependency",
+      "label": "two schedules",
+      "detail": "Planned pipeline call. The pipeline starts the two arrays with noise. Each iteration uses a video schedule and an audio schedule. Each scheduler updates its own array using D’s prediction. The engine controls when the job runs.",
+      "citations": [
+        {
+          "path": "model-catalog/pipeline_registry.cpp",
+          "line": 47,
+          "end_line": 48,
+          "label": "Two registered scheduler configs"
+        }
+      ]
+    },
+    {
+      "id": "model-joint",
+      "from": "model",
+      "to": "joint",
+      "kind": "dependency",
+      "label": "predict both",
+      "detail": "Planned pipeline call. Uses the same prompt features at every iteration. Reads both current arrays and times in one input. Predicts the video change and audio change before either scheduler advances.",
+      "citations": [
+        {
+          "path": "model-catalog/pipeline_registry.cpp",
+          "line": 45,
+          "end_line": 46,
+          "label": "Registered transformer metadata"
+        }
+      ]
+    },
+    {
+      "id": "model-video",
+      "from": "model",
+      "to": "video",
+      "kind": "dependency",
+      "label": "frames",
+      "detail": "Planned pipeline call. Decode final video latents in bounded chunks. Send timed frames to the worker for encoding.",
+      "citations": [
+        {
+          "path": "model-catalog/pipeline_registry.cpp",
+          "line": 43,
+          "end_line": 43,
+          "label": "Video VAE metadata"
+        }
+      ]
+    },
+    {
+      "id": "model-audio",
+      "from": "model",
+      "to": "audio",
+      "kind": "dependency",
+      "label": "samples",
+      "detail": "Planned pipeline call. Decode final audio latents into timed sound samples. The worker sends them to the same file writer as the frames.",
+      "citations": [
+        {
+          "path": "model-catalog/pipeline_registry.cpp",
+          "line": 44,
+          "end_line": 44,
+          "label": "Audio VAE metadata"
+        }
+      ]
+    },
+    {
+      "id": "model-weights",
+      "from": "model",
+      "to": "weights",
+      "kind": "dependency",
+      "label": "tensor lease",
+      "detail": "Planned pipeline call. One store per active component. Acquiring a tensor returns a lease. The pipeline may borrow its view only while that lease is alive. New loaders must understand the other H3 file layouts.",
+      "citations": [
+        {
+          "path": "src/model/weight_store.hpp",
+          "line": 18,
+          "end_line": 29,
+          "label": "Weight lease lifetime"
+        }
+      ]
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Follow the prompt",
+      "items": [
+        "A turns text into IDs. B creates one vector per token. D uses these vectors throughout generation.",
+        "C starts with noise. D predicts and C updates both arrays. E turns them into a movie with sound."
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Approved design, planned execution",
+      "items": [
+        "Existing and extended classes are marked. The remaining types are planned. Links point to the current registry or contracts.",
+        "F stages a file. Only the engine can publish it after checking the step key and cancellation."
+      ]
+    }
+  ]
+}

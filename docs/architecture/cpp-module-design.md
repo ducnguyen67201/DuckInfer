@@ -34,7 +34,7 @@ The [router tests](/tests/model_router_test.cpp) use two fake workers to check s
 
 #### Media handlers
 
-Only the [media job fixture](/docs/architecture/README.md#media-jobs) binds [`VideoHandler`](/src/gateway/video_handler.cpp) to the chat endpoint for job control and [MP4 downloads](/docs/architecture/README.md#video-downloads). [Image and audio handlers](/src/gateway/media_handlers.hpp) remain placeholders. Normal serving rejects all three media tasks. DuckInfer can inspect MiniMax H3 metadata but cannot run its pipeline.
+Only the [media job fixture](/docs/architecture/README.md#media-jobs) binds [`VideoHandler`](/src/gateway/video_handler.cpp) to the chat endpoint for job control and [MP4 downloads](/docs/architecture/README.md#video-downloads). [Image and audio handlers](/src/gateway/media_handlers.hpp) remain placeholders. Normal serving rejects all three media tasks. The [H3 integration test](/docs/architecture/minimax-h3.md#local-implementation) uses the same route with a native CPU worker and miniature weights.
 
 #### Concurrent HTTP chat streams
 
@@ -223,7 +223,9 @@ To support another model type, implement its `read_config` and `validate_weights
 
 The index and each shard header are limited to 4 MiB each and 16 MiB combined, including header lengths. The component accepts up to 1,024 regular, local shards and 65,536 tensor names. Use a stable snapshot during inspection. Shard filenames must be simple basenames in the component directory. The CLI rejects symlinks below the snapshot root.
 
-With `--tensor`, a [WeightStore](/src/model/weight_store.hpp) keeps only the selected shard open after checking all headers. It checks the file length, reserves the requested payload and reads its exact range. Each move-only `WeightLease` owns the bytes behind a borrowed `TensorView`. The inspector copies samples before releasing the lease. Empty tensors have no samples. A failed read or cancellation releases the reservation on scope exit. The synchronous store counts live payload bytes separately from metadata, process memory and the serving KV budget.
+The native weight reader accepts one index or one standalone file per component. The allowed stems are `model` and `diffusion_pytorch_model`, with suffix `.safetensors.index.json` or `.safetensors`. Ambiguous layouts fail before reading any payload. Only the registered text encoder is exposed by the inspector.
+
+With `--tensor`, a [WeightStore](/src/model/weight_store.hpp) keeps only the selected shard open after checking all headers. It checks the file length, reserves the requested payload and reads its exact range in chunks of at most 1 MiB. Cancellation is checked between chunks. Closing the store leaves outstanding leases valid. Each move-only `WeightLease` owns the bytes behind a borrowed `TensorView`. The inspector copies samples before releasing the lease. Empty tensors have no samples. A failed read or cancellation releases the reservation on scope exit. The synchronous store counts live payload bytes separately from metadata, process memory and the serving KV budget.
 
 `inspect-checkpoint` accepts an existing directory or a public Hugging Face `owner/model` ID. For a model ID, DuckInfer resolves `main` to a commit on the first run. It checks `config.json` before fetching weights from that same commit. The download is staged and validated before DuckInfer publishes the snapshot. Subsequent runs reuse the selected revision, even if `main` has moved. [Download and cache issue](https://github.com/ducnguyen67201/DuckInfer/issues/17)
 
@@ -238,6 +240,8 @@ The CPU and CUDA decoders for Qwen2 and Llama call `forward_dense_layer`. The fa
 Host loading was verified on macOS with Qwen2.5-0.5B-Instruct in BF16 and with FP16, FP32, and mixed-dtype fixtures. [Verify checkpoint loading](/CONTRIBUTING.md#verify-checkpoint-loading)
 
 ## Tokenizer
+
+A local pipeline with `model_index.json` selects its tokenizer through the [pipeline registry](/model-catalog/pipeline_registry.cpp). [Tokenizer::from_pipeline](/src/tokenizer/tokenizer.cpp) checks the component and its configuration. The [Rust loader](/src/tokenizer/src/lib.rs) verifies existing token IDs and assigns missing markers in the configured order. H3 uses raw prompt text without a chat template.
 
 `Tokenizer` loads a Hugging Face `tokenizer.json` into process memory through the Hugging Face Tokenizers Rust library. The C++ interface exposes raw-text `encode` and `decode`. The library applies the vocabulary, pre-tokenization rules, and decoder defined by the file. Tokenization uses the CPU. [`@/src/tokenizer/tokenizer.hpp`](/src/tokenizer/tokenizer.hpp) · [Issue #13](https://github.com/ducnguyen67201/DuckInfer/issues/13)
 
