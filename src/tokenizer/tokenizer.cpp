@@ -1,13 +1,17 @@
 #include "tokenizer.hpp"
 
+#include "pipeline_registry.hpp"
 #include "storage/filesystem.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <ios>
+#include <limits>
 #include <memory>
+#include <nlohmann/json.hpp>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -30,8 +34,13 @@ struct TokenizerIds {
 
 // Rust owns the returned buffers until their matching release function is called.
 extern "C" {
-TokenizerHandle *
-duckinfer_tokenizer_load(const char * json, std::size_t size, TokenizerBytes * error) noexcept;
+TokenizerHandle * duckinfer_tokenizer_load(
+    const char *     json,
+    std::size_t      size,
+    const char *     pipeline_tokens,
+    std::size_t      pipeline_size,
+    TokenizerBytes * error
+) noexcept;
 TokenizerIds duckinfer_tokenizer_encode(
     const TokenizerHandle * handle,
     const char *            text,
@@ -94,14 +103,19 @@ template <typename Buffer, void (*Release)(Buffer) noexcept> class TokenizerBuff
 using OwnedTokenizerBytes = TokenizerBuffer<TokenizerBytes, duckinfer_tokenizer_release_bytes>;
 using OwnedTokenizerIds   = TokenizerBuffer<TokenizerIds, duckinfer_tokenizer_release_ids>;
 
-std::string read_tokenizer_file(const std::filesystem::path & path, const std::string & filename) {
+std::string read_tokenizer_file(
+    const std::filesystem::path & path,
+    const std::string &           filename,
+    std::size_t                   limit = std::numeric_limits<std::size_t>::max()
+) {
     std::ifstream file(path, std::ios::binary | std::ios::ate);
     if (!file) {
         throw std::runtime_error("Could not open tokenizer file '" + filename + "'");
     }
 
     const auto size = static_cast<std::streamoff>(file.tellg());
-    if (!std::in_range<std::size_t>(size) || !std::in_range<std::streamsize>(size)) {
+    if (!std::in_range<std::size_t>(size) || !std::in_range<std::streamsize>(size) ||
+        static_cast<std::size_t>(size) > limit) {
         throw std::runtime_error("Invalid size for tokenizer file '" + filename + "'");
     }
 
@@ -110,6 +124,50 @@ std::string read_tokenizer_file(const std::filesystem::path & path, const std::s
         throw std::runtime_error("Could not read tokenizer file '" + filename + "'");
     }
     return json;
+}
+
+namespace fs = std::filesystem;
+using Json   = nlohmann::json;
+
+void require_pipeline_file(const fs::path & path) {
+    if (!fs::is_regular_file(fs::symlink_status(path))) {
+        throw std::runtime_error("Expected a regular pipeline file: " + path.filename().string());
+    }
+}
+
+Json read_pipeline_metadata(const fs::path & path) {
+    constexpr std::size_t MAX_METADATA_BYTES = 1U << 20U;
+    require_pipeline_file(path);
+    const auto name     = path.filename().string();
+    const auto json     = read_tokenizer_file(path, name, MAX_METADATA_BYTES);
+    auto       metadata = Json::parse(json, nullptr, false);
+    if (!metadata.is_object()) {
+        throw std::runtime_error("Expected a JSON object in " + name);
+    }
+    return metadata;
+}
+
+const PipelineComponent & tokenizer_component(const PipelineSpec & pipeline, const Json & index) {
+    const auto spec = std::ranges::find(pipeline.components, "tokenizer", &PipelineComponent::name);
+    if (spec == pipeline.components.end() || pipeline.tokenizer_markers.empty() ||
+        !index.contains("_blocks_class_name") ||
+        index.at("_blocks_class_name") != pipeline.blocks_class_name) {
+        throw std::runtime_error("model_index.json: unsupported tokenizer or blocks class");
+    }
+    const auto entry = index.find(spec->name);
+    if (entry == index.end() || !entry->is_array() || entry->size() != 3 ||
+        entry->at(0) != spec->library || entry->at(1) != spec->class_name ||
+        !entry->at(2).is_object()) {
+        throw std::runtime_error("model_index.json: invalid tokenizer declaration");
+    }
+    const auto & options = entry->at(2);
+    if (!options.contains("subfolder") || options.at("subfolder") != spec->name ||
+        (options.contains("type_hint") &&
+         options.at("type_hint") != Json::array({ spec->library, spec->class_name })) ||
+        (options.contains("variant") && !options.at("variant").is_null())) {
+        throw std::runtime_error("model_index.json: invalid tokenizer options");
+    }
+    return *spec;
 }
 
 void check_tokenizer_error(const OwnedTokenizerBytes & error, std::string_view action) {
@@ -123,11 +181,46 @@ void check_tokenizer_error(const OwnedTokenizerBytes & error, std::string_view a
 
 }  // namespace
 
-Tokenizer::Tokenizer(const std::filesystem::path & tokenizer_file) {
-    const auto                filename = storage::path_to_utf8(tokenizer_file);
-    const auto                json     = read_tokenizer_file(tokenizer_file, filename);
-    TokenizerBytes            error{};
-    auto *                    handle = duckinfer_tokenizer_load(json.data(), json.size(), &error);
+Tokenizer Tokenizer::from_pipeline(const fs::path & root) {
+    const auto index = read_pipeline_metadata(root / "model_index.json");
+    if (!index.contains("_class_name") || !index.at("_class_name").is_string()) {
+        throw std::runtime_error("model_index.json: expected string _class_name");
+    }
+    const auto   pipeline  = resolve_pipeline(index.at("_class_name").get<std::string>());
+    const auto & spec      = tokenizer_component(pipeline, index);
+    const auto   directory = root / spec.name;
+    if (!fs::is_directory(fs::symlink_status(directory))) {
+        throw std::runtime_error("Expected a local tokenizer directory without symlinks");
+    }
+    const auto config = read_pipeline_metadata(directory / spec.config_file);
+    for (const auto & [field, expected] : spec.required_fields.items()) {
+        if (!config.contains(field) || config.at(field) != expected) {
+            throw std::runtime_error(
+                std::string(spec.config_file) + ": expected " + field + " = " + expected.dump()
+            );
+        }
+    }
+    const auto file = directory / "tokenizer.json";
+    require_pipeline_file(file);
+    const Json tokens{ { "config", config },
+                       { "first_marker_id", pipeline.first_marker_id },
+                       { "markers", pipeline.tokenizer_markers } };
+    return Tokenizer(file, tokens.dump());
+}
+
+Tokenizer::Tokenizer(const fs::path & tokenizer_file) : Tokenizer(tokenizer_file, {}) {}
+
+Tokenizer::Tokenizer(const fs::path & tokenizer_file, std::string_view pipeline_tokens) {
+    const auto     filename = storage::path_to_utf8(tokenizer_file);
+    const auto     json     = read_tokenizer_file(tokenizer_file, filename);
+    TokenizerBytes error{};
+    auto *         handle = duckinfer_tokenizer_load(
+        json.data(),
+        json.size(),
+        pipeline_tokens.data(),
+        pipeline_tokens.size(),
+        &error
+    );
     const OwnedTokenizerBytes load_error(error);
     handle_.reset(handle, duckinfer_tokenizer_release);
     check_tokenizer_error(load_error, "Could not load tokenizer file '" + filename + "'");

@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::c_char;
 use std::io::{self, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -6,8 +7,9 @@ use std::{ptr, slice, str};
 use minijinja::syntax::SyntaxConfig;
 use minijinja::value::Serde;
 use minijinja::{Environment, ErrorKind, Value, context};
+use serde::Deserialize;
 use serde_json::Value as JsonValue;
-use tokenizers::{Result, Tokenizer, step_decode_stream};
+use tokenizers::{AddedToken, Model, Result, Tokenizer, step_decode_stream};
 
 const CHAT_TEMPLATE_NAME: &str = "chat";
 const MAX_CHAT_TEMPLATE_BYTES: usize = 64 * 1024;
@@ -113,15 +115,121 @@ fn run<T: Default>(error: &mut Buffer<u8>, operation: impl FnOnce() -> Result<T>
     T::default()
 }
 
+#[derive(Deserialize)]
+struct PipelineTokens {
+    first_marker_id: u32,
+    markers: Vec<String>,
+    config: TokenizerConfig,
+}
+
+#[derive(Deserialize)]
+struct TokenizerConfig {
+    additional_special_tokens: Vec<String>,
+    added_tokens_decoder: BTreeMap<u32, AddedToken>,
+}
+
+// tokenizers assigns IDs at load time. Read the serialized IDs separately so a
+// conflicting declaration cannot silently select a different embedding row.
+#[derive(Deserialize)]
+struct TokenizerDeclarations {
+    #[serde(default)]
+    added_tokens: Vec<TokenDeclaration>,
+}
+
+#[derive(Deserialize)]
+struct TokenDeclaration {
+    id: u32,
+    #[serde(flatten)]
+    token: AddedToken,
+}
+
+fn check_token(tokenizer: &Tokenizer, id: u32, token: &AddedToken) -> Result<()> {
+    let added = tokenizer.get_added_vocabulary().get_added_tokens_decoder();
+    if tokenizer.token_to_id(&token.content) != Some(id)
+        || added.get(&id) != Some(token)
+        || tokenizer
+            .get_model()
+            .id_to_token(id)
+            .is_some_and(|text| text != token.content)
+    {
+        return Err(format!(
+            "Conflicting tokenizer entry for {} at ID {id}",
+            token.content
+        )
+        .into());
+    }
+    Ok(())
+}
+
+fn configure_pipeline_tokens(
+    tokenizer: &mut Tokenizer,
+    json: &[u8],
+    pipeline: PipelineTokens,
+) -> Result<()> {
+    let declarations: TokenizerDeclarations = serde_json::from_slice(json)?;
+    let mut ids = HashSet::new();
+    for entry in declarations.added_tokens {
+        if !ids.insert(entry.id) {
+            return Err(format!("Duplicate added token ID {}", entry.id).into());
+        }
+        check_token(tokenizer, entry.id, &entry.token)?;
+    }
+
+    let names = &pipeline.config.additional_special_tokens;
+    let existing = names
+        .strip_suffix(pipeline.markers.as_slice())
+        .ok_or("Missing or out-of-order pipeline markers in tokenizer_config.json")?;
+    let mut seen = HashSet::new();
+    if names.iter().any(|name| !seen.insert(name)) {
+        return Err("Duplicate additional special token in tokenizer_config.json".into());
+    }
+    for name in existing {
+        if !tokenizer.get_added_vocabulary().is_special_token(name) {
+            return Err(format!("Missing existing special token {name}").into());
+        }
+    }
+
+    let mut missing = Vec::new();
+    for (offset, name) in pipeline.markers.iter().enumerate() {
+        let id = pipeline
+            .first_marker_id
+            .checked_add(u32::try_from(offset)?)
+            .ok_or("Pipeline marker ID overflow")?;
+        let token = AddedToken::from(name.as_str(), true);
+        if tokenizer.token_to_id(name).is_some() || tokenizer.id_to_token(id).is_some() {
+            check_token(tokenizer, id, &token)?;
+        } else {
+            missing.push(token);
+        }
+    }
+    tokenizer.add_special_tokens(&missing);
+    for (offset, name) in pipeline.markers.iter().enumerate() {
+        let id = pipeline.first_marker_id + u32::try_from(offset)?;
+        check_token(tokenizer, id, &AddedToken::from(name.as_str(), true))?;
+    }
+    for (id, token) in pipeline.config.added_tokens_decoder {
+        check_token(tokenizer, id, &token)?;
+    }
+    tokenizer.with_padding(None);
+    tokenizer.with_truncation(None)?;
+    Ok(())
+}
+
 #[unsafe(no_mangle)]
 unsafe extern "C" fn duckinfer_tokenizer_load(
     json: *const c_char,
     size: usize,
+    pipeline_tokens: *const c_char,
+    pipeline_size: usize,
     error: &mut Buffer<u8>,
 ) -> *mut Tokenizer {
     run(error, || {
         let json = unsafe { input_slice(json.cast::<u8>(), size) };
-        let tokenizer = Tokenizer::from_bytes(json)?;
+        let mut tokenizer = Tokenizer::from_bytes(json)?;
+        if pipeline_size != 0 {
+            let tokens = unsafe { input_slice(pipeline_tokens.cast::<u8>(), pipeline_size) };
+            configure_pipeline_tokens(&mut tokenizer, json, serde_json::from_slice(tokens)?)?;
+        }
         Ok(Box::into_raw(Box::new(tokenizer)))
     })
 }
