@@ -5,6 +5,7 @@
 #include "storage/filesystem.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -46,8 +47,10 @@ struct Artifact {
     Bytes       bytes;
 };
 
-// Destruction rolls back unpublished output, including late or cancelled results.
-using StagedOutput = std::unique_ptr<storage::StagingDirectory>;
+// The worker can attach disk accounting to the staging guard. Dropping a late or cancelled
+// completion then cleans up both the unpublished directory and its reservation.
+using StagedOutput =
+    std::unique_ptr<storage::StagingDirectory, std::function<void(storage::StagingDirectory *)>>;
 
 // The engine controls publication and expiry. Only opaque file identifiers reach job records.
 class ArtifactStore {

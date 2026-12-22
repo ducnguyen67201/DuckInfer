@@ -3,6 +3,7 @@
 #include "../protocol/messages.hpp"
 #include "../terminal_color.hpp"
 #include "transport/http_message.hpp"
+#include "video_download.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -12,6 +13,7 @@
 #include <boost/asio/ip/basic_endpoint.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/post.hpp>
+#include <boost/asio/thread_pool.hpp>
 #include <boost/asio/write.hpp>
 #include <boost/beast/core/buffers_to_string.hpp>
 #include <boost/beast/core/error.hpp>
@@ -149,6 +151,8 @@ class GatewayEndpoint::Impl : public std::enable_shared_from_this<Impl> {
     WebSocketMessageHandler                                    on_websocket_message_;
     WebSocketDisconnectHandler                                 on_websocket_disconnect_;
     ChatHandler                                                on_chat_;
+    // Allocate file workers only on gateways that actually serve a download.
+    std::optional<net::thread_pool>                            file_pool_;
     std::unordered_map<ConnectionId, std::shared_ptr<Session>> sessions_;
     ConnectionId                                               next_connection_id_ = 1;
     bool                                                       started_            = false;
@@ -290,33 +294,9 @@ class GatewayEndpoint::Impl::Session : public std::enable_shared_from_this<Sessi
                     self->write_http_response(std::move(response));
                 }
             };
-            HttpStream stream{
-                .write =
-                    [session](std::string data) {
-                        if (const auto self = session.lock()) {
-                            return self->write_http_stream(std::move(data));
-                        }
-                        return false;
-                    },
-                .finish =
-                    [session] {
-                        if (const auto self = session.lock()) {
-                            self->finish_http_stream();
-                        }
-                    },
-                .cancelled = http_cancelled_,
-                .watch_disconnect =
-                    [session](std::function<void()> on_disconnect) {
-                        if (const auto self = session.lock()) {
-                            self->watch_http_disconnect(std::move(on_disconnect));
-                        } else if (on_disconnect) {
-                            on_disconnect();
-                        }
-                    },
-            };
-            endpoint->on_chat_(request_.get().body(), std::move(reply), std::move(stream));
+            endpoint->on_chat_(request_.get().body(), std::move(reply), response_stream());
         } catch (const std::exception &) {
-            if (streaming_response_) {
+            if (http_response_started_) {
                 disconnect();
             } else {
                 reject_request(
@@ -325,6 +305,76 @@ class GatewayEndpoint::Impl::Session : public std::enable_shared_from_this<Sessi
                 );
             }
         }
+    }
+
+    HttpStream response_stream() {
+        const auto session = weak_from_this();
+        return {
+            .write =
+                [session](std::string data) {
+                    if (const auto self = session.lock()) {
+                        return self->write_http_stream(std::move(data));
+                    }
+                    return false;
+                },
+            .finish =
+                [session] {
+                    if (const auto self = session.lock()) {
+                        self->finish_http_stream();
+                    }
+                },
+            .cancelled = http_cancelled_,
+            .watch_disconnect =
+                [session](std::function<void()> on_disconnect) {
+                    if (const auto self = session.lock()) {
+                        self->watch_http_disconnect(std::move(on_disconnect));
+                    } else if (on_disconnect) {
+                        on_disconnect();
+                    }
+                },
+            .download =
+                [session](VideoDownload download) {
+                    if (const auto self = session.lock()) {
+                        self->start_video_download(std::move(download));
+                    }
+                },
+        };
+    }
+
+    void start_video_download(VideoDownload download) {
+        if (stopped_ || http_response_started_) {
+            return;
+        }
+        const auto endpoint = endpoint_.lock();
+        if (!endpoint) {
+            disconnect();
+            return;
+        }
+        http_response_started_ = true;
+        async_send_video(
+            stream_.next_layer(),
+            endpoint->file_pool_,
+            request_.get().version(),
+            HTTP_REQUEST_TIMEOUT,
+            std::move(download),
+            std::bind_front(&Session::finish_video, shared_from_this())
+        );
+    }
+
+    void finish_video(VideoDelivery result) {
+        if (stopped_) {
+            return;
+        }
+        if (result == VideoDelivery::Unavailable) {
+            http_response_started_ = false;
+            reject_request(HttpStatus::ServiceUnavailable, "Video download unavailable");
+            return;
+        }
+        if (result == VideoDelivery::Sent) {
+            log_http_response(200, "OK");
+        }
+        // A partial MP4 must end at the broken connection, without a JSON trailer.
+        disconnect();
     }
 
     void watch_http_disconnect(std::function<void()> on_disconnect) {
@@ -674,6 +724,8 @@ void GatewayEndpoint::Impl::stop() noexcept {
         entry.second->stop();
     }
     sessions_.clear();
+    // Join the file workers while the caller's I/O context still exists.
+    file_pool_.reset();
 }
 
 bool GatewayEndpoint::Impl::send_websocket(ConnectionId connection, std::string message) {

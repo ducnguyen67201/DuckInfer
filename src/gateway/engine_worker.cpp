@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <deque>
 #include <exception>
+#include <initializer_list>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -29,8 +30,7 @@ namespace {
 using Clock = std::chrono::steady_clock;
 
 constexpr std::size_t MAX_QUEUED_REQUESTS   = 64;
-constexpr std::size_t MAX_VIDEO_SUBMISSIONS = 8;
-constexpr std::size_t MAX_VIDEO_CONTROLS    = 8;
+constexpr std::size_t MEDIA_SLOTS_PER_QUEUE = 8;
 constexpr auto        REQUEST_TIMEOUT       = std::chrono::seconds{ 2 };
 constexpr auto        GENERATION_TIMEOUT    = std::chrono::seconds{ 120 };
 constexpr auto        REPLY_POLL_INTERVAL   = std::chrono::milliseconds{ 5 };
@@ -56,7 +56,32 @@ bool EngineWorker::PendingMedia::matches(const protocol::VideoSnapshot & snapsho
     if (const auto * cancel = std::get_if<protocol::CancelVideo>(&command)) {
         return cancel->job_id == snapshot.job_id;
     }
-    return snapshot.state == "queued" && snapshot.revision == 0 && snapshot.completed_steps == 0;
+    return std::holds_alternative<protocol::SubmitVideo>(command) && snapshot.state == "queued" &&
+           snapshot.revision == 0 && snapshot.completed_steps == 0;
+}
+
+// A matching command ID alone does not authorize a read of another job's output.
+protocol::MediaReply EngineWorker::PendingMedia::checked_reply(protocol::Reply && reply) const {
+    if (auto * failure = std::get_if<protocol::MediaFailure>(&reply)) {
+        return std::move(*failure);
+    }
+    if (auto * snapshot = std::get_if<protocol::VideoSnapshot>(&reply);
+        snapshot != nullptr && matches(*snapshot)) {
+        return std::move(*snapshot);
+    }
+    if (const auto * acquire = std::get_if<protocol::AcquireVideoRead>(&command)) {
+        auto * grant = std::get_if<protocol::VideoReadGrant>(&reply);
+        if (grant != nullptr && grant->job_id == acquire->job_id) {
+            return std::move(*grant);
+        }
+    }
+    if (const auto * release = std::get_if<protocol::ReleaseVideoRead>(&command)) {
+        auto * released = std::get_if<protocol::VideoReadReleased>(&reply);
+        if (released != nullptr && released->lease_id == release->lease_id) {
+            return std::move(*released);
+        }
+    }
+    return protocol::MediaFailure{ id(), protocol::MediaError::Unavailable };
 }
 
 const protocol::EngineRequestId & EngineWorker::PendingRequest::id() const {
@@ -130,16 +155,31 @@ bool EngineWorker::enqueue_generation(
     });
 }
 
+EngineWorker::MediaSlots & EngineWorker::media_slots(const protocol::MediaCommand & command) {
+    if (std::holds_alternative<protocol::SubmitVideo>(command)) {
+        return video_submissions_;
+    }
+    if (std::holds_alternative<protocol::AcquireVideoRead>(command)) {
+        return video_acquires_;
+    }
+    if (std::holds_alternative<protocol::ReleaseVideoRead>(command)) {
+        return video_releases_;
+    }
+    return video_controls_;
+}
+
 bool EngineWorker::enqueue_media(protocol::MediaCommand command, MediaHandler deliver) {
-    const bool            submission = std::holds_alternative<protocol::SubmitVideo>(command);
     PendingMedia          media{ std::move(command), std::move(deliver) };
     const std::lock_guard lock(mutex_);
-    auto &                ids      = submission ? video_submissions_ : video_controls_;
-    const auto            capacity = submission ? MAX_VIDEO_SUBMISSIONS : MAX_VIDEO_CONTROLS;
-    if (stopping_.load() || !media.deliver || ids.size() >= capacity ||
-        std::ranges::find(video_submissions_, media.id()) != video_submissions_.end() ||
-        std::ranges::find(video_controls_, media.id()) != video_controls_.end()) {
+    auto &                ids = media_slots(media.command);
+    if (stopping_.load() || !media.deliver || ids.size() >= MEDIA_SLOTS_PER_QUEUE) {
         return false;
+    }
+    for (const auto * slots :
+         { &video_submissions_, &video_controls_, &video_acquires_, &video_releases_ }) {
+        if (std::ranges::find(*slots, media.id()) != slots->end()) {
+            return false;
+        }
     }
     ids.push_back(media.id());
     try {
@@ -289,17 +329,7 @@ void EngineWorker::deliver_reply(
     if (auto * media = std::get_if<PendingMedia>(&entry->pending.request)) {
         auto pending = std::move(*media);
         active.erase(entry);
-        if (auto * failure = std::get_if<protocol::MediaFailure>(&reply)) {
-            finish_media(pending, std::move(*failure));
-        } else if (auto * snapshot = std::get_if<protocol::VideoSnapshot>(&reply);
-                   snapshot != nullptr && pending.matches(*snapshot)) {
-            finish_media(pending, std::move(*snapshot));
-        } else {
-            finish_media(
-                pending,
-                protocol::MediaFailure{ pending.id(), protocol::MediaError::Unavailable }
-            );
-        }
+        finish_media(pending, pending.checked_reply(std::move(reply)));
         return;
     }
 
@@ -363,10 +393,7 @@ void EngineWorker::deliver_reply(
 void EngineWorker::finish_media(PendingMedia & pending, protocol::MediaReply reply) {
     {
         const std::lock_guard lock(mutex_);
-        auto &                ids = std::holds_alternative<protocol::SubmitVideo>(pending.command) ?
-                                        video_submissions_ :
-                                        video_controls_;
-        std::erase(ids, pending.id());
+        std::erase(media_slots(pending.command), pending.id());
     }
     if (!stopping_.load()) {
         pending.deliver(std::move(reply));
@@ -418,9 +445,8 @@ void EngineWorker::exchange_replies(
 void EngineWorker::process_requests(std::string endpoint) {
     EngineClient                 client(std::move(endpoint));
     std::vector<InFlightRequest> active;
-    active.reserve(
-        protocol::MAX_ACTIVE_GENERATIONS + 1 + MAX_VIDEO_SUBMISSIONS + MAX_VIDEO_CONTROLS
-    );
+    // One WebSocket submission and each of the four independent media queues.
+    active.reserve(protocol::MAX_ACTIVE_GENERATIONS + 1 + 4 * MEDIA_SLOTS_PER_QUEUE);
     std::deque<protocol::EngineRequestId> cancels;
 
     const auto send_cancels = [&] {

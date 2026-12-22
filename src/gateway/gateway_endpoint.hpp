@@ -4,7 +4,9 @@
 #include "transport/http_message.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <string>
@@ -16,9 +18,21 @@ class io_context;
 
 namespace duckinfer {
 
+class VideoReadLease;
+
 // Serves WebSocket /generate and HTTP /v1/chat/completions on one listener.
 class GatewayEndpoint {
   public:
+    // Only the gateway supplies the session directory and the engine grants an opaque ID.
+    // Keep the read lease until all outstanding reads and writes have finished.
+    struct VideoDownload {
+        std::filesystem::path                 session_root;
+        std::string                           artifact_id;
+        std::uint64_t                         bytes;
+        std::chrono::steady_clock::time_point deadline;
+        std::shared_ptr<VideoReadLease>       lease;
+    };
+
     // Each stream belongs to one HTTP session. Stop sending chunks when write returns false.
     // Closing the connection sets cancelled and invokes the registered disconnect callback.
     struct HttpStream {
@@ -26,6 +40,7 @@ class GatewayEndpoint {
         std::function<void()>                      finish;
         std::shared_ptr<std::atomic_bool>          cancelled;
         std::function<void(std::function<void()>)> watch_disconnect;
+        std::function<void(VideoDownload)>         download;
     };
 
     // Copy the message or request body into a string to keep it after the callback returns.

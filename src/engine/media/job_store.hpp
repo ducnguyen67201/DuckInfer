@@ -9,7 +9,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <list>
+#include <map>
 #include <optional>
+#include <string>
 #include <variant>
 
 namespace duckinfer::media {
@@ -39,11 +41,27 @@ struct Busy {};
 using Status    = std::variant<JobRecord, Missing>;
 using Admission = std::variant<JobRecord, Busy, Reject>;
 
+// A failed download request leaves the job's lifecycle unchanged.
+enum class ReadError : std::uint8_t {
+    Missing,
+    Busy,
+    NotReady,
+};
+
+// Only the gateway receives this key. Public status replies never contain a file identifier.
+struct ReadGrant {
+    std::string lease_id;
+    Artifact    output;
+};
+
+using ReadDecision = std::variant<ReadGrant, ReadError>;
+
 struct JobLimits {
     std::size_t max_waiting;
     std::size_t max_records;
     Duration    timeout;
-    Duration    retention;
+    Duration    retention   = std::chrono::hours{ 1 };
+    std::size_t max_readers = 4;
 };
 
 // A single engine loop owns this small FIFO. Live entries keep their address until retirement.
@@ -85,6 +103,19 @@ class JobStore {
     void                     expire(TimePoint now, ArtifactStore & files);
     std::optional<TimePoint> next_deadline() const;
 
+    // Readers can outlive a job record. The deadline bounds a lost grant or release.
+    struct Reader {
+        std::string artifact_id;
+        TimePoint   deadline;
+    };
+
+    using Readers = std::map<std::string, Reader>;
+    ReadDecision acquire_read(const JobId & id, TimePoint deadline);
+    void         release_read(const std::string & lease_id, ArtifactStore & files);
+    void         remove_reader(Readers::iterator reader, ArtifactStore & files);
+    bool         in_use(const std::string & artifact_id) const;
+
+    Readers          readers_;
     JobLimits        limits_;
     std::list<Entry> records_;
 };

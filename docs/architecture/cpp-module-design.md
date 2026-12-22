@@ -34,7 +34,7 @@ The [router tests](/tests/model_router_test.cpp) use two fake workers to check s
 
 #### Media handlers
 
-Only the [media job fixture](/docs/architecture/README.md#media-jobs) binds [`VideoHandler`](/src/gateway/video_handler.cpp) to the chat endpoint. [Image and audio handlers](/src/gateway/media_handlers.hpp) remain placeholders. Normal serving rejects all three media tasks. DuckInfer can inspect MiniMax H3 metadata but cannot run its pipeline.
+Only the [media job fixture](/docs/architecture/README.md#media-jobs) binds [`VideoHandler`](/src/gateway/video_handler.cpp) to the chat endpoint for job control and [MP4 downloads](/docs/architecture/README.md#video-downloads). [Image and audio handlers](/src/gateway/media_handlers.hpp) remain placeholders. Normal serving rejects all three media tasks. DuckInfer can inspect MiniMax H3 metadata but cannot run its pipeline.
 
 #### Concurrent HTTP chat streams
 
@@ -288,6 +288,8 @@ The gateway and engine exchange version 1 JSON messages over local ZeroMQ. The e
 | `Submit` carries a text prompt. | The placeholder path replies with `Delta` followed by `Finished`. |
 | `Generate` carries a nonempty array of unsigned 32-bit prompt `token_ids`, a `max_new_tokens` budget from 1 to 128, optional `sampling` overrides, and an optional `stream` flag. | With `stream: true`, each non-EOS token produces a `GeneratedToken` with a one-based `seq` and a `token_id` before the terminal result. `Generated` contains the completed batch of new token IDs and `reached_eos`. `GenerationFailure` contains a diagnostic `message` and an `invalid_request` flag. True identifies invalid generation input. False covers an unavailable decoder or an engine failure. |
 | `CancelGeneration` carries the request ID of an active HTTP generation. The gateway sends it when an active SSE client disconnects or a submitted generation times out. | One-way command. The engine releases the matching generation if it is still active. |
+| The [video fixture](/docs/architecture/README.md#video-downloads) uses `SubmitVideo` with a prompt, then `GetVideoStatus` or `CancelVideo` with a job ID. | `VideoSnapshot` reports job state and progress. Each command can also receive a `MediaFailure`. |
+| `AcquireVideoRead` carries a job ID. `ReleaseVideoRead` carries the lease ID for one download. | `VideoReadGrant` gives the gateway a lease ID, artifact ID and byte count. `VideoReadReleased` acknowledges release. File paths and MP4 bytes stay off the wire. |
 
 Malformed wire payloads are logged and discarded during decoding. These examples show a streaming request, one token update, the two possible terminal replies, and a cancellation for another request.
 
