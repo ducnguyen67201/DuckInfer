@@ -22,4 +22,4 @@ After submission, the chat shows **Waiting for reply**. The first text delta swi
 
 Stopping a reply keeps any partial text in the chat history. If cancellation arrives before the first text delta, the composer restores the submitted message when the draft is empty. Deleting a chat clears its history and draft, then selects another chat or opens an empty one. When either action stops an active reply, the browser aborts that request and the UI server closes the matching upstream connection. [Browser controls](/README.md#browser-chat)
 
-The [UI server](/ui/serve.py) serves the page and its local stylesheets. The [mascot artwork](/ui/duck-mascot.css) is a WebP cutout derived from the [repository banner](/docs/assets/duckinfer-banner.png). The page uses system fonts and loads no external assets.
+The [UI server](/ui/serve.py) serves the page, the [reply state machine](/ui/chat-state.mjs) and local stylesheets. The [mascot artwork](/ui/duck-mascot.css) is a WebP cutout derived from the [repository banner](/docs/assets/duckinfer-banner.png). The page uses system fonts and loads no external assets.

@@ -70,6 +70,8 @@
     </form>
   </main>
   <script type="module">
+    import { transition } from "./chat-state.mjs";
+
     const form = document.querySelector("#chat-form");
     const model = document.querySelector("#model");
     const prompt = document.querySelector("#prompt");
@@ -201,8 +203,8 @@
 
     function stopReply(chat) {
       if (!chat.controller || chat.controller.signal.aborted) return;
+      transition(chat, "stopping");
       chat.controller.abort();
-      chat.state = "stopping";
       renderChat(chat);
     }
 
@@ -296,7 +298,7 @@
     document.querySelector("#delete-chat").addEventListener("click", () => {
       const chat = activeChat;
       const index = chats.indexOf(chat);
-      chat.controller?.abort();
+      stopReply(chat);
       chat.tab.parentElement.remove();
       chats.splice(index, 1);
 
@@ -342,12 +344,12 @@
         return;
       }
 
+      transition(chat, "waiting");
       const controller = new AbortController();
       chat.controller = controller;
       chat.modelId = modelId;
       chat.draft = "";
       chat.error = "";
-      chat.state = "waiting";
       if (chat.history.length === 0) chat.title = content.split(/\r?\n/, 1)[0].slice(0, 60);
       prompt.value = "";
 
@@ -377,28 +379,28 @@
           if (controller.signal.aborted) return;
           const follow = chat === activeChat && isNearLatest();
           if (assistant.text.length === 0) {
+            transition(chat, "streaming");
             assistant.item.dataset.streaming = "";
-            chat.state = "streaming";
             renderChat(chat);
           }
           assistant.text.appendData(text);
           if (follow) scrollToLatest();
         });
         controller.signal.throwIfAborted();
+        transition(chat, finishReason === "length" ? "limited" : "complete");
         chat.history.push(user, { role: "assistant", content: assistant.text.data });
         if (assistant.text.length === 0) assistant.text.data = "No text returned.";
-        chat.state = finishReason === "length" ? "limited" : "complete";
       } catch (failure) {
         if (controller.signal.aborted) {
-          chat.state = "stopped";
+          transition(chat, "stopped");
           if (assistant.text.length > 0) {
             chat.history.push(user, { role: "assistant", content: assistant.text.data });
           } else {
             discardTurn(chat, userMessage, assistant, content);
           }
         } else {
+          transition(chat, "error");
           discardTurn(chat, userMessage, assistant, content);
-          chat.state = "error";
           chat.error = failure instanceof TypeError
             ? "Connection to DuckInfer was interrupted. Send the message again to retry."
             : failure.message;
