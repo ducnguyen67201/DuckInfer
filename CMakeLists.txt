@@ -165,7 +165,7 @@ add_library(duckinfer_tokenizer STATIC src/tokenizer/tokenizer.cpp)
 add_dependencies(duckinfer_tokenizer duckinfer_tokenizer_rust)
 target_include_directories(duckinfer_tokenizer PUBLIC src)
 target_compile_features(duckinfer_tokenizer PUBLIC cxx_std_20)
-target_link_libraries(duckinfer_tokenizer PRIVATE duckinfer_storage "${DUCKINFER_TOKENIZER_ARCHIVE}" Threads::Threads ${CMAKE_DL_LIBS})
+target_link_libraries(duckinfer_tokenizer PRIVATE duckinfer_checkpoint duckinfer_storage "${DUCKINFER_TOKENIZER_ARCHIVE}" Threads::Threads ${CMAKE_DL_LIBS})
 if(APPLE)
     target_link_libraries(duckinfer_tokenizer PRIVATE iconv)
 elseif(MSVC)
@@ -348,6 +348,45 @@ if(BUILD_TESTING)
     add_test(NAME cpu_normalization COMMAND duckinfer_cpu_normalization_test)
     set_tests_properties(cpu_normalization PROPERTIES LABELS unit)
 
+    # Keep the experimental H3 runner isolated from serving until real checkpoint validation.
+    add_library(duckinfer_h3 STATIC
+        src/engine/media/h3_attempt.cpp
+        src/engine/media/h3_video_executor.cpp
+        src/model/minimax_h3/decoders.cpp
+        src/model/minimax_h3/diffusion.cpp
+        src/model/minimax_h3/mp4_writer.cpp
+        src/model/minimax_h3/pipeline.cpp
+        src/model/minimax_h3/transformer.cpp
+        src/model/qwen3_vl/text_encoder.cpp
+    )
+    target_link_libraries(duckinfer_h3 PUBLIC
+        duckinfer_cpu_decoder duckinfer_media duckinfer_tokenizer
+        PRIVATE ${DUCKINFER_LIBUV_TARGET} Threads::Threads)
+
+    function(duckinfer_h3_test component label)
+        add_executable(duckinfer_h3_${component}_test tests/h3_${component}_test.cpp)
+        target_link_libraries(duckinfer_h3_${component}_test PRIVATE duckinfer_h3)
+        add_test(NAME h3_${component} COMMAND duckinfer_h3_${component}_test)
+        set_tests_properties(h3_${component} PROPERTIES LABELS "${label};h3" TIMEOUT 30)
+    endfunction()
+    duckinfer_h3_test(text_encoder unit)
+    duckinfer_h3_test(diffusion unit)
+    duckinfer_h3_test(transformer unit)
+    duckinfer_h3_test(video_executor unit)
+
+    duckinfer_h3_test(output integration)
+    find_program(DUCKINFER_FFMPEG ffmpeg)
+    find_program(DUCKINFER_FFPROBE ffprobe)
+    if(DUCKINFER_FFMPEG AND DUCKINFER_FFPROBE)
+        target_compile_definitions(duckinfer_h3 PRIVATE
+            DUCKINFER_FFMPEG="${DUCKINFER_FFMPEG}"
+            DUCKINFER_FFPROBE="${DUCKINFER_FFPROBE}")
+        target_compile_definitions(duckinfer_h3_output_test PRIVATE DUCKINFER_TEST_H3_MP4)
+        duckinfer_h3_test(pipeline integration)
+    else()
+        message(STATUS "Install ffmpeg and ffprobe for the H3 MP4 and download tests")
+    endif()
+
     add_executable(duckinfer_weight_store_test tests/weight_store_test.cpp)
     target_link_libraries(duckinfer_weight_store_test PRIVATE duckinfer_checkpoint)
     add_test(NAME weight_store COMMAND duckinfer_weight_store_test)
@@ -484,6 +523,10 @@ if(BUILD_TESTING)
         DUCKINFER_VIDEO_FIXTURE="${DUCKINFER_VIDEO_FIXTURE}")
     target_link_libraries(duckinfer_media_runtime_test PRIVATE
         duckinfer_test_engine duckinfer_test_video_route duckinfer_tokenizer)
+    if(TARGET duckinfer_h3_pipeline_test)
+        target_compile_definitions(duckinfer_media_runtime_test PRIVATE DUCKINFER_TEST_H3_MP4)
+        target_link_libraries(duckinfer_media_runtime_test PRIVATE duckinfer_h3)
+    endif()
     foreach(test_name IN ITEMS gateway_generation_ipc media_runtime)
         add_test(NAME ${test_name}
             COMMAND ${CMAKE_COMMAND}

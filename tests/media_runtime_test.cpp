@@ -1,6 +1,11 @@
 #include "engine/media/media_runtime.hpp"
 
 #include "checkpoint_fixture.hpp"
+#ifdef DUCKINFER_TEST_H3_MP4
+#    include "engine/media/h3_attempt.hpp"
+#    include "engine/media/h3_video_executor.hpp"
+#    include "h3/pipeline_fixture.hpp"
+#endif
 #include "cli/kv_cache_log.hpp"
 #include "engine/engine.hpp"
 #include "engine/execution/model_runner.hpp"
@@ -565,30 +570,19 @@ JobId exercise_endpoint(
     return active.key.attempt.job;
 }
 
-void test_runtime(const std::filesystem::path & checkpoint) {
-    duckinfer::test::write_file(checkpoint / "tokenizer.json", R"({
-        "pre_tokenizer":{"type":"WhitespaceSplit"},
-        "model":{"type":"WordLevel","vocab":{"Hello":0,"Stop":1,"[UNK]":2},"unk_token":"[UNK]"}
-    })");
-    duckinfer::test::write_file(checkpoint / "tokenizer_config.json", R"({
-        "chat_template":"{% for message in messages %}{{ message.content }} {% endfor %}"
-    })");
+// Use the same HTTP, IPC and engine paths for delivery fixtures and the native miniature.
+template <typename Exercise>
+void with_gateway(
+    const std::filesystem::path & checkpoint,
+    zmq::context_t &              context,
+    FileArtifactStore &           files,
+    MediaRuntime &                runtime,
+    Exercise                      exercise
+) {
     const duckinfer::ModelRunner runner{ duckinfer::model::Checkpoint(checkpoint) };
-    zmq::context_t               context;
     zmq::socket_t                server(context, zmq::socket_type::router);
     server.set(zmq::sockopt::linger, 0);
     server.bind(std::string(duckinfer::transport::AUTOMATIC_ENGINE_BIND_ADDRESS));
-    TestClock           clock;
-    Worker              worker(clock);
-    StagingDirectory    cache(checkpoint, "media-cache-");
-    FileArtifactStore   files(cache.path(), 32 * 1024 * 1024, 64 * 1024 * 1024);
-    DeviceMemoryManager memory(10);
-    JobStore            jobs({ 1, 8, 60s });
-    MediaJobManager     manager(jobs, files, memory, worker, VideoPolicy::IdleOnly, QUIET_PERIOD);
-    MediaRuntime        runtime(context, manager, [&] {
-        return clock.now();
-    });
-
     net::io_context io;
     ChatBarrier     barrier;
     EngineWorker    client(
@@ -633,12 +627,11 @@ void test_runtime(const std::filesystem::path & checkpoint) {
         );
     });
     std::future<void> gateway_loop;
-    JobId             last;
     try {
         gateway_loop = std::async(std::launch::async, [&] {
             io.run();
         });
-        last         = exercise_endpoint(port, clock, worker, runtime, barrier, files);
+        exercise(port, barrier);
     } catch (...) {
         io.stop();
         runtime.request_shutdown();
@@ -648,12 +641,100 @@ void test_runtime(const std::filesystem::path & checkpoint) {
     runtime.request_shutdown();
     gateway_loop.get();
     engine.get();
+}
+
+void test_runtime(const std::filesystem::path & checkpoint) {
+    duckinfer::test::write_file(checkpoint / "tokenizer.json", R"({
+        "pre_tokenizer":{"type":"WhitespaceSplit"},
+        "model":{"type":"WordLevel","vocab":{"Hello":0,"Stop":1,"[UNK]":2},"unk_token":"[UNK]"}
+    })");
+    duckinfer::test::write_file(checkpoint / "tokenizer_config.json", R"({
+        "chat_template":"{% for message in messages %}{{ message.content }} {% endfor %}"
+    })");
+    zmq::context_t      context;
+    TestClock           clock;
+    Worker              worker(clock);
+    StagingDirectory    cache(checkpoint, "media-cache-");
+    FileArtifactStore   files(cache.path(), 32 * 1024 * 1024, 64 * 1024 * 1024);
+    DeviceMemoryManager memory(10);
+    JobStore            jobs({ 1, 8, 60s });
+    MediaJobManager     manager(jobs, files, memory, worker, VideoPolicy::IdleOnly, QUIET_PERIOD);
+    MediaRuntime        runtime(context, manager, [&] {
+        return clock.now();
+    });
+
+    JobId last;
+    with_gateway(
+        checkpoint,
+        context,
+        files,
+        runtime,
+        [&](std::uint16_t port, ChatBarrier & barrier) {
+            last = exercise_endpoint(port, clock, worker, runtime, barrier, files);
+        }
+    );
     expect(
         worker.drains == 1 && worker.stops == 2 && memory.charged_bytes() == 0 &&
             std::get<JobRecord>(manager.status(last, clock.now())).state == JobState::Cancelled,
         "Orderly shutdown did not drain the active job and release its leases"
     );
 }
+
+#ifdef DUCKINFER_TEST_H3_MP4
+// The test route is bound only in this harness. Nothing reads the Phase 6C prerecorded clip.
+void test_native_clip(const std::filesystem::path & checkpoint) {
+    using namespace duckinfer::model::h3;
+    StagingDirectory cache(checkpoint, "h3-test-");
+    h3_fixture::write_pipeline(cache.path());
+    H3Pipeline                  pipeline(cache.path(), h3_fixture::PRESET);
+    FileArtifactStore           files(cache.path(), 1024 * 1024, 2 * 1024 * 1024);
+    zmq::context_t              context;
+    std::optional<MediaRuntime> runtime;
+    constexpr Bytes             MIB = 1024 * 1024;
+    DeviceMemoryManager         memory(32 * MIB);
+    JobStore                    jobs({ 1, 4, 10s });
+    H3VideoExecutor             worker(
+        { 4 * MIB, 16 * MIB },
+        h3_attempts(pipeline, files, h3_fixture::SEED),
+        [&] {
+            runtime->notify();
+        }
+    );
+    MediaJobManager manager(jobs, files, memory, worker, VideoPolicy::IdleOnly, 0s);
+    runtime.emplace(context, manager);
+
+    with_gateway(checkpoint, context, files, *runtime, [&](std::uint16_t port, ChatBarrier &) {
+        const auto job      = video_command(port, { { "text", "rain" } }, 202);
+        const auto id       = job.at("job_id");
+        const auto deadline = std::chrono::steady_clock::now() + 10s;
+        Json       snapshot;
+        do {
+            std::this_thread::sleep_for(10ms);
+            snapshot = video_command(port, { { "action", "status" }, { "job_id", id } }, 200);
+            const auto & state = snapshot.at("state");
+            if (state == "failed" || state == "cancelled") {
+                throw std::runtime_error("Native worker failed " + snapshot.dump());
+            }
+        } while (snapshot.at("state") != "succeeded" && std::chrono::steady_clock::now() < deadline
+        );
+        expect(
+            snapshot.at("state") == "succeeded" && snapshot.at("completed_steps") == 9,
+            "The engine did not commit all nine miniature turns"
+        );
+        const auto payload = video_request({ { "action", "content" }, { "job_id", id } });
+        Post       download(port, payload);
+        download.start_video(files.charged_bytes());
+        const auto clip = download.read(200);
+        expect(
+            clip.substr(4, 4) == "ftyp" && clip.find("vide") != std::string::npos &&
+                clip.find("soun") != std::string::npos,
+            "Missing MP4 tracks"
+        );
+        expect(Post(port, payload).read(200) == clip, "A second read changed the published output");
+    });
+    expect(memory.charged_bytes() == 0, "The native worker leaked its memory lease");
+}
+#endif
 
 // Queue the chat first on one pipe. Its first turn must wait for the active video.
 // A lost stop acknowledgement must then fail that chat and any later arrivals.
@@ -748,6 +829,9 @@ int main(int argc, char ** argv) {
         expect(argc == 2, "Expected a local chat checkpoint fixture");
         test_runtime(argv[1]);
         test_lost_stop(argv[1]);
+#ifdef DUCKINFER_TEST_H3_MP4
+        test_native_clip(argv[1]);
+#endif
         return EXIT_SUCCESS;
     } catch (const std::exception & error) {
         std::cerr << error.what() << '\n';

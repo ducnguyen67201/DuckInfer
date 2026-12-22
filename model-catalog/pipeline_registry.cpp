@@ -1,5 +1,6 @@
 #include "pipeline_registry.hpp"
 
+#include <cstdint>
 #include <stdexcept>
 
 namespace duckinfer::model {
@@ -47,6 +48,25 @@ PipelineSpec resolve_pipeline(std::string_view class_name) {
         diffusers_component("scheduler", "MiniMaxH3Scheduler", "scheduler_config.json"),
         diffusers_component("audio_scheduler", "MiniMaxH3Scheduler", "scheduler_config.json"),
     };
-    return { "MiniMaxH3Blocks", h3 };
+
+    // Counts from the pinned MiniMax H3 tokenizer.json, before the config-only markers.
+    constexpr std::uint32_t H3_BASE_VOCAB_SIZE       = 151'643;
+    constexpr std::uint32_t H3_EXISTING_ADDED_TOKENS = 26;
+
+    static constexpr std::string_view MARKERS[] = {
+        "<d>",
+        "</d>",
+        "<|cutoff|>",
+        "<|lyrics_start|>",
+        "<|lyrics_end|>",
+        "<|caption_start|>",
+        "<|caption_end|>",
+    };
+    return {
+        .blocks_class_name = "MiniMaxH3Blocks",
+        .components        = h3,
+        .first_marker_id   = H3_BASE_VOCAB_SIZE + H3_EXISTING_ADDED_TOKENS,
+        .tokenizer_markers = MARKERS,
+    };
 }
 }  // namespace duckinfer::model

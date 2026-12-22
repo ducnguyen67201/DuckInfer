@@ -1,6 +1,7 @@
 #include "tokenizer/tokenizer.hpp"
 
 #include "checkpoint_fixture.hpp"
+#include "h3/tokenizer_fixture.hpp"
 
 #include <array>
 #include <cstdint>
@@ -18,6 +19,7 @@ namespace {
 namespace fs = std::filesystem;
 using duckinfer::model::Tokenizer;
 using duckinfer::test::expect;
+using duckinfer::test::Json;
 using duckinfer::test::TemporaryDirectory;
 using duckinfer::test::write_file;
 using std::string_view_literals::operator""sv;
@@ -145,6 +147,155 @@ void test_wordpiece(const fs::path & fixture) {
     expect(stream.finish().empty(), "Finishing repeated the last WordPiece");
 }
 
+void test_miniature_prompts(const fs::path & directory) {
+    h3_fixture::write_tokenizer(directory);
+    const Tokenizer tokenizer(directory / "tokenizer.json");
+    expect(
+        tokenizer.encode("rain sun unknown") == std::vector<std::uint32_t>{ 1, 2, 0 },
+        "Unexpected miniature prompt IDs"
+    );
+}
+
+// Keep just the words needed by the marker cases and the final pre-existing added ID.
+Json pipeline_vocabulary() {
+    return Json::parse(R"json({
+        "pre_tokenizer": {"type":"ByteLevel","add_prefix_space":false,"trim_offsets":false,"use_regex":true},
+        "decoder": {"type":"ByteLevel","add_prefix_space":false,"trim_offsets":false,"use_regex":false},
+        "model": {
+            "type":"WordLevel", "unk_token":"[UNK]",
+            "vocab":{
+                "[UNK]":0, ".":13, "0":15, "5":20, "A":32, "B":33, "\u010a":198,
+                "user":872, "\u0120la":1187, "La":8747, "Hi":13048, "\u00e9\u013d\u00a8":100029,
+                "<|im_start|>":151644, "<|im_end|>":151645, "</think>":151668
+            }
+        },
+        "added_tokens":[
+            {"id":151644,"content":"<|im_start|>","special":true,"normalized":false,
+             "single_word":false,"lstrip":false,"rstrip":false},
+            {"id":151645,"content":"<|im_end|>","special":true,"normalized":false,
+             "single_word":false,"lstrip":false,"rstrip":false},
+            {"id":151668,"content":"</think>","special":false,"normalized":false,
+             "single_word":false,"lstrip":false,"rstrip":false}
+        ]
+    })json");
+}
+
+Json pipeline_config(const Json & vocab) {
+    auto config = Json::parse(R"json({
+        "tokenizer_class":"Qwen2Tokenizer",
+        "additional_special_tokens":["<|im_start|>","<|im_end|>","<d>","</d>","<|cutoff|>",
+            "<|lyrics_start|>","<|lyrics_end|>","<|caption_start|>","<|caption_end|>"]
+    })json");
+    for (const auto & entry : vocab.at("added_tokens")) {
+        auto       token = entry;
+        const auto id    = token.at("id").dump();
+        token.erase("id");
+        config["added_tokens_decoder"][id] = token;
+    }
+    return config;
+}
+
+Json pipeline_index() {
+    return Json::parse(R"json({
+        "_class_name":"MiniMaxH3ModularPipeline", "_blocks_class_name":"MiniMaxH3Blocks",
+        "tokenizer":["transformers","Qwen2TokenizerFast",{"subfolder":"tokenizer"}]
+    })json");
+}
+
+void test_pipeline_tokens(const fs::path & root) {
+    const auto directory = root / "tokenizer";
+    fs::create_directories(directory);
+    auto       vocab  = pipeline_vocabulary();
+    const auto config = pipeline_config(vocab);
+    write_file(root / "model_index.json", pipeline_index().dump());
+    write_file(directory / "tokenizer.json", vocab.dump());
+    write_file(directory / "tokenizer_config.json", config.dump());
+
+    const auto tokenizer = Tokenizer::from_pipeline(root);
+    const auto check     = [&](std::string_view text, const std::vector<std::uint32_t> & ids) {
+        expect(
+            tokenizer.encode(text) == ids,
+            "Unexpected pipeline token IDs for " + std::string(text)
+        );
+        expect(tokenizer.decode(ids) == text, "Pipeline decode changed text");
+    };
+    check("", {});
+    check("<d>0.5</d>\xe9\x9b\xa8<|cutoff|>", { 151669, 15, 13, 20, 151670, 100029, 151671 });
+    check("<|lyrics_start|>La la la<|lyrics_end|>", { 151672, 8747, 1187, 1187, 151673 });
+    check("<|caption_start|>A\nB<|caption_end|>", { 151674, 32, 198, 33, 151675 });
+    check("<|im_start|>user\nHi<|im_end|>", { 151644, 872, 198, 13048, 151645 });
+    const Tokenizer plain(directory / "tokenizer.json");
+    expect(
+        plain.encode("<d>") != std::vector<std::uint32_t>{ 151669 },
+        "File-only load added a marker"
+    );
+
+    auto marker       = vocab.at("added_tokens").at(0);
+    marker["id"]      = 151669;
+    marker["content"] = "<d>";
+    vocab["added_tokens"].push_back(marker);
+    vocab["model"]["vocab"]["<d>"] = 151669;
+    write_file(directory / "tokenizer.json", vocab.dump());
+    const auto partial = Tokenizer::from_pipeline(root);
+    expect(
+        partial.encode("<d></d>") == std::vector<std::uint32_t>{ 151669, 151670 },
+        "Re-registering an existing marker shifted IDs"
+    );
+}
+
+void test_pipeline_conflicts(const fs::path & root) {
+    const auto directory = root / "tokenizer";
+    fs::create_directories(directory);
+    const auto index  = pipeline_index();
+    const auto vocab  = pipeline_vocabulary();
+    const auto config = pipeline_config(vocab);
+    write_file(root / "model_index.json", index.dump());
+    write_file(directory / "tokenizer_config.json", config.dump());
+    const auto reject = [&](const fs::path & path, const Json & data, std::string_view diagnostic) {
+        write_file(path, data.dump());
+        expect_runtime_error(
+            [&] {
+                static_cast<void>(Tokenizer::from_pipeline(root));
+            },
+            diagnostic
+        );
+    };
+    auto bad                     = vocab;
+    bad["added_tokens"][0]["id"] = 151645;
+    reject(directory / "tokenizer.json", bad, "Conflicting tokenizer entry");
+    bad = vocab;
+    bad["added_tokens"].push_back(vocab.at("added_tokens").at(0));
+    reject(directory / "tokenizer.json", bad, "Duplicate added token ID");
+    bad                            = vocab;
+    bad["model"]["vocab"]["other"] = 151669;
+    reject(directory / "tokenizer.json", bad, "Conflicting tokenizer entry");
+    bad                          = vocab;
+    bad["model"]["vocab"]["<d>"] = 12;
+    reject(directory / "tokenizer.json", bad, "Conflicting tokenizer entry");
+    write_file(directory / "tokenizer.json", vocab.dump());
+
+    bad                                              = config;
+    bad["added_tokens_decoder"]["151644"]["content"] = "wrong";
+    reject(directory / "tokenizer_config.json", bad, "Conflicting tokenizer entry");
+    bad                                 = config;
+    bad["additional_special_tokens"][2] = "</d>";
+    reject(directory / "tokenizer_config.json", bad, "out-of-order");
+    bad                                 = config;
+    bad["additional_special_tokens"][0] = "<d>";
+    reject(directory / "tokenizer_config.json", bad, "Duplicate additional special token");
+    bad                    = config;
+    bad["tokenizer_class"] = "Other";
+    reject(directory / "tokenizer_config.json", bad, "expected tokenizer_class");
+    write_file(directory / "tokenizer_config.json", config.dump());
+
+    bad                              = index;
+    bad["tokenizer"][2]["subfolder"] = "../other";
+    reject(root / "model_index.json", bad, "invalid tokenizer options");
+    bad                = index;
+    bad["_class_name"] = "Other";
+    reject(root / "model_index.json", bad, "unsupported pipeline");
+}
+
 void test_invalid_files(const fs::path & directory) {
     expect_runtime_error(
         [&directory] {
@@ -170,6 +321,9 @@ int main() {
         const TemporaryDirectory directory;
         test_bpe(directory.path() / "bpe.json");
         test_wordpiece(directory.path() / "wordpiece.json");
+        test_miniature_prompts(directory.path() / "miniature");
+        test_pipeline_tokens(directory.path() / "pipeline");
+        test_pipeline_conflicts(directory.path() / "conflicts");
         test_invalid_files(directory.path());
         return EXIT_SUCCESS;
     } catch (const std::exception & error) {

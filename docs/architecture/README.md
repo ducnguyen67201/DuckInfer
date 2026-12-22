@@ -5,6 +5,7 @@
 3. [Model architecture support](/docs/architecture/model-architecture-support.md) specifies how a checkpoint becomes a native decoder. The [decoder execution diagram](/docs/architecture/model-architecture-support.md#decoder-execution) covers device selection, the shared layer, CPU and CUDA projections, and the shared CUDA constructor for compatible model families.
 4. [Token selection](/docs/architecture/cpp-module-design.md#token-selection) shows the sampling configuration and request history.
 5. [Media jobs](#media-jobs) follows the [video job state machine](#video-job-state-machine) through scheduling, pauses, cancellation and [video downloads](#video-downloads).
+6. [MiniMax H3 text-to-video](/docs/architecture/minimax-h3.md) maps a prompt to the [approved C++ classes](/docs/architecture/minimax-h3-classes.svg) and defines the release checks. The [CPU test pipeline](/docs/architecture/minimax-h3.md#local-implementation) uses miniature weights. Serving a real H3 checkpoint remains planned.
 
 ## System overview
 
@@ -50,7 +51,7 @@ The [engine](/src/engine/engine.cpp) polls the gateway and a [local worker signa
 
 ### Video downloads
 
-Duc approved Phase 6C in the December 21, 2026 Codex review. The single-client test route delivers a prerecorded [test clip](/tests/fixtures/video.mp4) and keeps the server copy for **one hour from successful publication**. Downloading never resets the timer. The client chooses where to save its own copy.
+Duc approved Phase 6C in the December 21, 2026 Codex review. The original single-client delivery test uses a prerecorded [test clip](/tests/fixtures/video.mp4) and keeps the server copy for **one hour from successful publication**. Downloading never resets the timer. The client chooses where to save its own copy.
 
 ```text
 Worker stages MP4 -> Engine accepts current step -> Rename into session -> Succeeded

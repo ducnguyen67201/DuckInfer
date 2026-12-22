@@ -48,6 +48,8 @@ class TokenizerDecodeStream {
 class Tokenizer {
   public:
     explicit Tokenizer(const std::filesystem::path & tokenizer_file);
+    // Resolve a local model_index.json and apply the pipeline's tokenizer configuration.
+    static Tokenizer from_pipeline(const std::filesystem::path & root);
     ~Tokenizer();
 
     Tokenizer(const Tokenizer &)             = delete;
@@ -55,12 +57,13 @@ class Tokenizer {
     Tokenizer(Tokenizer &&) noexcept;
     Tokenizer & operator=(Tokenizer &&) noexcept;
 
-    // Encoding leaves special tokens to the prompt template. Decoding preserves special tokens.
+    // Recognize special tokens present in the input without inserting any automatically.
     std::vector<std::uint32_t> encode(std::string_view text) const;
     std::string                decode(std::span<const std::uint32_t> ids) const;
     TokenizerDecodeStream      start_decode_stream() const;
 
   private:
+    Tokenizer(const std::filesystem::path & tokenizer_file, std::string_view pipeline_tokens);
     std::shared_ptr<const TokenizerHandle> handle_;
 };
 

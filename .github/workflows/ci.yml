@@ -33,7 +33,7 @@ jobs:
       - name: Install C++ dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cppzmq-dev libboost-dev libcurl4-openssl-dev \
+          sudo apt-get install -y --no-install-recommends cppzmq-dev ffmpeg libboost-dev libcurl4-openssl-dev \
             libopenblas-dev libuv1-dev nlohmann-json3-dev pkg-config
 
       - name: Install Rust and check formatting
@@ -51,7 +51,10 @@ jobs:
         run: cmake --build build
 
       - name: Run C++ tests
-        run: ctest --test-dir build --output-on-failure
+        run: |
+          # The MP4 tests are optional locally, but CI must exercise the full miniature pipeline.
+          ctest --test-dir build -N -R '^h3_pipeline$' | grep -q 'Total Tests: 1'
+          ctest --test-dir build --output-on-failure
 
       - name: Analyze C++ with clang-tidy
         run: run-clang-tidy-18 -p build -clang-tidy-binary clang-tidy-18 -quiet

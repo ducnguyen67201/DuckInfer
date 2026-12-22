@@ -1,6 +1,7 @@
 #ifndef DUCKINFER_MODEL_PIPELINE_REGISTRY_HPP
 #define DUCKINFER_MODEL_PIPELINE_REGISTRY_HPP
 
+#include <cstdint>
 #include <nlohmann/json.hpp>
 #include <span>
 #include <string_view>
@@ -21,6 +22,9 @@ struct PipelineComponent {
 struct PipelineSpec {
     std::string_view                   blocks_class_name;
     std::span<const PipelineComponent> components;
+    // Ordered suffix of additional_special_tokens absent from the base tokenizer.
+    std::uint32_t                      first_marker_id = 0;
+    std::span<const std::string_view>  tokenizer_markers{};
 };
 
 // Resolve the expected blocks class and component mappings for model_index.json.
