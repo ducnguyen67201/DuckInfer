@@ -52,6 +52,13 @@ target_include_directories(duckinfer_kv_blocks PUBLIC src)
 target_compile_features(duckinfer_kv_blocks PUBLIC cxx_std_20)
 target_link_libraries(duckinfer_kv_blocks PRIVATE Threads::Threads)
 
+add_library(duckinfer_media STATIC
+    src/engine/media/device_memory_manager.cpp
+    src/engine/media/job_store.cpp
+    src/engine/media/media_job_manager.cpp
+)
+target_link_libraries(duckinfer_media PUBLIC duckinfer_storage)
+
 add_library(duckinfer_cpu_decoder STATIC
     src/model/cpu/available_memory.cpp
     src/model/cpu/cpu_ops.cpp
@@ -401,6 +408,11 @@ if(BUILD_TESTING)
     target_compile_features(duckinfer_scheduler_test PRIVATE cxx_std_20)
     add_test(NAME scheduler COMMAND duckinfer_scheduler_test)
     set_tests_properties(scheduler PROPERTIES LABELS unit)
+
+    add_executable(duckinfer_media_job_manager_test tests/media_job_manager_test.cpp src/engine/scheduling/scheduler.cpp)
+    target_link_libraries(duckinfer_media_job_manager_test PRIVATE duckinfer_media)
+    add_test(NAME media_job_manager COMMAND duckinfer_media_job_manager_test)
+    set_tests_properties(media_job_manager PROPERTIES LABELS unit)
 
     add_executable(duckinfer_gateway_generation_ipc_test
         tests/gateway_generation_ipc_test.cpp
