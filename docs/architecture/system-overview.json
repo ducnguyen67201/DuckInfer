@@ -653,7 +653,7 @@
         "Before decoder binding, KVBlockLease attaches exact 16-token pages and leaves at least one prompt token for logits. The decoder writes the request’s private tail.",
         "After successful prefill, the lease publishes complete pages to the manager’s PrefixCache. The index retains handles within the pool’s byte cap. Only idle leaves may be evicted.",
         "CUDA waits for stream completion before publication or reuse. A failed drain prevents reuse. NVIDIA runtime verification of sharing is pending.",
-        "Source links show the merged #101 baseline. Local changes to the step contract are in src/engine/step.hpp, src/engine/scheduler.cpp and src/engine/model_runner.cpp."
+        "Source links show the merged #101 baseline. In src/engine/, scheduling/scheduler.cpp chooses the turn. execution/step.hpp defines the plan and result used by execution/model_runner.cpp."
       ]
     },
     {

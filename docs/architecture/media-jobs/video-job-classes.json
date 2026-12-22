@@ -1,0 +1,538 @@
+{
+  "schema_version": 1,
+  "diagram_type": "class",
+  "meta": {
+    "title": "Video job ownership · Proposal",
+    "output": "video-job-classes.html",
+    "locale": "en",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/ducnguyen67201/DuckInfer",
+      "revision": "77abe7aeeb7def7dbfd2b943abaebb84f6ac8a89"
+    }
+  },
+  "layout": {
+    "mode": "grid"
+  },
+  "types": [
+    {
+      "id": "jobs",
+      "label": "MediaJobManager",
+      "kind": "class",
+      "sublabel": "Proposed · engine thread",
+      "detail": "Only the engine loop applies job transitions. It borrows the stores, executor and budget.",
+      "sources": [
+        {
+          "path": "src/engine/engine.cpp",
+          "line": 544,
+          "end_line": 567,
+          "label": "Current chat loop and blocking receive"
+        },
+        {
+          "path": "src/engine/engine.cpp",
+          "line": 478,
+          "end_line": 492,
+          "label": "Current engine dispatch"
+        },
+        {
+          "path": "src/gateway/media_handlers.hpp",
+          "line": 19,
+          "end_line": 25,
+          "label": "Unserved video placeholder"
+        }
+      ],
+      "emphasis": true,
+      "attributes": [
+        {
+          "name": "active_",
+          "type": "optional<ActiveVideo>",
+          "visibility": "private"
+        }
+      ],
+      "methods": [
+        {
+          "name": "submit",
+          "returns": "Admission",
+          "parameters": "VideoRequest",
+          "visibility": "public"
+        },
+        {
+          "name": "status",
+          "returns": "Status",
+          "parameters": "JobId",
+          "visibility": "public"
+        },
+        {
+          "name": "cancel",
+          "returns": "Status",
+          "parameters": "JobId",
+          "visibility": "public"
+        },
+        {
+          "name": "open_output",
+          "parameters": "JobId",
+          "returns": "Download",
+          "visibility": "public"
+        },
+        {
+          "name": "advance",
+          "returns": "MediaTurn",
+          "parameters": "TimePoint, ChatDemand",
+          "visibility": "public"
+        }
+      ]
+    },
+    {
+      "id": "active",
+      "label": "ActiveVideo",
+      "kind": "record",
+      "sublabel": "One live attempt",
+      "detail": "Keep the cursor and resident byte reservation while paused. Tensors stay with the worker.",
+      "sources": [
+        {
+          "path": "src/engine/model_runner.hpp",
+          "line": 80,
+          "end_line": 92,
+          "label": "Request owns its KV lease"
+        },
+        {
+          "path": "src/engine/kv_cache/kv_block_manager.cpp",
+          "line": 214,
+          "end_line": 227,
+          "label": "Actual KV usage counters"
+        },
+        {
+          "path": "src/engine/step.hpp",
+          "line": 15,
+          "end_line": 29,
+          "label": "Text identity and slot reuse rules"
+        }
+      ],
+      "emphasis": true,
+      "attributes": [
+        {
+          "name": "attempt",
+          "type": "AttemptKey",
+          "visibility": "public"
+        },
+        {
+          "name": "next_step",
+          "type": "StepIndex",
+          "visibility": "public"
+        },
+        {
+          "name": "cost",
+          "type": "VideoCost",
+          "visibility": "public"
+        },
+        {
+          "name": "resident",
+          "type": "MemoryLease",
+          "visibility": "public"
+        },
+        {
+          "name": "pending",
+          "type": "optional<InFlightStep>",
+          "visibility": "public"
+        }
+      ]
+    },
+    {
+      "id": "flight",
+      "label": "InFlightStep",
+      "kind": "record",
+      "sublabel": "One dispatched step",
+      "detail": "The pending step owns its temporary reservation until the worker reports safe completion.",
+      "sources": [
+        {
+          "path": "src/engine/model_runner.hpp",
+          "line": 94,
+          "end_line": 105,
+          "label": "Synchronous text executor contract"
+        },
+        {
+          "path": "src/model/cuda/cuda_dense_decoder_model.cpp",
+          "line": 543,
+          "end_line": 552,
+          "label": "CUDA rollback and quarantine precedent"
+        },
+        {
+          "path": "src/engine/step.hpp",
+          "line": 15,
+          "end_line": 29,
+          "label": "Text identity and slot reuse rules"
+        }
+      ],
+      "attributes": [
+        {
+          "name": "key",
+          "type": "StepKey",
+          "visibility": "public"
+        },
+        {
+          "name": "scratch",
+          "type": "MemoryLease",
+          "visibility": "public"
+        }
+      ]
+    },
+    {
+      "id": "records",
+      "label": "JobStore",
+      "kind": "interface",
+      "sublabel": "Proposed · metadata and queue",
+      "detail": "Return an unstarted claim to its original queue position if the worker or budget cannot accept it.",
+      "sources": [
+        {
+          "path": "src/gateway/media_handlers.hpp",
+          "line": 19,
+          "end_line": 25,
+          "label": "Unserved video placeholder"
+        },
+        {
+          "path": "src/engine/step.hpp",
+          "line": 15,
+          "end_line": 29,
+          "label": "Text identity and slot reuse rules"
+        },
+        {
+          "path": "src/engine/engine.cpp",
+          "line": 302,
+          "end_line": 318,
+          "label": "Existing stale result check and commit"
+        }
+      ],
+      "methods": [
+        {
+          "name": "enqueue",
+          "returns": "Admission",
+          "parameters": "VideoRequest",
+          "visibility": "public",
+          "abstract": true
+        },
+        {
+          "name": "claim",
+          "returns": "optional<Claim>",
+          "parameters": "TimePoint",
+          "visibility": "public",
+          "abstract": true
+        },
+        {
+          "name": "defer",
+          "parameters": "AttemptKey, uint64_t",
+          "returns": "bool",
+          "abstract": true,
+          "visibility": "public"
+        },
+        {
+          "name": "apply",
+          "returns": "bool",
+          "parameters": "JobUpdate",
+          "visibility": "public",
+          "abstract": true
+        },
+        {
+          "name": "lookup",
+          "returns": "Status",
+          "parameters": "JobId",
+          "visibility": "public",
+          "abstract": true
+        }
+      ]
+    },
+    {
+      "id": "art",
+      "label": "ArtifactStore",
+      "kind": "interface",
+      "sublabel": "Proposed · file lifetime",
+      "detail": "Give out a short internal read grant only for a successful, unexpired job. Close it on disconnect.",
+      "sources": [
+        {
+          "path": "src/storage/filesystem.hpp",
+          "line": 17,
+          "end_line": 28,
+          "label": "Existing staged publication primitive"
+        },
+        {
+          "path": "src/protocol/messages.hpp",
+          "line": 15,
+          "end_line": 18,
+          "label": "Current message and chat limits"
+        },
+        {
+          "path": "src/gateway/gateway_endpoint.cpp",
+          "line": 511,
+          "end_line": 524,
+          "label": "Current response writer"
+        }
+      ],
+      "methods": [
+        {
+          "name": "publish",
+          "returns": "Artifact",
+          "parameters": "StagedFile",
+          "visibility": "public",
+          "abstract": true
+        },
+        {
+          "name": "open",
+          "returns": "Download",
+          "parameters": "ArtifactId",
+          "visibility": "public",
+          "abstract": true
+        },
+        {
+          "name": "expire",
+          "returns": "void",
+          "parameters": "TimePoint",
+          "visibility": "public",
+          "abstract": true
+        }
+      ]
+    },
+    {
+      "id": "mem",
+      "label": "DeviceMemoryManager",
+      "kind": "class",
+      "sublabel": "Proposed · byte limits",
+      "detail": "Protect chat capacity at setup. Issue video reservations from the remaining budget only.",
+      "sources": [
+        {
+          "path": "src/model/cpu/memory_budget.cpp",
+          "line": 140,
+          "end_line": 177,
+          "label": "CPU runtime and page ceiling"
+        },
+        {
+          "path": "src/engine/engine.cpp",
+          "line": 591,
+          "end_line": 605,
+          "label": "Current engine memory setup"
+        },
+        {
+          "path": "src/engine/kv_cache/kv_block_manager.cpp",
+          "line": 214,
+          "end_line": 227,
+          "label": "Actual KV usage counters"
+        }
+      ],
+      "emphasis": true,
+      "methods": [
+        {
+          "name": "reserve_start",
+          "returns": "StartDecision",
+          "parameters": "VideoCost",
+          "visibility": "public"
+        },
+        {
+          "name": "reserve_step",
+          "returns": "StepDecision",
+          "parameters": "Bytes",
+          "visibility": "public"
+        }
+      ]
+    },
+    {
+      "id": "vid",
+      "label": "VideoExecutor",
+      "kind": "interface",
+      "sublabel": "Proposed · one worker",
+      "detail": "An asynchronous worker owns the video tensors. It emits a completion after each safe step.",
+      "sources": [
+        {
+          "path": "src/gateway/media_handlers.hpp",
+          "line": 19,
+          "end_line": 25,
+          "label": "Unserved video placeholder"
+        },
+        {
+          "path": "src/engine/engine.cpp",
+          "line": 544,
+          "end_line": 567,
+          "label": "Current chat loop and blocking receive"
+        },
+        {
+          "path": "src/model/cuda/cuda_dense_decoder_model.cpp",
+          "line": 543,
+          "end_line": 552,
+          "label": "CUDA rollback and quarantine precedent"
+        }
+      ],
+      "emphasis": true,
+      "methods": [
+        {
+          "name": "try_submit",
+          "returns": "bool",
+          "parameters": "VideoStep",
+          "visibility": "public",
+          "abstract": true
+        },
+        {
+          "name": "try_take",
+          "returns": "optional<VideoResult>",
+          "visibility": "public",
+          "abstract": true
+        },
+        {
+          "name": "request_stop",
+          "returns": "void",
+          "parameters": "AttemptKey",
+          "visibility": "public",
+          "abstract": true
+        }
+      ]
+    }
+  ],
+  "relationships": [
+    {
+      "id": "jobs-active",
+      "from": "jobs",
+      "to": "active",
+      "kind": "composition",
+      "label": "At most one",
+      "detail": "The engine keeps the active attempt until the worker has drained its resources.",
+      "citations": [
+        {
+          "path": "src/engine/engine.cpp",
+          "line": 544,
+          "end_line": 567,
+          "label": "Current chat loop and blocking receive"
+        },
+        {
+          "path": "src/engine/engine.cpp",
+          "line": 256,
+          "end_line": 273,
+          "label": "Release of the current chat lease"
+        }
+      ]
+    },
+    {
+      "id": "active-flight",
+      "from": "active",
+      "to": "flight",
+      "kind": "composition",
+      "label": "While executing",
+      "detail": "A matching completion ends a step. A stale result cannot release the next step.",
+      "citations": [
+        {
+          "path": "src/engine/engine.cpp",
+          "line": 302,
+          "end_line": 318,
+          "label": "Existing stale result check and commit"
+        },
+        {
+          "path": "src/model/cuda/cuda_dense_decoder_model.cpp",
+          "line": 543,
+          "end_line": 552,
+          "label": "CUDA rollback and quarantine precedent"
+        }
+      ]
+    },
+    {
+      "id": "jobs-records",
+      "from": "jobs",
+      "to": "records",
+      "kind": "association",
+      "label": "State and queue",
+      "detail": "Claim and update the same job record. Only the current attempt may finish.",
+      "citations": [
+        {
+          "path": "src/engine/step.hpp",
+          "line": 15,
+          "end_line": 29,
+          "label": "Text identity and slot reuse rules"
+        },
+        {
+          "path": "src/engine/engine.cpp",
+          "line": 302,
+          "end_line": 318,
+          "label": "Existing stale result check and commit"
+        }
+      ]
+    },
+    {
+      "id": "jobs-art",
+      "from": "jobs",
+      "to": "art",
+      "kind": "association",
+      "label": "File access",
+      "detail": "Publish an immutable file, then attach its ID. Clean up output if the state update loses.",
+      "citations": [
+        {
+          "path": "src/storage/filesystem.hpp",
+          "line": 17,
+          "end_line": 28,
+          "label": "Existing staged publication primitive"
+        },
+        {
+          "path": "src/gateway/media_handlers.hpp",
+          "line": 19,
+          "end_line": 25,
+          "label": "Unserved video placeholder"
+        }
+      ]
+    },
+    {
+      "id": "jobs-mem",
+      "from": "jobs",
+      "to": "mem",
+      "kind": "association",
+      "label": "Asks for bytes",
+      "detail": "The first reservation covers both resident and temporary memory, or neither.",
+      "citations": [
+        {
+          "path": "src/engine/kv_cache/kv_block_manager.cpp",
+          "line": 214,
+          "end_line": 227,
+          "label": "Actual KV usage counters"
+        },
+        {
+          "path": "src/engine/kv_cache/kv_block_manager.cpp",
+          "line": 178,
+          "end_line": 195,
+          "label": "Existing request credits"
+        }
+      ]
+    },
+    {
+      "id": "jobs-vid",
+      "from": "jobs",
+      "to": "vid",
+      "kind": "association",
+      "label": "Sends work",
+      "detail": "The worker receives an owned work item by value and signals completion to the engine.",
+      "citations": [
+        {
+          "path": "src/engine/step.hpp",
+          "line": 39,
+          "end_line": 53,
+          "label": "Synchronous plan with borrowed views"
+        },
+        {
+          "path": "src/engine/engine.cpp",
+          "line": 544,
+          "end_line": 567,
+          "label": "Current chat loop and blocking receive"
+        }
+      ]
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Proposed media contracts",
+      "items": [
+        "A deferred claim keeps its prompt and queue position.",
+        "A step key includes the job, attempt and step number."
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Cancelling a running job",
+      "items": [
+        "Request a safe stop before releasing the job reservation.",
+        "A late result cannot replace an accepted cancellation."
+      ]
+    }
+  ]
+}

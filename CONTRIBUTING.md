@@ -8,9 +8,23 @@
 - Make ownership and units clear at interfaces. In the inference path, distinguish token counts, bytes, and time.
 - Use names and control flow to explain routine code. Reserve comments for library-level contracts that callers need to know, such as when they can reuse a buffer. Put design rationale in the [architecture docs](/docs/architecture/README.md).
 
+### State machines
+
+- Give each lifecycle its own small file beside the component that owns it. Keep the state type, legal moves and checked updates together. Keep queue order, storage and I/O in the caller.
+- List legal moves in one pure `can_transition(from, to)` function. Use an exhaustive switch over a scoped enum in C++ or a transition table in JavaScript.
+- Keep state writes in one checked transition method. Validate before changing queues, reservations or output. Handle duplicate events explicitly and keep repeated notifications from changing a revision twice. Cleanup paths must stay safe without throwing.
+- Test allowed and rejected moves, cancellation and late results. A reused slot needs a fresh request identity. See [chat requests](/src/engine/scheduling/request_lifecycle.hpp), [video jobs](/src/engine/media/job_lifecycle.hpp) and [browser replies](/ui/chat-state.mjs).
+
 ## Keep responsibilities clear
 
 Follow the boundaries in the [system overview](/docs/architecture/README.md). The scheduler chooses which requests and tokens to run. The model runner executes that plan and returns results. The gateway delivers those results to the right client. Within one component, start with concrete types and introduce an interface when it serves a real boundary, such as CPU and Metal implementations of the same model step.
+
+### Module layout
+
+- Group files by responsibility. Keep a component’s header, implementation, [state machine](#state-machines) and private helpers together. Use the existing module when it already owns the behavior.
+- Keep the subsystem entry point and coordination code at its root. Give a distinct responsibility its own directory when it spans several files. Name the directory for the work it does.
+- In [the engine](/src/engine/engine.cpp), keep the request loop at the root. Put queue and request state in [scheduling](/src/engine/scheduling/scheduler.hpp), the runner and step types in [execution](/src/engine/execution/model_runner.hpp), page and prefix management in [kv_cache](/src/engine/kv_cache/kv_block_manager.hpp), and video job management in [media](/src/engine/media/media_job_manager.hpp).
+- When moving files, update includes, header guards, build targets, tests and live documentation links together. Preserve source references pinned to historical commits.
 
 ## Before submitting a change
 
